@@ -13,17 +13,23 @@ id=sg.ghostbase.JerkTokCapture
 xcrun --sdk iphonesimulator clang -isysroot "$sdk" -target "$target" -fobjc-arc -c Sources/iOS/Entry.m -o build/EntrySim.o
 gtm="$PWD/build/gtm-test/Sources/Core"
 test -f "$gtm/GTMSessionFetcher.m"
+oid="$PWD/build/appauth-test/Sources"
+core="$oid/AppAuthCore"
+ios="$oid/AppAuth/iOS"
+test -f "$core/OIDAuthorizationService.m"
 objects=()
-for source in "$gtm"/*.m Tests/GoogleTransport.m; do
+for source in "$gtm"/*.m "$core"/*.m "$ios/OIDExternalUserAgentIOS.m" Tests/GoogleTransport.m; do
   object="build/$(basename "$source" .m).o"
   xcrun --sdk iphonesimulator clang -isysroot "$sdk" -target "$target" -fobjc-arc -fblocks \
     -DGTM_DISABLE_FETCHER_TEST_BLOCK=0 -I"$gtm/Public" -I"$gtm/Public/GTMSessionFetcher" -I"$gtm" \
+    -I"$core" -I"$ios" -I"$oid" \
     -c "$source" -o "$object"
   objects+=("$object")
 done
 cat > build/Simulator.h <<'HEADER'
 #import "../Sources/iOS/JerkTok.h"
 void JTCheckGoogleTransport(NSInteger code, BOOL match, BOOL transient, NSUInteger delay, void (^ _Nonnull done)(NSInteger));
+void JTCheckAppAuth(UIViewController * _Nonnull source, NSURL * _Nonnull local, void (^ _Nonnull done)(BOOL));
 HEADER
 # Two installations of our own simulator executable share a callback scheme.
 # Only their bundle IDs and matching test entitlements differ.
@@ -45,7 +51,8 @@ PLIST
     -module-name JerkTok -Xcc -DJT_SWIFT=1 -import-objc-header build/Simulator.h \
     -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$entitlements" \
     Sources/Core/*.swift Sources/iOS/*.swift Tests/Capture.swift build/EntrySim.o "${objects[@]}" \
-    -framework SystemConfiguration -framework Security -framework CFNetwork -lz -o "$app/Capture"
+    -framework SystemConfiguration -framework Security -framework CFNetwork -framework SafariServices \
+    -framework AuthenticationServices -lz -o "$app/Capture"
   cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -96,6 +103,7 @@ python3 - "$port_file" <<'PY' &
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingTCPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
 import sys
 
 class Handler(BaseHTTPRequestHandler):
@@ -110,6 +118,19 @@ class Handler(BaseHTTPRequestHandler):
             # Match the path-only form used by Google Sign-In 7.1.0.
             # The scheme and the one constant query field belong to this test.
             self.send_header('Location', 'sg.ghostbase.jerktokcapture:/oauth2callback?test=1')
+        elif urlsplit(self.path).path == '/appauth':
+            # Only the installed simulator application's fixed callback. Never
+            # redirect to a supplied URL or print the request or the state.
+            params = parse_qs(urlsplit(self.path).query)
+            route = 'sg.ghostbase.jerktokcapture:/oauth2callback'
+            if (params.get('redirect_uri') != [route] or
+                params.get('client_id') != ['local-test'] or len(params.get('state', [])) != 1):
+                self.send_error(400)
+                return
+            reply = urlencode({'error': 'access_denied', 'state': params['state'][0]})
+            self.send_response(302)
+            self.send_header('Location', route + '?' + reply)
+            print("Local AppAuth test denial sent", flush=True)
         elif self.path == '/page':
             self.send_response(200)
             self.send_header('Content-Type', 'text/html')
@@ -155,6 +176,7 @@ if ! test -s "$peer_root/returned.txt" || ! grep -q '^PASS' "$peer_root/returned
   exit 1
 fi
 echo "PASS: iOS returned the path-only callback to the second-installed copy with its path and query intact"
+grep -E '^(Test URL|AppAuth fixture)' build/peer.err || true
 xcrun simctl terminate "$udid" "$peer_id"
 echo "Starting the full tests in the first-installed copy"
 # Wait for scene activation before testing a stalled main queue. Keep only the
@@ -174,6 +196,7 @@ if grep -q 'Unbalanced calls to begin/end appearance transitions' build/record.e
   exit 1
 fi
 echo "PASS: iOS returned the path-only callback to the first-installed copy with both installed. The menu yielded to alerts, Safari and late WebKit content."
+grep -E '^(Test URL|AppAuth fixture)' build/record.err || true
 echo "PASS: GTMSessionFetcher 3.3.2 offline transport, UIKit, watchdog and recorder"
 xcrun simctl terminate "$udid" "$id"
 xcrun simctl launch --stdout="$PWD/build/recover.out" --stderr="$PWD/build/recover.err" "$udid" "$id" --recover

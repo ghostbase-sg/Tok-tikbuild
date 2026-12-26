@@ -202,15 +202,24 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         let scheme = "sg.ghostbase.jerktokcapture"
         // A path-only callback is different from a URL with an authority.
         // Check the components used for routing after iOS parses the URL.
-        let expected = URL(string:scheme + ":/oauth2callback")!.standardized
+        let route = scheme + ":/oauth2callback"
+        let expected = URL(string:route)!.standardized
         var completions = 0
         var returned = false
         let session = ASWebAuthenticationSession(url:url,callbackURLScheme:scheme) { target,error in
             let actual = target?.standardized
-            let success = error == nil && target?.absoluteString == expected.absoluteString + "?test=1" &&
-                actual?.scheme == expected.scheme && actual?.host == expected.host &&
-                actual?.port == expected.port && actual?.path == "/oauth2callback" &&
-                actual?.path == expected.path
+            let rawMatches = target?.absoluteString == route + "?test=1"
+            let hostMatches = actual?.host == expected.host
+            let pathMatches = actual?.path == expected.path && expected.path == "/oauth2callback"
+            let queryMatches = target?.query == "test=1"
+            let sameScheme = actual?.scheme == expected.scheme
+            let success = error == nil && target != nil && queryMatches && sameScheme &&
+                hostMatches && pathMatches && actual?.port == expected.port
+            let flags = "error=\(error != nil) received=\(target != nil) exact=\(rawMatches) " +
+                "scheme=\(sameScheme) host=\(hostMatches) path=\(pathMatches) query=\(queryMatches) " +
+                "expectedHostNil=\(expected.host == nil) actualHostNil=\(actual?.host == nil) " +
+                "actualHostEmpty=\(actual?.host == "") standardizedChanged=\(expected.absoluteString != route)"
+            fputs("Test URL \(flags)\n",stderr)
             DispatchQueue.main.async {
                 completions += 1
                 returned = success
@@ -244,10 +253,24 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
             try? await Task.sleep(nanoseconds:100_000_000)
         }
         precondition(hostVisible(),"System callback arrived but UIKit did not restore the initiating controller")
-        precondition(completions == 1 && returned,"Unexpected loopback completion")
+        precondition(completions == 1,"Duplicate loopback completion")
         precondition(window.isKeyWindow && LoginAccess.shared.currentWindow() === window)
         precondition(!LoginAccess.shared.hasPanel && LoginAccess.shared.attached(to:window))
-        fputs("System session returned once to its initiating window with the path-only callback intact\n", stderr)
+        // Check actual AppAuth against the same URL shape independently of
+        // Swift Foundation's raw string representation. No account is involved.
+        var delivered = false
+        var responses = 0
+        JTCheckAppAuth(root,loopback("appauth")) { accepted in
+            responses += 1
+            delivered = accepted
+        }
+        for _ in 0..<150 {
+            try? await Task.sleep(nanoseconds:200_000_000)
+            if responses > 0 && hostVisible() { break }
+        }
+        precondition(responses == 1 && delivered,"AppAuth 1.7.6 did not deliver the expected test denial")
+        precondition(hostVisible() && !LoginAccess.shared.hasPanel,"AppAuth did not restore its presenter")
+        precondition(returned && completions == 1,"System callback changed route or query")
     }
 
     // Actual GTMSessionFetcher with controlled HTTP statuses, no OAuth or

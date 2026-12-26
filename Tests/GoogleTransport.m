@@ -2,9 +2,45 @@
 // offline test API. No provider, OAuth client, accounts, identifiers or tokens.
 #import <UIKit/UIKit.h>
 #import <GTMSessionFetcher/GTMSessionFetcher.h>
+#import "OIDAuthorizationRequest.h"
+#import "OIDAuthorizationService.h"
+#import "OIDError.h"
+#import "OIDExternalUserAgentIOS.h"
+#import "OIDExternalUserAgentSession.h"
+#import "OIDServiceConfiguration.h"
 #if !TARGET_OS_SIMULATOR || GTM_DISABLE_FETCHER_TEST_BLOCK
 #error Google transport tests require an offline simulator
 #endif
+
+// Exercise the SDK's own web session, URL matching and completion. The
+// loopback server can only return a denial to this simulator-only app.
+static id<OIDExternalUserAgentSession> localSession;
+void JTCheckAppAuth(UIViewController *source, NSURL *local, void (^done)(BOOL)) {
+    if (localSession || ![local.scheme isEqualToString:@"http"] ||
+        ![local.host isEqualToString:@"127.0.0.1"] || !local.port ||
+        ![local.path isEqualToString:@"/appauth"] || local.query || local.fragment) {
+        done(NO);
+        return;
+    }
+    OIDServiceConfiguration *config = [[OIDServiceConfiguration alloc]
+        initWithAuthorizationEndpoint:local tokenEndpoint:[local URLByAppendingPathComponent:@"unused"]];
+    OIDAuthorizationRequest *request = [[OIDAuthorizationRequest alloc]
+        initWithConfiguration:config clientId:@"local-test" scopes:nil
+        redirectURL:[NSURL URLWithString:@"sg.ghostbase.jerktokcapture:/oauth2callback"]
+        responseType:OIDResponseTypeCode additionalParameters:nil];
+    OIDExternalUserAgentIOS *agent = [[OIDExternalUserAgentIOS alloc]
+        initWithPresentingViewController:source prefersEphemeralSession:YES];
+    localSession = [OIDAuthorizationService presentAuthorizationRequest:request externalUserAgent:agent
+        callback:^(OIDAuthorizationResponse *response, NSError *error) {
+            BOOL delivered = !response && [error.domain isEqualToString:OIDOAuthAuthorizationErrorDomain] &&
+                             error.code == OIDErrorCodeOAuthAuthorizationAccessDenied;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                localSession = nil;
+                fputs(delivered ? "AppAuth fixture denial delivered\n" : "AppAuth fixture unexpected outcome\n", stderr);
+                done(delivered);
+            });
+        }];
+}
 
 void JTCheckGoogleTransport(NSInteger code, BOOL match, BOOL transient, NSUInteger delay, void (^done)(NSInteger)) {
     NSURL *url = [NSURL URLWithString:@"https://fixture.invalid/profile"];

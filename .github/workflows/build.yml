@@ -42,7 +42,7 @@ jobs:
         run: bash Scripts/test.sh
       - name: Build and verify iPhoneOS arm64
         run: bash Scripts/build.sh
-      # Only the offline Simulator test links the upstream HTTP transport.
+      # Only the offline Simulator test links the upstream transport and AppAuth.
       - name: Check out the Google transport for the simulator
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -50,7 +50,14 @@ jobs:
           ref: 9534039303015a84837090d20fa21cae6e5eadb6 # v3.3.2
           path: build/gtm-test
           persist-credentials: false
-      - name: Verify Google transport events, log recovery and settings in iOS Simulator
+      - name: Check out AppAuth 1.7.6 for the simulator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: openid/AppAuth-iOS
+          ref: 2781038865a80e2c425a1da12cc1327bcd56501f
+          path: build/appauth-test
+          persist-credentials: false
+      - name: Verify AppAuth routing, Google transport, log recovery and settings in iOS Simulator
         # A cold Intel simulator can take 13 minutes to build, boot and install
         # both copies. Allow time for the sessions, relaunch and UI captures.
         # The web-session deadline is enforced separately by the simulator app.
