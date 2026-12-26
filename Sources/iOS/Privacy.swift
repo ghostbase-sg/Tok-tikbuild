@@ -121,8 +121,13 @@ struct DiscussionView: View {
                                 Spacer()
                                 let blocked = model.config[.blockedImages].contains(id)
                                 Button(blocked ? tr("Разблокировать","Unblock"):tr("Заблокировать","Block")) {
-                                    if blocked { model.config[.blockedImages].removeAll { $0 == id } }
-                                    else { model.config[.blockedImages].append(id) }
+                                    if blocked {
+                                        model.config[.blockedImages].removeAll { $0 == id }
+                                        Visible.blockedPreviews.removeObject(forKey:id as NSString)
+                                    } else {
+                                        _ = Visible.imageID(image,remember:true)
+                                        model.config[.blockedImages].append(id)
+                                    }
                                 }.disabled(!blocked && model.config[.blockedImages].count >= 500)
                             }
                         }

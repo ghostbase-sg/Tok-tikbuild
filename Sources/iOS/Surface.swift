@@ -6,6 +6,16 @@ import AVFoundation
 // The signal never wins a gesture and does not retain coordinates, controls or text.
 final class InteractionEnd: UIGestureRecognizer {
     var callback: (() -> Void)?
+    override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent) {
+        var view = touches.first?.view
+        while let node = view {
+            if node is UITextField || node is UITextView || node is UISearchBar || node is TimeBar {
+                state = .failed
+                return
+            }
+            view = node.superview
+        }
+    }
     override func touchesEnded(_ touches:Set<UITouch>,with event:UIEvent) { state = .failed; callback?() }
     override func touchesCancelled(_ touches:Set<UITouch>,with event:UIEvent) { state = .failed; callback?() }
     override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
@@ -78,8 +88,14 @@ final class Surface {
         guard config.needsHost else { stop(); return }
         UIView.performWithoutAnimation {
             revert()
-            let elements = Visible.nodes(root)
             if config[.dock] { dock.apply(in:controller,config:config) } else { dock.remove() }
+            if config[.dock], config.enabled.isSubset(of:[.dock,.glass,.centered,.noTitles,.remember,.background]),
+               config.mine == .system, config.others == .system, !config.changesFeed, !config.changesComments,
+               config[.topTabs].isEmpty {
+                rate.restore(); lastPlayer = nil
+                return
+            }
+            let elements = Visible.nodes(root)
             if config[.oled], root.traitCollection.userInterfaceStyle == .dark {
                 for view in elements where view === root || view is UITableView || view is UICollectionView {
                     guard let c = view.backgroundColor?.resolvedColor(with:view.traitCollection) else { continue }

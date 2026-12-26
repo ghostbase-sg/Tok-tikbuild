@@ -5,6 +5,12 @@ import CryptoKit
 @MainActor
 enum Visible {
     static weak var source: UIView?
+    // Keep only small local thumbnails while this process is running. Nothing in settings exports.
+    static let blockedPreviews: NSCache<NSString,UIImage> = {
+        let c = NSCache<NSString,UIImage>()
+        c.countLimit = 200
+        return c
+    }()
     // Work on materialized, visible native views only. Never read text input, web content or messages.
     static func nodes(_ root: UIView, budget: Int = 1400) -> [UIView] {
         var queue = [root], result: [UIView] = []
@@ -93,14 +99,16 @@ enum Visible {
             $0.bounds.width >= 64 && $0.bounds.height >= 56 && $0.bounds.width <= 320 && $0.bounds.height <= 330
         }?.image
     }
-    static func imageID(_ image: UIImage) -> String? {
+    static func imageID(_ image: UIImage,remember:Bool = false) -> String? {
         let f = UIGraphicsImageRendererFormat()
         f.scale = 1
         let image = UIGraphicsImageRenderer(size:CGSize(width:32,height:32),format:f).image { _ in
             image.draw(in:CGRect(x:0,y:0,width:32,height:32))
         }
         guard let pixels = image.pngData() else { return nil }
-        return SHA256.hash(data:pixels).map { String(format:"%02x",$0) }.joined()
+        let id = SHA256.hash(data:pixels).map { String(format:"%02x",$0) }.joined()
+        if remember { blockedPreviews.setObject(image,forKey:id as NSString) }
+        return id
     }
     static func player(_ nodes: [UIView]) -> (UIView,AVPlayer)? {
         for v in nodes where v.bounds.width > 180 && v.bounds.height > 170 {

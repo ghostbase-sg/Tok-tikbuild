@@ -196,9 +196,21 @@ struct EditList: View {
             Section {
                 if values.isEmpty { Text(tr("Список пуст","Empty list")).foregroundColor(.secondary) }
                 ForEach(values,id:\.self) { s in
-                    if group == .blockedImages { Text(String(s.prefix(16)) + "…").monospacedDigit() }
+                    if group == .blockedImages {
+                        HStack(spacing:12) {
+                            if let thumb = Visible.blockedPreviews.object(forKey:s as NSString) {
+                                Image(uiImage:thumb).resizable().scaledToFit().frame(width:42,height:42)
+                            } else { Image(systemName:"photo").foregroundColor(.secondary) }
+                            Text(String(s.prefix(16)) + "…").font(.footnote.monospaced())
+                        }
+                    }
                     else { Text(s) }
-                }.onDelete { model.config[group].remove(atOffsets:$0) }
+                }.onDelete { indices in
+                    if group == .blockedImages {
+                        for i in indices { Visible.blockedPreviews.removeObject(forKey:values[i] as NSString) }
+                    }
+                    model.config[group].remove(atOffsets:indices)
+                }
                     .onMove { model.config[group].move(fromOffsets:$0,toOffset:$1) }
             }
         }.navigationTitle(group.title)
@@ -247,7 +259,10 @@ struct DataSettings: View {
         }
         .confirmationDialog(tr("Заменить текущие настройки?","Replace current settings?"),
                             isPresented:Binding(get:{action != nil},set:{ if !$0 { action = nil } }),titleVisibility:.visible) {
-            Button(tr("Заменить","Replace"),role:.destructive) { model.config = proposed ?? Settings() }
+            Button(tr("Заменить","Replace"),role:.destructive) {
+                Visible.blockedPreviews.removeAllObjects()
+                model.config = proposed ?? Settings()
+            }
             Button(tr("Отмена","Cancel"),role:.cancel) {}
         }
         .alert(tr("Не удалось обработать файл","Could not process file"),isPresented:$error) { Button("OK") {} }
