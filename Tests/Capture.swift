@@ -361,6 +361,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
     // Unknown screens must allow only the menu, never navigation or a retry.
     private func exerciseWait(in window: UIWindow) {
         Model.shared.config.language = .ru
+        let journal = LoginJournal.shared
+        let baseline = journal.snapshot.entries.count
         let first = UIActivityIndicatorView(style:.large)
         first.bounds = CGRect(x:0,y:0,width:40,height:40)
         first.center = CGPoint(x:window.bounds.midX,y:window.bounds.midY)
@@ -369,15 +371,25 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         window.layoutIfNeeded()
         guard first.isAnimating, first.displayed else { fatalError("UIKit indicator is not on screen") }
         guard LoginScene.read(window)?.wheel === first else { fatalError("Window indicator not recognized") }
-        awaitSignals([.spinnerVisible],remaining:20) {
+        awaitSignals([.spinnerVisible],remaining:20,after:baseline) {
             first.removeFromSuperview()
             let wheel = UIActivityIndicatorView(style:.large)
             wheel.bounds = first.bounds
             wheel.center = first.center
             window.addSubview(wheel)
+            let started = ProcessInfo.processInfo.systemUptime
             wheel.startAnimating()
-            self.awaitSignals([.spinnerReplaced,.spinnerOver15s,.waitProlonged],remaining:55) {
-                precondition(LoginRecovery.shared.visible)
+            // Observe the actual card while on screen. Disk events can lag
+            // behind UIKit or refer to an earlier indicator during startup.
+            Task { @MainActor in
+                while !LoginRecovery.shared.visible &&
+                        ProcessInfo.processInfo.systemUptime - started < 55 {
+                    try? await Task.sleep(nanoseconds:100_000_000)
+                }
+                precondition(LoginRecovery.shared.visible && wheel.isAnimating && wheel.displayed,
+                             "Missing active wait card. " + journal.snapshot.text)
+                precondition(ProcessInfo.processInfo.systemUptime - started >= SignInWait.threshold,
+                             "Previous indicator's time leaked into the new wait")
                 precondition(!LoginAccess.shared.canReturn(in:window))
                 window.layoutIfNeeded()
                 let image = UIGraphicsImageRenderer(bounds:window.bounds).image { _ in
@@ -385,9 +397,10 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
                 }
                 try! image.pngData()!.write(to:self.directory.appendingPathComponent("waiting.png"),options:.atomic)
                 wheel.stopAnimating()
-                self.awaitSignals([.spinnerGone],remaining:12) {
+                self.awaitSignals([.spinnerReplaced,.spinnerOver15s,.waitProlonged,.spinnerGone],
+                                  remaining:12,after:baseline) {
                     precondition(!LoginRecovery.shared.visible)
-                    precondition(LoginJournal.shared.snapshot.entries.filter { $0.code == .waitProlonged }.count == 1)
+                    precondition(journal.snapshot.entries.dropFirst(baseline).filter { $0.code == .waitProlonged }.count == 1)
                     wheel.removeFromSuperview()
                     try! "PASS".write(to:self.directory.appendingPathComponent("recorded.txt"),atomically:true,encoding:.utf8)
                 }
@@ -395,15 +408,16 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         }
     }
 
-    private func awaitSignals(_ required: [LoginJournal.Signal], remaining: Int, ready: @escaping () -> Void) {
+    private func awaitSignals(_ required: [LoginJournal.Signal], remaining: Int, after: Int = 0,
+                              ready: @escaping () -> Void) {
         let journal = LoginJournal.shared
         let current = journal.snapshot
-        let codes = current.entries.map(\.code)
+        let codes = current.entries.dropFirst(after).map(\.code)
         if current.recording, !current.diskError, required.allSatisfy(codes.contains),
            journal.persisted(current.entries) { ready(); return }
         guard remaining > 0 else { fatalError("Timed out waiting for \(required), got \(current.text)") }
         DispatchQueue.main.asyncAfter(deadline:.now() + .seconds(1)) {
-            self.awaitSignals(required,remaining:remaining-1,ready:ready)
+            self.awaitSignals(required,remaining:remaining-1,after:after,ready:ready)
         }
     }
     private func next() {
