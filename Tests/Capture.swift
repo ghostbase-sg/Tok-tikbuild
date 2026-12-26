@@ -18,7 +18,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         ("light",nil,.light,.ru), ("dark",nil,.dark,.en),
         ("privacy",.privacy,.dark,.ru), ("appearance",.look,.light,.ru),
         ("feed",.feed,.light,.en), ("messages",.inbox,.dark,.ru),
-        ("confirmations",.confirm,.light,.ru), ("comments",.discussion,.dark,.en)
+        ("confirmations",.confirm,.light,.ru), ("comments",.discussion,.dark,.en),
+        ("preferences",.prefs,.light,.ru)
     ]
     func scene(_ scene:UIScene,willConnectTo session:UISceneSession,options connectionOptions:UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
@@ -28,7 +29,12 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
     private func next() {
         guard let window else { return }
         guard !pages.isEmpty else {
-            try? "PASS · production settings rendered".write(to:directory.appendingPathComponent("result.txt"),atomically:true,encoding:.utf8)
+            let path = directory.appendingPathComponent("result.txt")
+            DispatchQueue.global(qos:.userInitiated).async {
+                let result = LocalKeychain.check()
+                let report = "PASS · production settings rendered\nSimulator Keychain · \(result)"
+                try? report.write(to:path,atomically:true,encoding:.utf8)
+            }
             return
         }
         let (file,page,theme,language) = pages.removeFirst()

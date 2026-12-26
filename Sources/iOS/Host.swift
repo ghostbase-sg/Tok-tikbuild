@@ -111,8 +111,6 @@ final class Host: NSObject {
         running = true
         changed()
         NotificationCenter.default.addObserver(self,selector:#selector(changed),name:.jtChanged,object:nil)
-        JTConnect({ receiver, role in Host.instance.receive(receiver,role) },
-                  { receiver, action, next in Confirmations.route(receiver,action,next) })
     }
     func present(from parent: UIViewController? = nil) {
         guard presented == nil, let source = parent ?? top, !(source is UIAlertController) else { return }
@@ -160,7 +158,10 @@ final class Host: NSObject {
         if enabled("commentCell") { roles += ["showComment","endComment"] }
         if roles.count > 1 { roles.append("retire") }
         roles += Panel.confirm.flags.filter { config[$0] }.map(\.rawValue)
-        JTSetUIOptions(config[.noRefresh],config[.stopStories],roles)
+        if config[.noRefresh] { roles.append("refresh") }
+        if config[.stopStories] { roles.append("stories") }
+        JTConnect(roles, { receiver, role in Host.instance.receive(receiver,role) },
+                  { receiver, action, next in Confirmations.route(receiver,action,next) })
         let visible = effects.keyEnumerator().allObjects.compactMap { $0 as? NSObject }
         for item in visible {
             guard let state = effects.object(forKey:item) else { continue }

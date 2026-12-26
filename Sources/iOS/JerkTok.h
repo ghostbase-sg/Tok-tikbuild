@@ -8,10 +8,9 @@ typedef void (^JTEvent)(NSObject *receiver, NSString *event);
 - (void)resume;
 @end
 typedef void (^JTDecision)(NSObject *receiver, NSString *action, JTContinuation *next);
-void JTConnect(JTEvent update, JTDecision decide);
+void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide);
 id _Nullable JTValue(NSObject * _Nullable receiver, NSString *field);
 NSIndexPath * _Nullable JTCommentIndex(NSObject *manager, NSObject *comment);
-void JTSetUIOptions(BOOL freezeRefresh, BOOL stopAdvance, NSArray<NSString *> *roles);
 BOOL JTReadInboxRow(NSObject *viewModel, NSObject *row);
 void JTBackground(NSObject *receiver);
 BOOL JTPlaybackRate(NSObject *receiver, double rate);

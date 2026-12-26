@@ -25,7 +25,7 @@ cat > dist/JerkTok.framework/Info.plist <<'PLIST'
 <key>CFBundlePackageType</key><string>FMWK</string>
 <key>CFBundleIdentifier</key><string>sg.ghostbase.JerkTok</string>
 <key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>MinimumOSVersion</key><string>15.0</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 </dict></plist>

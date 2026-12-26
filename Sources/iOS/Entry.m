@@ -89,20 +89,18 @@ BOOL JTPlaybackRate(NSObject *receiver, double rate) {
 }
 
 static NSSet<NSString *> *activeRoles;
-static BOOL noRefresh, pauseStories;
-void JTSetUIOptions(BOOL freezeRefresh, BOOL stopAdvance, NSArray<NSString *> *roles) {
-    activeRoles = [NSSet setWithArray:roles];
-    noRefresh = freezeRefresh;
-    pauseStories = stopAdvance;
-}
+static NSMutableSet<NSValue *> *installed;
 
 // The dispatch table is deliberately closed. Never replace an inherited UIKit method.
 static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent update, JTDecision decide) {
+    if (![activeRoles containsObject:role]) return;
     Class cls = NSClassFromString(name);
     if (!cls) return;
     SEL sel = NSSelectorFromString(method);
     Method m = class_getInstanceMethod(cls,sel);
     if (!m || (class_getSuperclass(cls) && class_getInstanceMethod(class_getSuperclass(cls),sel) == m)) return;
+    NSValue *key = [NSValue valueWithPointer:m];
+    if ([installed containsObject:key]) return;
     const char *types = method_getTypeEncoding(m);
     IMP original = method_getImplementation(m);
     IMP adapted = NULL;
@@ -139,7 +137,7 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
         });
     } else if (!strcmp(types,"B16@0:8") && [role isEqualToString:@"refresh"]) {
         adapted = imp_implementationWithBlock(^BOOL(NSObject *owner) {
-            return (NSThread.isMainThread && noRefresh) || ((BOOL(*)(id,SEL))original)(owner,sel);
+            return (NSThread.isMainThread && [activeRoles containsObject:role]) || ((BOOL(*)(id,SEL))original)(owner,sel);
         });
     } else if (!strcmp(types,"B16@0:8") && [role isEqualToString:@"player"]) {
         adapted = imp_implementationWithBlock(^BOOL(NSObject *owner) {
@@ -149,83 +147,89 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
         });
     } else if (!strcmp(types,"v44@0:8{CGPoint=dd}16B32d36") && [role isEqualToString:@"stories"]) {
         adapted = imp_implementationWithBlock(^(NSObject *owner, CGPoint point, BOOL automatic, double interval) {
-            if (automatic && NSThread.isMainThread && pauseStories) return;
+            if (automatic && NSThread.isMainThread && [activeRoles containsObject:role]) return;
             ((void(*)(id,SEL,CGPoint,BOOL,double))original)(owner,sel,point,automatic,interval);
         });
     }
-    if (adapted) method_setImplementation(m,adapted);
+    if (adapted) {
+        method_setImplementation(m,adapted);
+        [installed addObject:key];
+    }
 }
 
-void JTConnect(JTEvent update, JTDecision decide) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+// Called on the main thread. A clean install touches only the settings controller.
+// Installed methods continue to call the host directly when their role is off.
+void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
+    NSSet *requested = [NSSet setWithArray:roles];
+    if ([activeRoles isEqualToSet:requested]) return;
+    activeRoles = requested;
+    if (!installed) installed = [NSMutableSet set];
 #define VIEW(c,m,r) JTBind(@c,@m,@r,update,nil)
 #define ACTION(c,m,r) JTBind(@c,@m,@r,nil,decide)
-        VIEW("TTKSettingsViewController","viewWillAppear:","settings");
-        VIEW("TTKSettingsViewController","viewDidAppear:","settings");
-        VIEW("TTKSettingsViewController","refreshPage:","settings");
-        VIEW("PNSSwitchCell","cellWillAppear","privacy");
-        VIEW("PNSSwitchCell","configWithViewModel:","privacy");
-        VIEW("AWEFeedViewTemplateCell","containerWillDisplay","feedCell");
-        VIEW("AWEAwemeBaseViewController","containerWillDisplay","post");
-        VIEW("AWEAwemeBaseViewController","containerDidEndDisplaying","retire");
-        VIEW("AWEAwemeBaseViewController","setModel:","postChanged");
-        VIEW("AWECommentPanelBaseCell","configWithComment:","commentCell");
-        VIEW("AWECommentPanelBaseCell","prepareForReuse","retire");
-        VIEW("TTKCommentPanelViewController","viewDidAppear:","discussion");
-        VIEW("TTKCommentPanelViewController","viewDidDisappear:","retire");
-        VIEW("AWEUserWorkCollectionViewCell","setModel:","cover");
-        VIEW("AWEUserWorkCollectionViewCell","prepareForReuse","retire");
-        VIEW("AWEIMMessageBaseViewController","viewWillAppear:","chat");
-        VIEW("AWEIMMessageBaseViewController","viewDidAppear:","chat");
-        VIEW("AWEIMMessageBaseCellView","updateCellViewModel:","message");
-        VIEW("AWEIMMessageListViewController","collectionView:willDisplayCell:forItemAtIndexPath:","showMessage");
-        VIEW("AWEIMMessageListViewController","collectionView:didEndDisplayingCell:forItemAtIndexPath:","endMessage");
-        VIEW("TTKCommentListControllerComponent","tableView:willDisplayCell:forRowAtIndexPath:","showComment");
-        VIEW("TTKCommentListControllerComponent","tableView:didEndDisplayingCell:forRowAtIndexPath:","endComment");
-        VIEW("AWEIMMessageBaseCellView","prepareForReuse","retire");
-        VIEW("AWEIMMessageBaseViewController","viewWillDisappear:","chatHide");
-        VIEW("AWESubCommentFooterView","updateExpandButtonHiddenState","replies");
-        VIEW("TTKAvatar","render","avatar");
-        VIEW("TTKAvatar","didFinishUpdateAwemeUser","avatar");
-        VIEW("TTKAvatar","prepareForReuse","retire");
-        VIEW("AWEFeedContainerViewController","viewDidAppear:","header");
-        VIEW("TTKStory2FeedCollectionView","beginAnimateScrollToOffset:autoAdvanced:interval:","stories");
-        VIEW("TTKFeedXTabContainerViewController","disablePullToRefreshGestureRecognizer","refresh");
-        VIEW("TTKFeedInteractionPlayerContainerElement","disablePullToRefreshGestureRecognizer","refresh");
-        VIEW("TTKMediaVideoPlayerController","play","player");
-        VIEW("AWEVideoPlayerController","play","player");
-        VIEW("TTKProfileHomeViewController","viewWillAppear:","account");
-        VIEW("TTKProfileHomeViewController","viewDidAppear:","account");
-        VIEW("TTKProfileOtherViewController","viewDidAppear:","profile");
-        VIEW("AWEIMInboxDMSectionController","viewControllerDidAppear:","inbox");
-        VIEW("AWEIMInboxDMSectionController","viewControllerDidDisappear:","retire");
-        VIEW("TTKPlayInteractionLikeElement","containerWillDisplay","likes");
-        VIEW("TTKPlayInteractionLikeElement","mountStateDidUpdate","likes");
-        VIEW("AWEPlayInteractionCommentElement","containerWillDisplay","comments");
-        VIEW("AWEPlayInteractionCommentElement","mountStateDidUpdate","comments");
-        VIEW("AWEPlayInteractionShareElement","containerWillDisplay","shares");
-        VIEW("AWEPlayInteractionShareElement","mountStateDidUpdate","shares");
-        VIEW("TTKPlayInteractionFavoriteElement","containerWillDisplay","saves");
-        VIEW("TTKPlayInteractionFavoriteElement","mountStateDidUpdate","saves");
-        VIEW("TTKTabBar","layoutSubviews","tabs");
-        ACTION("TTKFeedInteractionLikeManager","onLikeButtonClicked","likeVideo");
-        ACTION("TTKFeedInteractionLikeManager","onLikeButtonClickedWithEnterMethod:","likeVideo");
-        ACTION("TTKFeedInteractionLikeManager","doubleTapLikeWithAnimation:","double");
-        ACTION("TTKFeedInteractionFavoriteManager","favoriteButtonClicked","favorite");
-        ACTION("AWECommentPanelBaseCell","onLikeAction:","likeComment");
-        ACTION("TTKCommentInteractionLikeView","clickLikeButton","likeComment");
-        ACTION("TTKRelationButtonViewModel","follow","follow");
-        ACTION("TTKRelationButtonViewModel","unfollow","unfollow");
-        ACTION("AWEIMProfileRelationView","p_didTapFollowButton","follow");
-        ACTION("AWEIMProfileRelationView","p_didTapUnfollowButton","unfollow");
-        ACTION("TTKRepostButtonView","repostButtonTapped:","repost");
-        ACTION("TikTokCommentImpl.CommentInputSendButtonViewComponent","didTapSendButton","comment");
-        ACTION("TTKCommentQuickInputViewController","sendCommentButtonClicked:","comment");
-        ACTION("TTKInternalSharePanelExtensionAdapterImpl","didPressSendFromCell:","send");
-        ACTION("AWEIMMainPostShareDMViewController","didPressSendFromCell:","send");
-        ACTION("TikTokIMImplSwift.SharePostPickerViewController","onSendTapped","send");
+    VIEW("TTKSettingsViewController","viewWillAppear:","settings");
+    VIEW("TTKSettingsViewController","viewDidAppear:","settings");
+    VIEW("TTKSettingsViewController","refreshPage:","settings");
+    VIEW("PNSSwitchCell","cellWillAppear","privacy");
+    VIEW("PNSSwitchCell","configWithViewModel:","privacy");
+    VIEW("AWEFeedViewTemplateCell","containerWillDisplay","feedCell");
+    VIEW("AWEAwemeBaseViewController","containerWillDisplay","post");
+    VIEW("AWEAwemeBaseViewController","containerDidEndDisplaying","retire");
+    VIEW("AWEAwemeBaseViewController","setModel:","postChanged");
+    VIEW("AWECommentPanelBaseCell","configWithComment:","commentCell");
+    VIEW("AWECommentPanelBaseCell","prepareForReuse","retire");
+    VIEW("TTKCommentPanelViewController","viewDidAppear:","discussion");
+    VIEW("TTKCommentPanelViewController","viewDidDisappear:","retire");
+    VIEW("AWEUserWorkCollectionViewCell","setModel:","cover");
+    VIEW("AWEUserWorkCollectionViewCell","prepareForReuse","retire");
+    VIEW("AWEIMMessageBaseViewController","viewWillAppear:","chat");
+    VIEW("AWEIMMessageBaseViewController","viewDidAppear:","chat");
+    VIEW("AWEIMMessageBaseCellView","updateCellViewModel:","message");
+    VIEW("AWEIMMessageListViewController","collectionView:willDisplayCell:forItemAtIndexPath:","showMessage");
+    VIEW("AWEIMMessageListViewController","collectionView:didEndDisplayingCell:forItemAtIndexPath:","endMessage");
+    VIEW("TTKCommentListControllerComponent","tableView:willDisplayCell:forRowAtIndexPath:","showComment");
+    VIEW("TTKCommentListControllerComponent","tableView:didEndDisplayingCell:forRowAtIndexPath:","endComment");
+    VIEW("AWEIMMessageBaseCellView","prepareForReuse","retire");
+    VIEW("AWEIMMessageBaseViewController","viewWillDisappear:","chatHide");
+    VIEW("AWESubCommentFooterView","updateExpandButtonHiddenState","replies");
+    VIEW("TTKAvatar","render","avatar");
+    VIEW("TTKAvatar","didFinishUpdateAwemeUser","avatar");
+    VIEW("TTKAvatar","prepareForReuse","retire");
+    VIEW("AWEFeedContainerViewController","viewDidAppear:","header");
+    VIEW("TTKStory2FeedCollectionView","beginAnimateScrollToOffset:autoAdvanced:interval:","stories");
+    VIEW("TTKFeedXTabContainerViewController","disablePullToRefreshGestureRecognizer","refresh");
+    VIEW("TTKFeedInteractionPlayerContainerElement","disablePullToRefreshGestureRecognizer","refresh");
+    VIEW("TTKMediaVideoPlayerController","play","player");
+    VIEW("AWEVideoPlayerController","play","player");
+    VIEW("TTKProfileHomeViewController","viewWillAppear:","account");
+    VIEW("TTKProfileHomeViewController","viewDidAppear:","account");
+    VIEW("TTKProfileOtherViewController","viewDidAppear:","profile");
+    VIEW("AWEIMInboxDMSectionController","viewControllerDidAppear:","inbox");
+    VIEW("AWEIMInboxDMSectionController","viewControllerDidDisappear:","retire");
+    VIEW("TTKPlayInteractionLikeElement","containerWillDisplay","likes");
+    VIEW("TTKPlayInteractionLikeElement","mountStateDidUpdate","likes");
+    VIEW("AWEPlayInteractionCommentElement","containerWillDisplay","comments");
+    VIEW("AWEPlayInteractionCommentElement","mountStateDidUpdate","comments");
+    VIEW("AWEPlayInteractionShareElement","containerWillDisplay","shares");
+    VIEW("AWEPlayInteractionShareElement","mountStateDidUpdate","shares");
+    VIEW("TTKPlayInteractionFavoriteElement","containerWillDisplay","saves");
+    VIEW("TTKPlayInteractionFavoriteElement","mountStateDidUpdate","saves");
+    VIEW("TTKTabBar","layoutSubviews","tabs");
+    ACTION("TTKFeedInteractionLikeManager","onLikeButtonClicked","likeVideo");
+    ACTION("TTKFeedInteractionLikeManager","onLikeButtonClickedWithEnterMethod:","likeVideo");
+    ACTION("TTKFeedInteractionLikeManager","doubleTapLikeWithAnimation:","double");
+    ACTION("TTKFeedInteractionFavoriteManager","favoriteButtonClicked","favorite");
+    ACTION("AWECommentPanelBaseCell","onLikeAction:","likeComment");
+    ACTION("TTKCommentInteractionLikeView","clickLikeButton","likeComment");
+    ACTION("TTKRelationButtonViewModel","follow","follow");
+    ACTION("TTKRelationButtonViewModel","unfollow","unfollow");
+    ACTION("AWEIMProfileRelationView","p_didTapFollowButton","follow");
+    ACTION("AWEIMProfileRelationView","p_didTapUnfollowButton","unfollow");
+    ACTION("TTKRepostButtonView","repostButtonTapped:","repost");
+    ACTION("TikTokCommentImpl.CommentInputSendButtonViewComponent","didTapSendButton","comment");
+    ACTION("TTKCommentQuickInputViewController","sendCommentButtonClicked:","comment");
+    ACTION("TTKInternalSharePanelExtensionAdapterImpl","didPressSendFromCell:","send");
+    ACTION("AWEIMMainPostShareDMViewController","didPressSendFromCell:","send");
+    ACTION("TikTokIMImplSwift.SharePostPickerViewController","onSendTapped","send");
 #undef ACTION
 #undef VIEW
-    });
 }
