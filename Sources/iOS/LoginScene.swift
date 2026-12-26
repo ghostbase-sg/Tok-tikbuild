@@ -1,0 +1,122 @@
+import UIKit
+
+// Only class membership and visibility. Do not retain, stringify or export
+// controllers, input, web content, view identifiers or accessibility labels.
+@MainActor
+struct LoginScene {
+    typealias Signal = LoginJournal.Signal
+    let window: UIWindow
+    let top: UIViewController
+    let controller: UIViewController?
+    let screen: Signal
+    let wheel: UIView?
+    let limited: Bool
+    var known: Bool {
+        switch screen {
+        case .screenEmail,.screenLogin,.screenAccountChoice,.screenUnifiedLogin,.screenLoginView: return true
+        default: return false
+        }
+    }
+    static let methods: Set<String> = [
+        "TTKEmailOrUsernameLoginViewController","TMPhoneEmailLoginViewController",
+        "TMRegisteredEmailLoginViewController","AWENewSavedLastSSOLoginViewController",
+        "TTKHistoryLoginViewController","TTKAccountClickLoginViewController"
+    ]
+    static let choices: Set<String> = [
+        "TTKSelectAccountLoginViewController","TIKTOKSelectAccountLoginViewController",
+        "AWEI18NLoginViewController","TTKPadI18NLoginViewController",
+        "TikTokUserImpl.AccountSelectionViewController"
+    ]
+    static func name(_ view: NSObject) -> String { NSStringFromClass(type(of:view)) }
+
+    private static func phase(_ vc: UIViewController) -> Signal? {
+        let type = name(vc)
+        switch type {
+        case "TTKEmailOrUsernameLoginViewController","TMRegisteredEmailLoginViewController": return .screenEmail
+        case "AWENewSavedLastSSOLoginViewController","TTKHistoryLoginViewController": return .screenAccountChoice
+        case "SFSafariViewController": return .screenWeb
+        default:
+            if choices.contains(type) { return .screenAccountChoice }
+            if methods.contains(type) || matches(vc,"AWELoginBaseViewController")
+                || matches(vc,"AWEUserLoginBaseViewController") { return .screenLogin }
+            return nil
+        }
+    }
+    // Only the foreground branch of a standard container. Custom containers
+    // are followed through their already visible, loaded child views.
+    private static func visible(_ root: UIViewController, window: UIWindow) -> [UIViewController] {
+        var result: [UIViewController] = [], pending = [root]
+        while result.count < 32, let node = pending.popLast() {
+            guard let view = node.viewIfLoaded, view.window === window, view.displayed,
+                  !node.isBeingDismissed, !node.isMovingFromParent else { continue }
+            if let modal = node.presentedViewController {
+                result.removeAll()
+                pending = [modal]
+                continue
+            }
+            result.append(node)
+            if let nav = node as? UINavigationController {
+                if let child = nav.visibleViewController, child !== node { pending.append(child) }
+            } else if let tab = node as? UITabBarController {
+                if let child = tab.selectedViewController, child !== node { pending.append(child) }
+            } else {
+                pending.append(contentsOf:node.children.suffix(16))
+            }
+        }
+        return result
+    }
+    static func read(_ window: UIWindow) -> LoginScene? {
+        guard var root = window.rootViewController else { return nil }
+        // A full-screen presentation can detach the presenting view entirely.
+        for _ in 0..<24 {
+            guard let presented = root.presentedViewController else { break }
+            root = presented
+        }
+        let branch = visible(root,window:window)
+        guard let top = branch.first, let base = top.viewIfLoaded else { return nil }
+        if branch.contains(where:{ $0 is UIAlertController }) {
+            return LoginScene(window:window,top:top,controller:nil,screen:.screenAlert,wheel:nil,limited:false)
+        }
+        let candidates = branch.compactMap { vc in phase(vc).map { (vc,$0) } }
+        let matched = candidates.last
+        var state = matched?.1 ?? .screenUnknown
+        let single = candidates.count == 1 ? matched?.0:nil
+        var pending: [UIView] = [base]
+        // A host can place a HUD directly on the window above its root view.
+        if let layer = window.subviews.last(where:{ $0 === base || base.isDescendant(of:$0) }),
+           let index = window.subviews.firstIndex(of:layer) {
+            pending.append(contentsOf:window.subviews.dropFirst(index+1).suffix(8))
+        }
+        var wheel: UIView?
+        var budget = 360
+        var truncated = false
+        while budget > 0, let v = pending.popLast() {
+            budget -= 1
+            if v.isHidden || v.alpha < 0.02 || v is UITextInput || v is UISearchBar || v is JTDecoration
+                || v is UILabel || v is UIImageView || v is UISwitch { continue }
+            if let indicator = v as? UIActivityIndicatorView {
+                if wheel == nil && indicator.isAnimating && indicator.displayed { wheel = indicator }
+                continue
+            }
+            switch name(v) {
+            case "WKWebView":
+                if v.displayed { state = .screenWeb }
+                continue
+            case "TTKUnifiedLoginView","TikTokUserImpl.UnifiedLoginInputView":
+                if state == .screenUnknown && v.displayed { state = .screenUnifiedLogin }
+            case "AWEUserLoginInputView","TMLoginInputView","TMComplianceLoginInputView","TTKSaveAutoLoginView":
+                if state == .screenUnknown && v.displayed { state = .screenLoginView }
+            case "AWEGlobalProgressLoadingView","AWEProgressLoadingView","AWEUILoadingView",
+                 "TTKFeedWelcomeBackLoadingView","AWETextLoadingView","AWEUITextLoadingView":
+                if wheel == nil && v.displayed { wheel = v }
+                continue
+            default: break
+            }
+            if v.subviews.count > 40 { truncated = true }
+            pending.append(contentsOf:v.subviews.suffix(40))
+        }
+        let limited = truncated || !pending.isEmpty
+        return LoginScene(window:window,top:top,controller:state == .screenWeb ? nil:single,
+                          screen:state,wheel:state == .screenWeb ? nil:wheel,limited:limited)
+    }
+}

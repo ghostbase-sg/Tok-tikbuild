@@ -17,6 +17,19 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
     private weak var original: UIWindow?
     private weak var savingControl: UIControl?
     private let journal = LoginJournal.shared
+    var covered: Bool { panel != nil }
+    private var autoCheck: DispatchWorkItem?
+    private func detectLogin() {
+        guard panel == nil, !journal.snapshot.recording else { return }
+        autoCheck?.cancel()
+        let check = DispatchWorkItem { [weak self] in
+            guard let self, !self.journal.snapshot.recording,
+                  let window = self.currentWindow(), LoginScene.read(window)?.known == true else { return }
+            LoginRecovery.shared.watch(window,explicit:false)
+        }
+        autoCheck = check
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.45,execute:check)
+    }
 
     func install() {
         guard !installed else { return }
@@ -24,22 +37,31 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         let center = NotificationCenter.default
         for event in [UIWindow.didBecomeKeyNotification,UIApplication.didBecomeActiveNotification,
                       UIApplication.willResignActiveNotification,UIApplication.didEnterBackgroundNotification,
-                      UIApplication.didReceiveMemoryWarningNotification] {
+                      UIResponder.keyboardDidHideNotification,UIApplication.didReceiveMemoryWarningNotification] {
             center.addObserver(self,selector:#selector(changed(_:)),name:event,object:nil)
         }
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             for window in scene.windows where window.isKeyWindow { attach(to:window) }
         }
         journal.restore()
+        detectLogin()
     }
     @objc private func changed(_ note: Notification) {
         switch note.name {
         case UIWindow.didBecomeKeyNotification:
-            if let window = note.object as? UIWindow { attach(to:window) }
+            if let window = note.object as? UIWindow, window.windowLevel == .normal {
+                attach(to:window)
+                detectLogin()
+            }
+        case UIResponder.keyboardDidHideNotification:
+            detectLogin()
         case UIApplication.didBecomeActiveNotification:
             Host.instance.start()
+            detectLogin()
             if journal.snapshot.recording { journal.event(.active) }
         case UIApplication.willResignActiveNotification:
+            autoCheck?.cancel()
+            LoginRecovery.shared.reset()
             if journal.snapshot.recording { journal.event(.inactive) }
         case UIApplication.didEnterBackgroundNotification:
             if journal.snapshot.recording { journal.event(.background) }
@@ -70,6 +92,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
     func present(over window: UIWindow) {
         guard panel == nil, window.isKeyWindow, let scene = window.windowScene,
               scene.activationState == .foregroundActive, !(window is AccessWindow) else { return }
+        LoginRecovery.shared.reset()
         original = window
         let overlay = AccessWindow(windowScene:scene)
         overlay.windowLevel = UIWindow.Level(rawValue:UIWindow.Level.normal.rawValue + 1)
@@ -104,20 +127,23 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         }
         return true
     }
-    private func front(_ window: UIWindow) -> UIViewController? {
-        var current = window.rootViewController
-        for _ in 0..<24 {
-            guard let vc = current,
-                  let next = vc.presentedViewController ?? (vc as? UINavigationController)?.visibleViewController
-                  ?? (vc as? UITabBarController)?.selectedViewController, next !== vc else { break }
-            current = next
-        }
-        return current
+    func watchHere() {
+        guard let window = original else { return }
+        close()
+        LoginRecovery.shared.watch(window,explicit:true)
     }
+    private func front(_ window: UIWindow) -> UIViewController? {
+        LoginScene.read(window)?.controller
+    }
+    func canReturn(in window: UIWindow) -> Bool { target(in:window) != nil }
     // Only public UIKit navigation, and only between known sign-in screens on
     // the same stack. Never dismiss a provider, consent, verification or lock UI.
     private func target(in window: UIWindow) -> (UINavigationController,UIViewController)? {
-        guard let top = front(window), let nav = top.navigationController,
+        guard let scene = LoginScene.read(window), !scene.limited,
+              let top = scene.controller, let nav = top.navigationController,
+              nav.viewIfLoaded?.window === window, top.viewIfLoaded?.displayed == true,
+              !top.navigationItem.hidesBackButton, top.children.isEmpty,
+              nav.presentedViewController == nil,
               nav.topViewController === top, nav.visibleViewController === top,
               top.presentedViewController == nil, !top.isModalInPresentation,
               !nav.isModalInPresentation, nav.transitionCoordinator == nil,
@@ -128,15 +154,14 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         return (nav,previous)
     }
     static func canReturn(from: String,to: String) -> Bool {
-        let eligible = ["TTKEmailOrUsernameLoginViewController","TMPhoneEmailLoginViewController",
-                        "TMRegisteredEmailLoginViewController","AWENewSavedLastSSOLoginViewController",
-                        "TTKHistoryLoginViewController","TTKAccountClickLoginViewController"]
-        let choices = ["TTKSelectAccountLoginViewController","AWEI18NLoginViewController",
-                       "TTKPadI18NLoginViewController"]
-        return eligible.contains(from) && choices.contains(to)
+        LoginScene.methods.contains(from) && LoginScene.choices.contains(to)
     }
     func returnToChoice() -> Bool {
-        guard let window = original, let (nav,previous) = target(in:window) else {
+        guard let window = original else { return false }
+        return returnToChoice(in:window)
+    }
+    func returnToChoice(in window: UIWindow) -> Bool {
+        guard let (nav,previous) = target(in:window) else {
             journal.event(.returnUnavailable)
             return false
         }
@@ -151,40 +176,24 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         return true
     }
 
-    // Only while the user is recording. Inspect a bounded set of visible view
-    // types at most once per two seconds. No strings, images or field values.
-    func sample() -> (LoginJournal.Signal,Bool)? {
+    private func currentWindow() -> UIWindow? {
         guard panel == nil, UIApplication.shared.applicationState == .active else { return nil }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard let window = scenes.first(where:{ $0.activationState == .foregroundActive })?.windows
-            .first(where:{ $0.isKeyWindow && $0.windowLevel == .normal }), let root = front(window)
-        else { return nil }
-        let phase: LoginJournal.Signal
-        if root is UIAlertController { phase = .screenAlert }
-        else if matches(root,"TTKEmailOrUsernameLoginViewController") ||
-                 matches(root,"TMRegisteredEmailLoginViewController") { phase = .screenEmail }
-        else if matches(root,"TTKSelectAccountLoginViewController") || matches(root,"AWENewSavedLastSSOLoginViewController")
-                 || matches(root,"TTKHistoryLoginViewController") { phase = .screenAccountChoice }
-        else if matches(root,"AWELoginBaseViewController") || matches(root,"AWEUserLoginBaseViewController")
-                 || matches(root,"AWEI18NLoginViewController") || matches(root,"TTKAccountClickLoginViewController")
-                 || matches(root,"TMPhoneEmailLoginViewController") {
-            phase = .screenLogin
-        } else { phase = .screenUnknown }
-        var pending: [UIView] = [window]
-        var budget = 120
-        while budget > 0, let view = pending.popLast() {
-            budget -= 1
-            if view.isHidden || view.alpha < 0.02 || view is UITextField || view is UITextView { continue }
-            if let wheel = view as? UIActivityIndicatorView, wheel.isAnimating && wheel.displayed { return (phase,true) }
-            switch NSStringFromClass(type(of:view)) {
-            case "AWEGlobalProgressLoadingView","AWEProgressLoadingView","AWEUILoadingView",
-                 "TTKFeedWelcomeBackLoadingView","AWETextLoadingView","AWEUITextLoadingView":
-                if view.displayed { return (phase,true) }
-            default: break
-            }
-            if !(view is UILabel || view is UIImageView) { pending.append(contentsOf:view.subviews.suffix(24)) }
+        let windows = scenes.filter { $0.activationState == .foregroundActive }
+            .flatMap { $0.windows }.filter { $0.isKeyWindow && $0.windowLevel == .normal }
+        return windows.count == 1 ? windows.first:nil
+    }
+
+    // Only return categorical results to the recorder. Identity comparisons
+    // are made on the main actor and never leave the active observation.
+    func sample(offline: Bool) -> LoginJournal.Sample? {
+        guard let window = currentWindow(), let scene = LoginScene.read(window) else {
+            LoginRecovery.shared.reset()
+            return nil
         }
-        return (phase,false)
+        let same = LoginRecovery.shared.observe(scene,offline:offline)
+        return LoginJournal.Sample(screen:scene.screen,loading:scene.wheel != nil,
+                                   sameIndicator:same,limited:scene.limited)
     }
     #if targetEnvironment(simulator)
     func attached(to window: UIWindow) -> Bool {

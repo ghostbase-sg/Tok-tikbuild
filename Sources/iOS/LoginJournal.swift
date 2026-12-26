@@ -10,7 +10,12 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
     static let shared = LoginJournal()
 
     enum Signal: String, Codable {
-        case start, stop, timeout, recoveredAfterRelaunch
+        case start, build, stop, timeout, recoveredAfterRelaunch
+        case signedWildcard, signedMalformed, defaultGroupWildcard
+        case profileMatchesPrefix, profileAllowsBundle, profileAllowsDeclaration
+        case observedGroupIsSignedApp, observedGroupIsDeclaredDefault
+        case screenUnavailable, screenWeb, screenLoginView, screenUnifiedLogin, screenScanLimit
+        case spinnerReplaced, spinnerInterrupted, waitProlonged, waitOffline, waitDismissed
         case bindings, active, inactive, background, memoryWarning
         case urlSchemes, outboundQueries, intendedBundle, signedBundle, prefixMatches
         case googleCallback, googleBundle, facebookCallback, appleDeclared, groupDeclared, defaultGroupIsApp
@@ -23,6 +28,12 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
         case saveOptionTapped, saveOptionOff
     }
 
+    struct Sample {
+        let screen: Signal
+        let loading: Bool
+        let sameIndicator: Bool
+        let limited: Bool
+    }
     struct Entry: Codable, Equatable {
         let seconds: Int
         let code: Signal
@@ -32,12 +43,13 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
         var entries: [Entry] = []
         var recording = false
         var diskError = false
+        var build: Int { entries.isEmpty || entries.contains(where:{ $0.code == .build && $0.value == 5 }) ? 5:4 }
         var text: String {
             let lines = entries.map { event in
                 let field = event.value.map { " \($0)" } ?? ""
                 return "+\(event.seconds)s \(event.code.rawValue)" + field
             }
-            return (["JerkTok 1.0.0 (4) | TikTok 48.3.0 (483034)",
+            return (["JerkTok 1.0.0 (\(build)) | TikTok 48.3.0 (483034)",
                      "Relative time. Flags: 1 yes, 0 no, -1 unknown. Probes do not verify sign-in."] + lines)
                 .joined(separator:"\n") + "\n"
         }
@@ -60,6 +72,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
     private var lastPath: Signal?
     private var spinner: Int?
     private var spinnerReported = false
+    private var limited = false
     private var lastPulse = -15
     private var loaded = false
     private var elapsed: Int { min(180,max(0,Int(ProcessInfo.processInfo.systemUptime-started))) }
@@ -70,7 +83,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
     }
 
     private func append(_ code: Signal, _ value: Int? = nil) {
-        if state.entries.count == 150 { state.entries.remove(at:24) }
+        if state.entries.count == 150 { state.entries.remove(at:36) }
         state.entries.append(Entry(seconds:elapsed,code:code,value:value))
     }
     private func flag(_ code: Signal,_ answer: Bool?) {
@@ -107,7 +120,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
             loaded = true
             state.entries = items
             if ![Signal.stop,.timeout,.recoveredAfterRelaunch].contains(last.code) {
-                if state.entries.count == 150 { state.entries.remove(at:24) }
+                if state.entries.count == 150 { state.entries.remove(at:36) }
                 state.entries.append(Entry(seconds:last.seconds,code:.recoveredAfterRelaunch,value:nil))
                 publish()
             } else { publish(write:false) }
@@ -136,6 +149,8 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
     }
 
     @MainActor func begin() {
+        guard !snapshot.recording else { return }
+        LoginRecovery.shared.stop()
         let active = UIApplication.shared.applicationState == .active
         let bound = Int(JTBoundCount())
         queue.async { [self] in
@@ -147,8 +162,8 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
             started = ProcessInfo.processInfo.systemUptime
             foreground = active
             pending = nil; probingSince = nil; delayed = false; lastScreen = nil; lastPath = nil
-            spinner = nil; spinnerReported = false; lastPulse = -15
-            append(.start); append(.bindings,bound); append(active ? .active:.inactive)
+            spinner = nil; spinnerReported = false; limited = false; lastPulse = -15
+            append(.start); append(.build,5); append(.bindings,bound); append(active ? .active:.inactive)
             publish()
             let watch = NWPathMonitor()
             watch.pathUpdateHandler = { [weak self] path in
@@ -178,7 +193,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
                     self.probingSince = self.elapsed
                     self.publish()
                 }
-                let verdict = LocalKeychain.check()
+                let verdict = LocalKeychain.check(using:audit)
                 self.queue.async {
                     guard self.state.recording, sequence == self.generation else { return }
                     self.markSlowProbe()
@@ -193,13 +208,24 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
     private func record(_ a: InstallationAudit) {
         append(.urlSchemes,min(4096,a.count)); append(.outboundQueries,min(4096,a.queries))
         flag(.intendedBundle,a.intendedID); flag(.signedBundle,a.signingID); flag(.prefixMatches,a.prefix)
+        let known = a.signing.identity != .unknown
+        flag(.signedWildcard,known ? a.signing.identity == .wildcard:nil)
+        flag(.signedMalformed,known ? a.signing.identity == .malformed:nil)
+        flag(.defaultGroupWildcard,a.signing.defaultIsWildcard)
+        flag(.profileMatchesPrefix,a.signing.profileMatchesPrefix)
+        flag(.profileAllowsBundle,a.signing.profileAllowsBundle)
+        flag(.profileAllowsDeclaration,a.signing.profileAllowsDeclaration)
         flag(.googleCallback,a.google); flag(.googleBundle,a.googleBundle); flag(.facebookCallback,a.facebook)
         flag(.appleDeclared,a.apple); flag(.groupDeclared,a.sharedContainer); flag(.defaultGroupIsApp,a.primaryGroup)
     }
     private func record(_ result: LocalKeychain.Result) {
         switch result {
-        case let .success(group,mismatch):
-            append(.keychainReadback); flag(.keychainGroupIsApp,group); flag(.keychainPrefixMismatch,mismatch)
+        case let .success(access):
+            append(.keychainReadback)
+            flag(.keychainGroupIsApp,access.bundleSuffix)
+            flag(.observedGroupIsSignedApp,access.matchesSignedApp)
+            flag(.observedGroupIsDeclaredDefault,access.matchesDeclaredDefault)
+            flag(.keychainPrefixMismatch,access.prefixMismatch)
         case let .failure(status,phase):
             let field: Signal
             switch phase {
@@ -241,6 +267,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
         timer?.cancel(); timer = nil
         network?.cancel(); network = nil
         state.recording = false
+        DispatchQueue.main.async { LoginRecovery.shared.reset() }
         append(why)
         publish()
     }
@@ -265,30 +292,43 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
         let sent = ProcessInfo.processInfo.systemUptime
         pingID &+= 1
         let current = pingID
+        let offline = lastPath == .pathUnavailable
         DispatchQueue.main.async {
             let latency = ProcessInfo.processInfo.systemUptime - sent
-            let sample = LoginAccess.shared.sample()
+            guard self.snapshot.recording else { return }
+            let sample = LoginAccess.shared.sample(offline:offline)
             self.queue.async {
                 guard sequence == self.generation, self.state.recording, current == self.pingID else { return }
                 self.accept(sample,latency:latency)
             }
         }
     }
-    private func accept(_ sample: (Signal,Bool)?,latency:TimeInterval) {
+    private func accept(_ sample: Sample?,latency:TimeInterval) {
         let previous = state.entries.last
         pending = nil
         if !delayed && latency >= 6 { delayed = true; append(.mainDelayed) }
         if delayed { append(.mainRecovered,min(180,max(0,Int(latency)))); delayed = false }
         if elapsed-lastPulse >= 15 { lastPulse = elapsed; append(.mainResponding) }
-        if let (screen,loading) = sample {
-            if lastScreen != screen { lastScreen = screen; append(screen) }
-            if loading && spinner == nil { spinner = elapsed; append(.spinnerVisible) }
-            if let since = spinner {
-                if !loading { spinner = nil; spinnerReported = false; append(.spinnerGone) }
-                else if !spinnerReported && elapsed-since >= 15 {
-                    spinnerReported = true; append(.spinnerOver15s)
-                }
+        let screen = sample?.screen ?? .screenUnavailable
+        if screen != lastScreen { lastScreen = screen; append(screen) }
+        if sample?.limited == true && !limited { append(.screenScanLimit) }
+        limited = sample?.limited == true
+        if let sample, sample.loading {
+            if spinner == nil || !sample.sameIndicator {
+                append(spinner == nil ? .spinnerVisible:.spinnerReplaced)
+                spinner = elapsed
+                spinnerReported = false
             }
+            if let since = spinner, !spinnerReported && elapsed-since >= 15 {
+                spinnerReported = true; append(.spinnerOver15s)
+            }
+        } else if spinner != nil {
+            switch screen {
+            case .screenUnavailable,.screenAlert,.screenWeb: append(.spinnerInterrupted)
+            default: append(limited ? .spinnerInterrupted:.spinnerGone)
+            }
+            spinner = nil
+            spinnerReported = false
         }
         if previous != state.entries.last { publish() }
     }

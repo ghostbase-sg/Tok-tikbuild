@@ -160,7 +160,7 @@ struct MainPage: View {
                     link(.links)
                     link(.prefs,value:model.config.language == .auto ? tr("Авто","Auto"):model.config.language.rawValue.uppercased())
                 }
-                Text("JerkTok 1.0.0  ·  " + tr("Сборка 4","Build 4"))
+                Text("JerkTok 1.0.0  ·  " + tr("Сборка 5","Build 5"))
                     .font(.footnote.monospacedDigit()).foregroundColor(.secondary).frame(maxWidth:.infinity)
             } else {
                 let hits = Panel.allCases.filter { panel in

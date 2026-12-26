@@ -60,3 +60,63 @@ print("PASS: screen policy and ambiguous action rejection")
 for link in ["http://www.tiktok.com/file","https://tiktok.com.evil.com/movie","https://u@tiktok.com/","https://tiktok.com:8000/","https://evilcdn.com/"] {
     precondition(!MyPost.allowed(URL(string:link)!))
 }
+
+// A different declaration, a new prefix, an unrelated group and an
+// unavailable comparison have different meanings after signing.
+let appInfo = ["CFBundleIdentifier":"org.example.parallel","AppIdentifierPrefix":"ORIGINAL01.",
+               "APP_GROUP_NAME":"group.org.example.widgets"]
+let signed = "NEWTEAM001.org.example.parallel"
+let shared = "NEWTEAM001.org.example.shared"
+let config = SigningAssessment(info:appInfo,claims:[
+    "application-identifier":signed,"keychain-access-groups":[shared,signed]])
+precondition(config.exact == true && config.prefixMatches == false && config.groupDeclared == false)
+precondition(config.defaultIsApp == false && config.defaultIsWildcard == false)
+let access = config.compare(shared)
+precondition(access.matchesDeclaredDefault == true && access.matchesSignedApp == false)
+precondition(access.bundleSuffix == false && access.prefixMismatch == nil)
+precondition(config.compare(nil).matchesSignedApp == nil)
+precondition(config.compare(signed).prefixMismatch == true)
+let different = SigningAssessment(info:appInfo,claims:["application-identifier":"NEWTEAM001.org.example.other"])
+precondition(different.identity == .different && different.exact == false && different.defaultIsApp == true)
+precondition(different.compare("NEWTEAM001.org.example.other").matchesSignedApp == true)
+let wildcard = SigningAssessment(info:appInfo,claims:[
+    "application-identifier":"NEWTEAM001.*","keychain-access-groups":["NEWTEAM001.*"]])
+precondition(wildcard.identity == .wildcard && wildcard.exact == nil && wildcard.defaultIsApp == nil)
+precondition(wildcard.compare(signed).matchesDeclaredDefault == nil)
+precondition(SigningAssessment(info:appInfo,claims:nil).identity == .unknown)
+precondition(SigningAssessment(info:appInfo,claims:["application-identifier":"missing"]).identity == .malformed)
+print("PASS: bundle, declared ID, default group and unavailable comparisons stay distinct")
+
+var waiting = SignInWait()
+var notices = [Int]()
+for second in stride(from:0,through:110,by:2) {
+    let busy = (0..<80).contains(second) || second == 96
+    if waiting.observe(now:Double(second),sameIndicator:second != 0,loading:busy,offline:false) != nil {
+        notices.append(second)
+    }
+}
+precondition(notices == [20])
+for second in stride(from:0,through:30,by:2) {
+    precondition(waiting.observe(now:Double(second),sameIndicator:second != 16,loading:true,offline:false) == nil)
+}
+precondition(waiting.observe(now:52,sameIndicator:true,loading:true,offline:false) == nil)
+waiting.reset()
+precondition(waiting.observe(now:54,sameIndicator:false,loading:true,offline:true) == nil)
+precondition(waiting.observe(now:56,sameIndicator:true,loading:true,offline:true) == nil)
+precondition(waiting.observe(now:58,sameIndicator:true,loading:true,offline:true) == .offline)
+print("PASS: continuous loading, short retry, replacement, observation gap and offline recovery")
+
+
+let profile = SigningAssessment(info:appInfo,claims:["application-identifier":signed],
+                                profileAppID:"NEWTEAM001.org.example.*")
+precondition(profile.profileAllowsBundle == true && profile.profileAllowsDeclaration == true)
+precondition(profile.profileMatchesPrefix == true && profile.prefixMatches == false)
+let another = SigningAssessment(info:appInfo,claims:["application-identifier":signed],
+                                profileAppID:"ORIGINAL01.*")
+precondition(another.profileMatchesPrefix == false && another.profileAllowsDeclaration == false)
+let wrong = SigningAssessment(info:appInfo,claims:["application-identifier":"NEWTEAM001.org.example.other"],
+                              profileAppID:signed)
+precondition(wrong.profileAllowsBundle == true && wrong.profileAllowsDeclaration == false)
+precondition(wrong.profileMatchesPrefix == true && wrong.exact == false)
+precondition(config.profileAllowsBundle == nil && config.profileMatchesPrefix == nil)
+print("PASS: profile patterns are compared independently from old metadata")

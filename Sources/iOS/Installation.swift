@@ -7,30 +7,41 @@ import Security
 enum LocalKeychain {
     enum Phase: String { case add, read, delete, verify }
     enum Result {
-        case success(privateGroup: Bool?, prefixChanged: Bool)
+        case success(SigningAssessment.Access)
         case failure(OSStatus,Phase)
 
         var summary: String {
             switch self {
-            case let .failure(code,_):
-                return tr("Ошибка связки ключей","Keychain error") + " (\(code))"
-            case .success(_,true):
-                return tr("Запись и чтение работают. Префикс в Info.plist отличается от префикса связки ключей.",
-                          "Read and write succeeded. The prefix in Info.plist differs from the app group prefix.")
-            case .success(true,false):
-                return tr("Запись, чтение и удаление в группе этой установки работают.",
-                          "Write, read and delete succeeded in this installation’s group.")
-            case .success(false,false):
-                return tr("Проверка пройдена. Группа по умолчанию отличается от App ID этой установки.",
-                          "Test passed. The default group differs from this installation’s App ID.")
-            case .success(nil,false):
-                return tr("Запись, чтение и удаление работают. Системная группа не указана.",
-                          "Write, read and delete succeeded. The system did not report the group.")
+            case let .failure(code,phase):
+                let action: String
+                switch phase {
+                case .add: action = tr("Не удалось создать запись","Could not add the test item")
+                case .read: action = tr("Ошибка чтения","Could not read the test item")
+                case .delete: action = tr("Не удалось удалить тестовую запись","Could not remove the test item")
+                case .verify: action = tr("Содержимое записи не совпало","Test data mismatch")
+                }
+                let detail: String
+                switch code {
+                case errSecInteractionNotAllowed:
+                    detail = tr("Разблокируйте устройство и повторите проверку.","Unlock the device and try again.")
+                case errSecMissingEntitlement:
+                    detail = tr("Проверьте права связки ключей в подписи.","Check the Keychain entitlements in the signature.")
+                default: detail = ""
+                }
+                return action + " (\(code)). " + detail
+            case let .success(access):
+                let message = tr("Запись, чтение и удаление в группе по умолчанию работают.",
+                                 "Write, read and delete succeeded in the default group.")
+                if access.matchesDeclaredDefault == false {
+                    return message + tr(" Фактическая группа отличается от заявленной.",
+                                        " The observed group differs from the declared default.")
+                }
+                return message
             }
         }
     }
 
-    static func check() -> Result {
+    static func check(using audit: InstallationAudit = .read()) -> Result {
         let marker = Data(UUID().uuidString.utf8)
         let identity: [String:Any] = [
             kSecClass as String:kSecClassGenericPassword,
@@ -55,13 +66,7 @@ enum LocalKeychain {
         guard read == errSecSuccess else { return .failure(read,.read) }
         guard let item = output as? [String:Any], item[kSecValueData as String] as? Data == marker
         else { return .failure(errSecDecode,.verify) }
-        guard let group = item[kSecAttrAccessGroup as String] as? String,
-              let id = Bundle.main.bundleIdentifier, let dot = group.firstIndex(of:".")
-        else { return .success(privateGroup:nil,prefixChanged:false) }
-        let prefix = String(group[...dot])
-        let own = group == prefix + id
-        let advertised = Bundle.main.infoDictionary?["AppIdentifierPrefix"] as? String
-        return .success(privateGroup:own,prefixChanged:own && advertised != nil && advertised != prefix)
+        return .success(audit.signing.compare(item[kSecAttrAccessGroup as String] as? String))
     }
 }
 
@@ -169,15 +174,27 @@ struct Installation: View {
                 checkRow(tr("Схема Facebook","Facebook callback"),a.facebook)
                 checkRow(tr("ID совпадает с настройкой Google","ID matches Google configuration"),a.googleBundle)
                 checkRow(tr("Вход с Apple указан в подписи","Apple sign-in declared"),a.apple)
-                checkRow(tr("Подпись относится к этому ID","Signature matches ID"),a.signingID)
-                checkRow(tr("Префикс совпадает","Prefix matches"),a.prefix)
+                checkRow(tr("App ID в подписи соответствует Bundle ID","Signed App ID matches bundle ID"),a.signingID)
+                if a.signing.identity == .different {
+                    Text(tr("В декларации подписи указан другой Bundle ID. Проверьте App ID и профиль этой установки.",
+                            "The signature declares a different bundle ID. Check this installation’s App ID and profile."))
+                        .font(.footnote).foregroundColor(.orange)
+                } else if a.signing.identity == .wildcard || a.signing.identity == .malformed {
+                    Text(tr("В подписи нет конкретного App ID для сравнения.",
+                            "The declaration does not specify a comparable App ID.")).font(.footnote)
+                }
+                checkRow(tr("Профиль допускает Bundle ID","Profile covers bundle ID"),a.signing.profileAllowsBundle)
+                checkRow(tr("Префикс подписи как в профиле","Signing prefix matches profile"),a.signing.profileMatchesPrefix)
+                checkRow(tr("App ID соответствует профилю","Declared App ID fits profile"),a.signing.profileAllowsDeclaration)
+                checkRow(tr("Префикс как в Info.plist","Prefix matches Info.plist"),a.prefix)
+                checkRow(tr("Первая группа Keychain равна App ID","Default Keychain group equals App ID"),a.primaryGroup)
                 checkRow(tr("Общий контейнер указан в подписи","Shared container declared"),a.sharedContainer)
             } else { ProgressView() }
         } header: {
             Text(tr("Конфигурация","Configuration"))
         } footer: {
-            Text(tr("Прочерк означает, что сведения недоступны. Регистрация схем и наличие разрешения в подписи не гарантируют вход. Если обе копии принимают одну ссылку, iOS может открыть другую копию.",
-                    "A dash means unavailable. Registered callbacks and declared capabilities cannot confirm sign-in. If both copies handle the same link, iOS may open the other app."))
+            Text(tr("Прочерк означает, что сравнение недоступно. У другой команды префикс может отличаться. Общая группа Keychain допустима. Регистрация схем и наличие разрешения в подписи не гарантируют вход. Если обе копии принимают одну ссылку, iOS может открыть другую копию.",
+                    "A dash means unavailable. A new signer may use a different prefix. A shared default Keychain group is valid. Registered callbacks and declared capabilities cannot confirm sign-in. If both copies handle the same link, iOS may open the other app."))
         }
         Section {
             VStack(alignment:.leading,spacing:6) {
@@ -221,6 +238,16 @@ struct Installation: View {
                             "This closes the current sign-in step. Unsaved input may be lost."))
                 }
             }
+            if quick && !recording {
+                Section {
+                    Button { LoginAccess.shared.watchHere() } label: {
+                        Label(tr("Следить за ожиданием без записи","Watch for delays without logging"),systemImage:"timer")
+                    }
+                } footer: {
+                    Text(tr("Если индикатор виден 20 секунд, появится меню. Наблюдение длится 3 минуты. Запись журнала тоже включает эту проверку.",
+                            "A menu appears after 20 seconds of continuous loading. Monitoring lasts 3 minutes and is also active while recording."))
+                }
+            }
             journalSection
             Section {
                 Button {
@@ -259,7 +286,7 @@ struct Installation: View {
             }
         }
         .fileExporter(isPresented:$exporting,document:document,contentType:.plainText,
-                      defaultFilename:"JerkTok-4-login") { outcome in
+                      defaultFilename:"JerkTok-\(journal.snapshot.build)-login") { outcome in
             if case .failure = outcome { error = tr("Не удалось сохранить файл.","Could not save the file.") }
         }
         .alert(tr("Установка и вход","Installation and sign-in"),isPresented:Binding(

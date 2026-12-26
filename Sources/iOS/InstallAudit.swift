@@ -1,7 +1,7 @@
 import Foundation
 
 // Advisory only. Inspect the XML entitlement declaration of this running executable.
-// No profile, CMS, identity, security decisions or calls to private system APIs.
+// Compare an optional profile hint, never a trust decision or a verification of CMS.
 // A different layout (including DER-only entitlements) is reported as unknown.
 struct InstallationAudit {
     let count: Int
@@ -11,18 +11,20 @@ struct InstallationAudit {
     let googleBundle: Bool?
     let intendedID: Bool?
     let apple: Bool?
-    let signingID: Bool?
-    let prefix: Bool?
-    let sharedContainer: Bool?
-    let primaryGroup: Bool?
+    let signing: SigningAssessment
+    var signingID: Bool? { signing.exact }
+    var prefix: Bool? { signing.prefixMatches }
+    var sharedContainer: Bool? { signing.groupDeclared }
+    var primaryGroup: Bool? { signing.defaultIsApp }
 
     static func read() -> Self {
         let bundle = Bundle.main
         let info = bundle.infoDictionary ?? [:]
         let client = bundle.url(forResource:"GoogleService-Info",withExtension:"plist").flatMap(readPlist)
-        return Self(info:info, client:client, claims:bundle.executableURL.flatMap(declarations))
+        let pattern = bundle.url(forResource:"embedded",withExtension:"mobileprovision").flatMap(profilePattern)
+        return Self(info:info,client:client,claims:bundle.executableURL.flatMap(declarations),profileAppID:pattern)
     }
-    init(info: [String:Any], client: [String:Any]?, claims: [String:Any]?) {
+    init(info: [String:Any], client: [String:Any]?, claims: [String:Any]?, profileAppID: String? = nil) {
         let types = info["CFBundleURLTypes"] as? [[String:Any]] ?? []
         let schemes = Set(types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }.map { $0.lowercased() })
         count = schemes.count
@@ -41,20 +43,7 @@ struct InstallationAudit {
             !$0.isEmpty && schemes.contains(("fb"+$0+suffix).lowercased())
         }
         apple = claims.map { ($0["com.apple.developer.applesignin"] as? [String])?.contains("Default") == true }
-        let app = claims?["application-identifier"] as? String
-        if let app, let dot = app.firstIndex(of:"."), let id {
-            signingID = String(app[app.index(after:dot)...]) == id
-            prefix = (info["AppIdentifierPrefix"] as? String).map { $0 == String(app[...dot]) }
-            let groups = claims?["keychain-access-groups"] as? [String] ?? []
-            primaryGroup = groups.first.map { $0 == app } ?? true
-        } else {
-            signingID = nil
-            prefix = nil
-            primaryGroup = nil
-        }
-        if let requested = info["APP_GROUP_NAME"] as? String, let claims {
-            sharedContainer = (claims["com.apple.security.application-groups"] as? [String])?.contains(requested) == true
-        } else { sharedContainer = nil }
+        signing = SigningAssessment(info:info,claims:claims,profileAppID:profileAppID)
     }
     private static func plist(_ bytes: Data) -> [String:Any]? {
         (try? PropertyListSerialization.propertyList(from:bytes,options:[],format:nil)) as? [String:Any]
@@ -65,6 +54,18 @@ struct InstallationAudit {
         return plist(data)
     }
 
+    // A readable XML subset is optional. DER-only, ambiguous or unavailable
+    // formats yield no comparison. Nothing from this file is saved or exported.
+    private static func profilePattern(_ url: URL) -> String? {
+        guard let size = try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize,
+              (1...2097152).contains(size), let bytes = try? Data(contentsOf:url),
+              let open = bytes.range(of:Data("<plist".utf8)),
+              let end = bytes.range(of:Data("</plist>".utf8),in:open.upperBound..<bytes.endIndex),
+              bytes.range(of:Data("<plist".utf8),in:open.upperBound..<bytes.endIndex) == nil,
+              let root = plist(bytes.subdata(in:open.lowerBound..<end.upperBound)),
+              let entitlements = root["Entitlements"] as? [String:Any] else { return nil }
+        return entitlements["application-identifier"] as? String
+    }
     private static func declarations(_ url: URL) -> [String:Any]? {
         guard let f = try? FileHandle(forReadingFrom:url) else { return nil }
         defer { try? f.close() }

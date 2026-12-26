@@ -62,6 +62,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         let journal = LoginJournal.shared
         if ProcessInfo.processInfo.arguments.contains("--record") {
             checkSaveControl()
+            let old = LoginJournal.Snapshot(entries:[.init(seconds:0,code:.start,value:nil)])
+            precondition(old.text.hasPrefix("JerkTok 1.0.0 (4)"))
             LoginAccess.shared.present(over:window)
             precondition(LoginAccess.shared.hasPanel)
             DispatchQueue.main.asyncAfter(deadline:.now()+1) {
@@ -71,7 +73,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                 self.awaitSignals([.mainResponding,.keychainReadback],remaining:60) {
                     Thread.sleep(forTimeInterval:9.5)
                     self.awaitSignals([.mainDelayed,.mainRecovered],remaining:24) {
-                        try! "PASS".write(to:self.directory.appendingPathComponent("recorded.txt"),atomically:true,encoding:.utf8)
+                        self.exerciseWait(in:window)
                     }
                 }
             }
@@ -81,13 +83,48 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                 let export = String(decoding:document.bytes,as:UTF8.self)
                 guard !saved.recording, saved.entries.last?.code == .recoveredAfterRelaunch,
                       journal.persisted(saved.entries), export.contains("mainDelayed"),
-                      export.contains("keychainReadback"), !export.contains(Bundle.main.bundleIdentifier!),
+                      export.contains("keychainReadback"), export.contains("waitProlonged"),
+                      export.contains("spinnerReplaced"), export.contains("spinnerGone"),
+                      export.hasPrefix("JerkTok 1.0.0 (5)"), !export.contains(Bundle.main.bundleIdentifier!),
                       !export.contains("SIMULATOR0"), !export.contains("://"), !export.contains("@")
                 else { fatalError("Recovery or private export failed") }
                 self.next()
             }
         }
     }
+    // Use real UIKit spinners over our own settings view, with one replacement.
+    // Unknown screens must allow only the menu, never navigation or a retry.
+    private func exerciseWait(in window: UIWindow) {
+        Model.shared.config.language = .ru
+        let first = UIActivityIndicatorView(style:.large)
+        first.center = window.center
+        window.addSubview(first)
+        first.startAnimating()
+        awaitSignals([.spinnerVisible],remaining:12) {
+            first.removeFromSuperview()
+            let wheel = UIActivityIndicatorView(style:.large)
+            wheel.center = window.center
+            window.addSubview(wheel)
+            wheel.startAnimating()
+            self.awaitSignals([.spinnerReplaced,.spinnerOver15s,.waitProlonged],remaining:40) {
+                precondition(LoginRecovery.shared.visible)
+                precondition(!LoginAccess.shared.canReturn(in:window))
+                window.layoutIfNeeded()
+                let image = UIGraphicsImageRenderer(bounds:window.bounds).image { _ in
+                    _ = window.drawHierarchy(in:window.bounds,afterScreenUpdates:true)
+                }
+                try! image.pngData()!.write(to:self.directory.appendingPathComponent("waiting.png"),options:.atomic)
+                wheel.stopAnimating()
+                self.awaitSignals([.spinnerGone],remaining:12) {
+                    precondition(!LoginRecovery.shared.visible)
+                    precondition(LoginJournal.shared.snapshot.entries.filter { $0.code == .waitProlonged }.count == 1)
+                    wheel.removeFromSuperview()
+                    try! "PASS".write(to:self.directory.appendingPathComponent("recorded.txt"),atomically:true,encoding:.utf8)
+                }
+            }
+        }
+    }
+
     private func awaitSignals(_ required: [LoginJournal.Signal], remaining: Int, ready: @escaping () -> Void) {
         let journal = LoginJournal.shared
         let current = journal.snapshot
@@ -107,10 +144,10 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                 let result = LocalKeychain.check()
                 let status: String
                 switch result {
-                case .success(privateGroup:true,prefixChanged:false): status = "PASS"
+                case let .success(access) where access.bundleSuffix == true && access.prefixMismatch == nil: status = "PASS"
                 default: status = "FAIL"
                 }
-                let report = "\(status) · production settings rendered, stall recorded, log recovered after relaunch and exported\nSimulator Keychain · \(result)"
+                let report = "\(status) · production settings rendered, spinner change, delay card, cleanup, stall and log recovery after relaunch\nSimulator Keychain · \(result)"
                 try? report.write(to:path,atomically:true,encoding:.utf8)
             }
             return
