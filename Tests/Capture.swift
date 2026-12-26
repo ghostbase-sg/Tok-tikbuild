@@ -66,7 +66,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             precondition(old.text.hasPrefix("JerkTok 1.0.0 (4)"))
             exerciseFocus(in:window) {
                 journal.begin()
-                self.awaitSignals([.mainResponding,.keychainReadback],remaining:60) {
+                self.awaitSignals([.mainResponding,.keychainReadback,.keychainAfterFirstUnlockDeviceOnly],remaining:60) {
                     Thread.sleep(forTimeInterval:9.5)
                     self.awaitSignals([.mainDelayed,.mainRecovered],remaining:24) {
                         self.exerciseGoogleTransport(in:window)
@@ -96,28 +96,45 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
     private func exerciseGoogleTransport(in window: UIWindow) {
         let profile = GoogleProfile.shared
         let journal = LoginJournal.shared
-        JTCheckGoogleTransport(403,false,false) { ignored in
+        JTCheckGoogleTransport(403,false,false,0) { ignored in
             DispatchQueue.main.asyncAfter(deadline:.now()+1.1) {
                 precondition(ignored == 403 && profile.step == nil)
                 precondition(!journal.snapshot.entries.contains { $0.code == .googleProfileStarted })
-                JTCheckGoogleTransport(403,true,false) { failure in
+                JTCheckGoogleTransport(403,true,false,0) { failure in
                     precondition(failure == 403)
                     self.awaitSignals([.googleProfileStarted,.googleProfileHTTP403],remaining:10) {
                         precondition(profile.step == .denied(403) && !profile.hasNotice)
-                        JTCheckGoogleTransport(200,true,true) { recovered in
-                            precondition(recovered == 200)
+                        JTCheckGoogleTransport(200,true,true,0) { recovered in
+                            precondition(recovered == 200, "Expected 503 followed by a successful automatic retry")
                             self.awaitSignals([.googleProfileRetry,.googleProfileHTTP2xx],remaining:10) {
                                 let codes = journal.snapshot.entries.map(\.code)
                                 precondition(codes.filter { $0 == .googleProfileStarted }.count == 2)
                                 precondition(!codes.contains(.googleProfileHTTP5xx))
                                 precondition(!codes.contains(.googleProfileNoVerdict))
                                 precondition(profile.step == nil && !profile.hasNotice && window.isKeyWindow)
-                                self.exerciseWait(in:window)
+                                self.exerciseDelayedProfile(in:window)
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    private func exerciseDelayedProfile(in window: UIWindow) {
+        let profile = GoogleProfile.shared
+        // No visible loading indicator, no recognized sign-in controller.
+        // The slow request must be available in the menu without taking focus.
+        var observedDelay = false
+        JTCheckGoogleTransport(408,true,false,25) { status in
+            precondition(observedDelay && status == 408)
+            self.awaitSignals([.googleProfileHTTPTimeout],remaining:8) {
+                precondition(profile.step == .timedOut && !profile.hasNotice && window.isKeyWindow)
+                self.exerciseWait(in:window)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline:.now()+22) {
+            observedDelay = profile.step == .slow && !profile.hasNotice && window.isKeyWindow
         }
     }
 

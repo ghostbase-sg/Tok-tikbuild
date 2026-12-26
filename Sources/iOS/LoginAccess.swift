@@ -132,7 +132,13 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         self.panel = nil
         original = nil
         savingControl = nil
-        panel.isHidden = true
+        // A provider can take focus in the same run-loop turn in which
+        // UIKit is presenting this window. Remove it from hit-testing
+        // immediately, but finish the appearance transition before hiding.
+        panel.isUserInteractionEnabled = false
+        panel.accessibilityElementsHidden = true
+        panel.alpha = 0
+        DispatchQueue.main.async { panel.isHidden = true }
     }
     func skipSaving() -> Bool {
         guard let window = original, let expected = savingControl,

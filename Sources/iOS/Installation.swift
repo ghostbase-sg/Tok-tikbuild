@@ -18,7 +18,7 @@ enum LocalKeychain {
                 case .add: action = tr("Не удалось создать запись","Could not add the test item")
                 case .read: action = tr("Ошибка чтения","Could not read the test item")
                 case .delete: action = tr("Не удалось удалить тестовую запись","Could not remove the test item")
-                case .verify: action = tr("Содержимое записи не совпало","Test data mismatch")
+                case .verify: action = tr("Данные или класс защиты не совпали","Test data or protection class mismatch")
                 }
                 let detail: String
                 switch code {
@@ -51,7 +51,10 @@ enum LocalKeychain {
         ]
         var add = identity
         add[kSecValueData as String] = marker
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        // Use the device-only protection class used by GTMAppAuth 4.1.1.
+        // Our random service/account tuple is isolated from every SDK item.
+        let protection = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        add[kSecAttrAccessible as String] = protection
         let added = SecItemAdd(add as CFDictionary,nil)
         guard added == errSecSuccess else { return .failure(added,.add) }
 
@@ -64,7 +67,8 @@ enum LocalKeychain {
         let removed = SecItemDelete(identity as CFDictionary)
         guard removed == errSecSuccess else { return .failure(removed,.delete) }
         guard read == errSecSuccess else { return .failure(read,.read) }
-        guard let item = output as? [String:Any], item[kSecValueData as String] as? Data == marker
+        guard let item = output as? [String:Any], item[kSecValueData as String] as? Data == marker,
+              item[kSecAttrAccessible as String] as? String == (protection as String)
         else { return .failure(errSecDecode,.verify) }
         return .success(audit.signing.compare(item[kSecAttrAccessGroup as String] as? String))
     }

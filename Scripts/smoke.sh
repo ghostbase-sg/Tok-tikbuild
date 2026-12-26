@@ -33,7 +33,7 @@ for source in "$gtm"/*.m Tests/GoogleTransport.m; do
 done
 cat > build/Simulator.h <<'HEADER'
 #import "../Sources/iOS/JerkTok.h"
-void JTCheckGoogleTransport(NSInteger code, BOOL match, BOOL transient, void (^ _Nonnull done)(NSInteger));
+void JTCheckGoogleTransport(NSInteger code, BOOL match, BOOL transient, NSUInteger delay, void (^ _Nonnull done)(NSInteger));
 HEADER
 xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -sdk "$sdk" -target "$target" \
   -module-name JerkTok -Xcc -DJT_SWIFT=1 -import-objc-header build/Simulator.h \
@@ -80,6 +80,9 @@ done
 if ! grep -q '^PASS' "$root/recorded.txt"; then
   tail -65 build/record.err
   exit 1
+fi
+if grep -q 'Unbalanced calls to begin/end appearance transitions' build/record.err; then
+  echo "UIKit reported an unbalanced appearance transition"
 fi
 echo "PASS: GTMSessionFetcher 3.3.2 offline transport, UIKit, watchdog and recorder"
 xcrun simctl terminate "$udid" "$id"

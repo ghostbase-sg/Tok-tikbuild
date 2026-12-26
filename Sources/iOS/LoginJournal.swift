@@ -19,7 +19,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
         case bindings, active, inactive, background, memoryWarning
         case urlSchemes, outboundQueries, intendedBundle, signedBundle, prefixMatches
         case googleCallback, googleBundle, facebookCallback, appleDeclared, groupDeclared, defaultGroupIsApp
-        case keychainProbe, keychainSlow, keychainReadback, keychainGroupIsApp, keychainPrefixMismatch
+        case keychainProbe, keychainAfterFirstUnlockDeviceOnly, keychainSlow, keychainReadback, keychainGroupIsApp, keychainPrefixMismatch
         case keychainAddFailed, keychainReadFailed, keychainDeleteFailed, keychainVerifyFailed
         case pathAvailable, pathUnavailable, pathNeedsConnection, pathUnknown
         case mainResponding, mainDelayed, mainRecovered
@@ -225,6 +225,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
         switch result {
         case let .success(access):
             append(.keychainReadback)
+            append(.keychainAfterFirstUnlockDeviceOnly)
             flag(.keychainGroupIsApp,access.bundleSuffix)
             flag(.observedGroupIsSignedApp,access.matchesSignedApp)
             flag(.observedGroupIsDeclaredDefault,access.matchesDeclaredDefault)
