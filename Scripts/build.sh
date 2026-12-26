@@ -30,6 +30,9 @@ cat > dist/JerkTok.framework/Info.plist <<'PLIST'
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 </dict></plist>
 PLIST
+mkdir -p dist/JerkTok.framework/Headers dist/JerkTok.framework/Modules
+cp Sources/iOS/JerkTok.h dist/JerkTok.framework/Headers/
+echo 'framework module JerkTok { umbrella header "JerkTok.h" export * }' > dist/JerkTok.framework/Modules/module.modulemap
 plutil -lint dist/JerkTok.framework/Info.plist
 for path in JerkTok.dylib JerkTok.framework/JerkTok; do
   binary="dist/$path"
@@ -42,4 +45,4 @@ for path in JerkTok.dylib JerkTok.framework/JerkTok; do
   grep '_JerkTokPresent$' build/exports.txt
   xcrun otool -L "$binary"
 done
-(cd dist && shasum -a 256 JerkTok.dylib JerkTok.framework/JerkTok JerkTok.framework/Info.plist > SHA256SUMS)
+(cd dist && shasum -a 256 JerkTok.dylib JerkTok.framework/JerkTok JerkTok.framework/Info.plist JerkTok.framework/Headers/JerkTok.h JerkTok.framework/Modules/module.modulemap > SHA256SUMS)

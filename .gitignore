@@ -13,6 +13,7 @@ Sources/**
 !Sources/iOS/*.swift
 !Sources/iOS/*.m
 !Sources/iOS/*.h
+!Sources/iOS/*.h
 Tests/**
 !Tests/*.swift
 Scripts/**

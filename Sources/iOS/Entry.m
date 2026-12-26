@@ -1,6 +1,6 @@
 #import <UIKit/UIKit.h>
 
-extern void JerkTokStart(void);
+#import "JerkTok.h"
 
 // Called only when a host has linked this library. No extension processes.
 __attribute__((constructor))

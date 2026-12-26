@@ -39,3 +39,12 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 30
+      - name: Run iOS integration fixture
+        timeout-minutes: 8
+        run: bash Scripts/smoke.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JerkTok-simulator-previews
+          path: build/previews/*.png
+          if-no-files-found: error
+          retention-days: 7
