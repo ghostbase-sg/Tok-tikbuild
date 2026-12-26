@@ -1,6 +1,7 @@
 #!/bin/bash
 # Render only the actual settings views. Does not read an IPA or require signing credentials.
 set -euo pipefail
+trap 'echo "Simulator check stopped at line $LINENO" >&2' ERR
 cd "$(dirname "$0")/.."
 app="$PWD/build/Capture.app"
 mkdir -p build/previews
@@ -81,16 +82,19 @@ if test -z "$udid"; then
 fi
 echo "Testing $udid"
 xcrun simctl bootstatus "$udid" -b
+echo "Installing both simulator copies"
 xcrun simctl install "$udid" "$app"
 xcrun simctl install "$udid" "$peer_app"
 peer_root="$(xcrun simctl get_app_container "$udid" "$peer_id" data)/Documents"
 root="$(xcrun simctl get_app_container "$udid" "$id" data)/Documents"
-# The simulator and runner share loopback. Safari gets one fixed redirect to
-# this test process only. No account, OAuth credentials or request logging.
+# Start a loopback-only server before launching a session. No account,
+# OAuth credentials or request logging. No hostname lookup at startup.
+echo "Starting the local web-session return endpoint"
 port_file="$PWD/build/loopback.port"
 : > "$port_file"
 python3 - "$port_file" <<'PY' &
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
 from pathlib import Path
 import sys
 
@@ -108,17 +112,22 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', '0')
         self.end_headers()
 
-with HTTPServer(('127.0.0.1', 0), Handler) as server:
-    Path(sys.argv[1]).write_text(str(server.server_port))
+with TCPServer(('127.0.0.1', 0), Handler) as server:
+    Path(sys.argv[1]).write_text(str(server.server_address[1]))
     server.serve_forever()
 PY
 loopback=$!
 trap 'kill "$loopback" 2>/dev/null || true' EXIT
-for n in {1..20}; do
+for n in {1..60}; do
   if test -s "$port_file"; then break; fi
-  sleep 0.25
+  kill -0 "$loopback"
+  sleep 0.5
 done
-test -s "$port_file"
+if ! test -s "$port_file"; then
+  echo "Loopback server did not start"
+  exit 1
+fi
+echo "Starting web authentication in the second-installed copy"
 test "$peer_root" != "$root"
 xcrun simctl launch --stdout="$PWD/build/peer.out" --stderr="$PWD/build/peer.err" "$udid" "$peer_id" --routing --port "$(cat "$port_file")"
 for n in {1..70}; do
@@ -131,6 +140,7 @@ if ! grep -q '^PASS' "$peer_root/returned.txt"; then
 fi
 echo "PASS: the second-installed copy received its own system web-session callback"
 xcrun simctl terminate "$udid" "$peer_id"
+echo "Starting the full tests in the first-installed copy"
 # Wait for scene activation before testing a stalled main queue. Keep only the
 # test process's own console output, with no simulator-wide log collection.
 xcrun simctl launch --stdout="$PWD/build/record.out" --stderr="$PWD/build/record.err" "$udid" "$id" --record --port "$(cat "$port_file")"
