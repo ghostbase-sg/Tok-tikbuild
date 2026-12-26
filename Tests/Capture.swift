@@ -1,6 +1,8 @@
 // Only built for Simulator. Render the shipping views, with no imitation host UI or account data.
 import UIKit
 import SwiftUI
+import SafariServices
+import WebKit
 
 @main
 final class Capture: UIResponder, UIApplicationDelegate {
@@ -64,12 +66,14 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             checkSaveControl()
             let old = LoginJournal.Snapshot(entries:[.init(seconds:0,code:.start,value:nil)])
             precondition(old.text.hasPrefix("JerkTok 1.0.0 (4)"))
-            exerciseFocus(in:window) {
-                journal.begin()
-                self.awaitSignals([.mainResponding,.keychainReadback,.keychainAfterFirstUnlockDeviceOnly],remaining:60) {
-                    Thread.sleep(forTimeInterval:9.5)
-                    self.awaitSignals([.mainDelayed,.mainRecovered],remaining:24) {
-                        self.exerciseGoogleTransport(in:window)
+            exerciseSystemSheets(in:window) {
+                self.exerciseFocus(in:window) {
+                    journal.begin()
+                    self.awaitSignals([.mainResponding,.keychainReadback,.keychainAfterFirstUnlockDeviceOnly],remaining:60) {
+                        Thread.sleep(forTimeInterval:9.5)
+                        self.awaitSignals([.mainDelayed,.mainRecovered],remaining:24) {
+                            self.exerciseGoogleTransport(in:window)
+                        }
                     }
                 }
             }
@@ -88,6 +92,66 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                 else { fatalError("Recovery or private export failed") }
                 self.exerciseReturn(in:window)
             }
+        }
+    }
+
+    // A provider can present in the same window. No key-window notification is
+    // required in that case. Use UIKit's real alert, Safari and WebKit surfaces.
+    private func exerciseSystemSheets(in window: UIWindow, then completion: @escaping () -> Void) {
+        guard let root = window.rootViewController else { fatalError("Missing presenter") }
+        let access = LoginAccess.shared
+        Task { @MainActor in
+            var failures = [String]()
+            func settle() async { try? await Task.sleep(nanoseconds:700_000_000) }
+            @MainActor func check(_ label: String) {
+                if access.hasPanel { failures.append(label) }
+                access.close()
+            }
+            let alert = UIAlertController(title:"Error",message:nil,preferredStyle:.alert)
+            alert.addAction(UIAlertAction(title:"OK",style:.default))
+            access.present(over:window)
+            await settle()
+            precondition(access.panelIsVisible(over:window))
+            root.present(alert,animated:false,completion:nil)
+            await settle()
+            precondition(root.presentedViewController === alert && window.isKeyWindow)
+            check("existing panel covered alert")
+            await settle()
+            access.present(over:window)
+            await settle()
+            check("new panel covered alert")
+            precondition(root.presentedViewController === alert)
+            alert.dismiss(animated:false,completion:nil)
+            await settle()
+
+            // Loopback only. No account, external provider or remote page.
+            let safari = SFSafariViewController(url:URL(string:"https://127.0.0.1:1/")!)
+            access.present(over:window)
+            root.present(safari,animated:false,completion:nil)
+            await settle()
+            precondition(root.presentedViewController === safari)
+            check("pending panel covered Safari")
+            await settle()
+            access.present(over:window)
+            await settle()
+            check("new panel covered Safari")
+            precondition(root.presentedViewController === safari)
+            safari.dismiss(animated:false,completion:nil)
+            await settle()
+
+            final class EmbeddedPage: WKWebView {}
+            let page = EmbeddedPage(frame:root.view.bounds,configuration:WKWebViewConfiguration())
+            root.view.addSubview(page)
+            await settle()
+            precondition(page.displayed && window.isKeyWindow)
+            if LoginScene.read(window)?.screen != .screenWeb { failures.append("embedded browser missed") }
+            access.present(over:window)
+            await settle()
+            check("new panel covered embedded browser")
+            page.removeFromSuperview()
+            await settle()
+            precondition(failures.isEmpty,"Same-window handoff: " + failures.joined(separator:", "))
+            completion()
         }
     }
 
