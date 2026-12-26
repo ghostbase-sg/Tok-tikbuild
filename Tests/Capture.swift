@@ -200,10 +200,17 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
     @MainActor private func exerciseWebSession(in window: UIWindow) async {
         let url = loopback("return")
         let scheme = "sg.ghostbase.jerktokcapture"
+        // A path-only callback is different from a URL with an authority.
+        // Check the components used for routing after iOS parses the URL.
+        let expected = URL(string:scheme + ":/oauth2callback")!.standardized
         var completions = 0
         var returned = false
         let session = ASWebAuthenticationSession(url:url,callbackURLScheme:scheme) { target,error in
-            let success = error == nil && target?.absoluteString == scheme + "://complete"
+            let actual = target?.standardized
+            let success = error == nil && target?.absoluteString == expected.absoluteString + "?test=1" &&
+                actual?.scheme == expected.scheme && actual?.host == expected.host &&
+                actual?.port == expected.port && actual?.path == "/oauth2callback" &&
+                actual?.path == expected.path
             DispatchQueue.main.async {
                 completions += 1
                 returned = success
@@ -240,7 +247,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         precondition(completions == 1 && returned,"Unexpected loopback completion")
         precondition(window.isKeyWindow && LoginAccess.shared.currentWindow() === window)
         precondition(!LoginAccess.shared.hasPanel && LoginAccess.shared.attached(to:window))
-        fputs("System session returned once to its initiating window\n", stderr)
+        fputs("System session returned once to its initiating window with the path-only callback intact\n", stderr)
     }
 
     // Actual GTMSessionFetcher with controlled HTTP statuses, no OAuth or

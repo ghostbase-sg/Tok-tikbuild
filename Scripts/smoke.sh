@@ -107,7 +107,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/return':
             self.send_response(302)
-            self.send_header('Location', 'sg.ghostbase.jerktokcapture://complete')
+            # Match the path-only form used by Google Sign-In 7.1.0.
+            # The scheme and the one constant query field belong to this test.
+            self.send_header('Location', 'sg.ghostbase.jerktokcapture:/oauth2callback?test=1')
         elif self.path == '/page':
             self.send_response(200)
             self.send_header('Content-Type', 'text/html')
@@ -152,7 +154,7 @@ if ! test -s "$peer_root/returned.txt" || ! grep -q '^PASS' "$peer_root/returned
   tail -40 build/peer.err
   exit 1
 fi
-echo "PASS: the second-installed copy received its own system web-session callback"
+echo "PASS: iOS returned the path-only callback to the second-installed copy with its path and query intact"
 xcrun simctl terminate "$udid" "$peer_id"
 echo "Starting the full tests in the first-installed copy"
 # Wait for scene activation before testing a stalled main queue. Keep only the
@@ -171,7 +173,7 @@ if grep -q 'Unbalanced calls to begin/end appearance transitions' build/record.e
   grep 'Unbalanced calls to begin/end appearance transitions' build/record.err | cut -c 1-300
   exit 1
 fi
-echo "PASS: the first-installed copy received its own system web-session callback with both copies installed. Same-window alerts, Safari and WebKit stayed visible."
+echo "PASS: iOS returned the path-only callback to the first-installed copy with both installed. The menu yielded to alerts, Safari and late WebKit content."
 echo "PASS: GTMSessionFetcher 3.3.2 offline transport, UIKit, watchdog and recorder"
 xcrun simctl terminate "$udid" "$id"
 xcrun simctl launch --stdout="$PWD/build/recover.out" --stderr="$PWD/build/recover.err" "$udid" "$id" --recover
