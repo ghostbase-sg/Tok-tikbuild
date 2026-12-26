@@ -53,13 +53,21 @@ enum RememberLogin {
         }
         return identified(control)
     }
-    static func find(in controller: UIViewController, window: UIWindow) -> UIControl? {
+    static func find(in window: UIWindow) -> UIControl? {
+        guard let scene = LoginScene.read(window), scene.known, scene.wheel == nil else { return nil }
+        if let root = scene.form, root.window === window {
+            return findControl(in:root,window:window)
+        }
+        guard let controller = scene.controller else { return nil }
         guard controller.presentedViewController == nil, !controller.isBeingDismissed,
               let root = controller.viewIfLoaded, root.window === window,
               ["AWELoginBaseViewController","AWEI18NLoginViewController","AWEUserLoginBaseViewController",
                "TTKEmailOrUsernameLoginViewController","TMPhoneEmailLoginViewController",
                "TMRegisteredEmailLoginViewController","TTKAccountClickLoginViewController"]
                 .contains(where:{ matches(controller,$0) }) else { return nil }
+        return findControl(in:root,window:window)
+    }
+    private static func findControl(in root: UIView, window: UIWindow) -> UIControl? {
         var pending: [UIView] = [root]
         var budget = 360
         var result: UIControl?

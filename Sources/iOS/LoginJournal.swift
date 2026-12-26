@@ -295,8 +295,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
         let offline = lastPath == .pathUnavailable
         DispatchQueue.main.async {
             let latency = ProcessInfo.processInfo.systemUptime - sent
-            guard self.snapshot.recording else { return }
-            let sample = LoginAccess.shared.sample(offline:offline)
+            let sample = self.snapshot.recording ? LoginAccess.shared.sample(offline:offline):nil
             self.queue.async {
                 guard sequence == self.generation, self.state.recording, current == self.pingID else { return }
                 self.accept(sample,latency:latency)

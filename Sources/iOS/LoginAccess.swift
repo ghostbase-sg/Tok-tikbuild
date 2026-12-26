@@ -96,7 +96,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         original = window
         let overlay = AccessWindow(windowScene:scene)
         overlay.windowLevel = UIWindow.Level(rawValue:UIWindow.Level.normal.rawValue + 1)
-        savingControl = front(window).flatMap { RememberLogin.find(in:$0,window:window) }
+        savingControl = RememberLogin.find(in:window)
         let content = Installation(quick:true,canReturn:target(in:window) != nil,
                                    canSkipSaving:savingControl != nil)
         overlay.rootViewController = UIHostingController(rootView:NavigationView { content }.navigationViewStyle(.stack))
@@ -113,11 +113,11 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         savingControl = nil
     }
     func skipSaving() -> Bool {
-        guard let window = original, let expected = savingControl, let top = front(window),
-              RememberLogin.find(in:top,window:window) === expected else { return false }
+        guard let window = original, let expected = savingControl,
+              RememberLogin.find(in:window) === expected else { return false }
         close()
-        guard window.isKeyWindow, front(window) === top,
-              RememberLogin.find(in:top,window:window) === expected else { return false }
+        guard window.isKeyWindow,
+              RememberLogin.find(in:window) === expected else { return false }
         RememberLogin.deselect(expected)
         journal.event(.saveOptionTapped)
         DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { [weak expected,weak window] in
@@ -132,26 +132,15 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         close()
         LoginRecovery.shared.watch(window,explicit:true)
     }
-    private func front(_ window: UIWindow) -> UIViewController? {
-        LoginScene.read(window)?.controller
-    }
     func canReturn(in window: UIWindow) -> Bool { target(in:window) != nil }
     // Only public UIKit navigation, and only between known sign-in screens on
-    // the same stack. Never dismiss a provider, consent, verification or lock UI.
-    private func target(in window: UIWindow) -> (UINavigationController,UIViewController)? {
+    // one stack or a standard sheet. Never dismiss a provider or a challenge.
+    private func target(in window: UIWindow) -> LoginReturn? {
         guard let scene = LoginScene.read(window), !scene.limited,
-              let top = scene.controller, let nav = top.navigationController,
-              nav.viewIfLoaded?.window === window, top.viewIfLoaded?.displayed == true,
-              !top.navigationItem.hidesBackButton, top.children.isEmpty,
-              nav.presentedViewController == nil,
-              nav.topViewController === top, nav.visibleViewController === top,
-              top.presentedViewController == nil, !top.isModalInPresentation,
-              !nav.isModalInPresentation, nav.transitionCoordinator == nil,
-              !top.isBeingDismissed, !top.isBeingPresented, !top.isMovingFromParent,
-              let previous = nav.viewControllers.dropLast().last,
-              Self.canReturn(from:NSStringFromClass(type(of:top)),to:NSStringFromClass(type(of:previous)))
-        else { return nil }
-        return (nav,previous)
+              let top = scene.controller else { return nil }
+        return LoginReturn.resolve(from:top,in:window) {
+            Self.canReturn(from:LoginScene.name($0),to:LoginScene.name($1))
+        }
     }
     static func canReturn(from: String,to: String) -> Bool {
         LoginScene.methods.contains(from) && LoginScene.choices.contains(to)
@@ -161,13 +150,13 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         return returnToChoice(in:window)
     }
     func returnToChoice(in window: UIWindow) -> Bool {
-        guard let (nav,previous) = target(in:window) else {
+        guard let step = target(in:window) else {
             journal.event(.returnUnavailable)
             return false
         }
         // Recheck after the user's confirmation. No synthetic submission or
         // new attempt. The host owns the selection and the next request.
-        guard let popped = nav.popToViewController(previous,animated:true), popped.count == 1 else {
+        guard step.perform() else {
             journal.event(.returnUnavailable)
             return false
         }

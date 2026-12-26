@@ -59,16 +59,17 @@ root="$(xcrun simctl get_app_container "$udid" "$id" data)/Documents"
 # test process's own console output, with no simulator-wide log collection.
 xcrun simctl launch --stdout="$PWD/build/record.out" --stderr="$PWD/build/record.err" "$udid" "$id" --record
 for n in {1..165}; do
-  if test -f "$root/recorded.txt"; then break; fi
+  if test -f "$root/recorded.txt" || grep -qE 'Fatal error:|Precondition failed|Assertion failed' build/record.err; then break; fi
   sleep 1
 done
 if ! grep -q '^PASS' "$root/recorded.txt"; then
-  tail -30 build/record.err
+  tail -65 build/record.err
   exit 1
 fi
 xcrun simctl terminate "$udid" "$id"
 xcrun simctl launch --stdout="$PWD/build/recover.out" --stderr="$PWD/build/recover.err" "$udid" "$id" --recover
-for n in {1..90}; do
+for n in {1..110}; do
+  if grep -qE 'Fatal error:|Precondition failed|Assertion failed' build/recover.err; then break; fi
   if test -f "$root/result.txt"; then
     cat "$root/result.txt"
     echo

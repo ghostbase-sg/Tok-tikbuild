@@ -10,6 +10,7 @@ struct LoginScene {
     let controller: UIViewController?
     let screen: Signal
     let wheel: UIView?
+    let form: UIView?
     let limited: Bool
     var known: Bool {
         switch screen {
@@ -75,7 +76,7 @@ struct LoginScene {
         let branch = visible(root,window:window)
         guard let top = branch.first, let base = top.viewIfLoaded else { return nil }
         if branch.contains(where:{ $0 is UIAlertController }) {
-            return LoginScene(window:window,top:top,controller:nil,screen:.screenAlert,wheel:nil,limited:false)
+            return LoginScene(window:window,top:top,controller:nil,screen:.screenAlert,wheel:nil,form:nil,limited:false)
         }
         let candidates = branch.compactMap { vc in phase(vc).map { (vc,$0) } }
         let matched = candidates.last
@@ -88,6 +89,8 @@ struct LoginScene {
             pending.append(contentsOf:window.subviews.dropFirst(index+1).suffix(8))
         }
         var wheel: UIView?
+        var form: UIView?
+        var ambiguous = false
         var budget = 360
         var truncated = false
         while budget > 0, let v = pending.popLast() {
@@ -98,7 +101,13 @@ struct LoginScene {
                 if wheel == nil && indicator.isAnimating && indicator.displayed { wheel = indicator }
                 continue
             }
-            switch name(v) {
+            let type = name(v)
+            if (type == "TTKUnifiedLoginView" || type == "TTKSaveAutoLoginView") && v.displayed {
+                if let form {
+                    if !v.isDescendant(of:form) { ambiguous = true }
+                } else { form = v }
+            }
+            switch type {
             case "WKWebView":
                 if v.displayed { state = .screenWeb }
                 continue
@@ -117,6 +126,7 @@ struct LoginScene {
         }
         let limited = truncated || !pending.isEmpty
         return LoginScene(window:window,top:top,controller:state == .screenWeb ? nil:single,
-                          screen:state,wheel:state == .screenWeb ? nil:wheel,limited:limited)
+                          screen:state,wheel:state == .screenWeb ? nil:wheel,
+                          form:ambiguous || limited || state == .screenWeb ? nil:form,limited:limited)
     }
 }

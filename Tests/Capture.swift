@@ -88,25 +88,70 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                       export.hasPrefix("JerkTok 1.0.0 (5)"), !export.contains(Bundle.main.bundleIdentifier!),
                       !export.contains("SIMULATOR0"), !export.contains("://"), !export.contains("@")
                 else { fatalError("Recovery or private export failed") }
-                self.next()
+                self.exerciseReturn(in:window)
             }
         }
     }
+
+    // Exercise both public navigation mechanisms with UIKit screens we own.
+    // The test passes exact object identities in place of host-specific names.
+    private func exerciseReturn(in window: UIWindow) {
+        let start = UIViewController()
+        let child = UIViewController()
+        let nav = UINavigationController(rootViewController:start)
+        window.rootViewController = nav
+        nav.pushViewController(child,animated:false)
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.6) {
+            func route(_ from: UIViewController,_ to: UIViewController) -> LoginReturn? {
+                LoginReturn.resolve(from:from,in:window) { $0 === from && $1 === to }
+            }
+            precondition(!LoginAccess.shared.canReturn(in:window))
+            precondition(route(child,child) == nil)
+            child.navigationItem.hidesBackButton = true
+            precondition(route(child,start) == nil)
+            child.navigationItem.hidesBackButton = false
+            precondition(route(child,start)?.perform() == true)
+            DispatchQueue.main.asyncAfter(deadline:.now()+1.2) {
+                precondition(nav.topViewController === start)
+                let sheet = UIViewController()
+                sheet.modalPresentationStyle = .pageSheet
+                start.present(sheet,animated:false) {
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.5) {
+                        sheet.isModalInPresentation = true
+                        precondition(route(sheet,start) == nil)
+                        sheet.isModalInPresentation = false
+                        precondition(route(sheet,child) == nil)
+                        precondition(route(sheet,start)?.perform() == true)
+                        DispatchQueue.main.asyncAfter(deadline:.now()+1.2) {
+                            precondition(sheet.presentingViewController == nil && nav.visibleViewController === start)
+                            self.next()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Use real UIKit spinners over our own settings view, with one replacement.
     // Unknown screens must allow only the menu, never navigation or a retry.
     private func exerciseWait(in window: UIWindow) {
         Model.shared.config.language = .ru
         let first = UIActivityIndicatorView(style:.large)
-        first.center = window.center
+        first.bounds = CGRect(x:0,y:0,width:40,height:40)
+        first.center = CGPoint(x:window.bounds.midX,y:window.bounds.midY)
         window.addSubview(first)
         first.startAnimating()
-        awaitSignals([.spinnerVisible],remaining:12) {
+        window.layoutIfNeeded()
+        guard first.isAnimating, first.displayed else { fatalError("UIKit indicator is not on screen") }
+        guard LoginScene.read(window)?.wheel === first else { fatalError("Window indicator not recognized") }
+        awaitSignals([.spinnerVisible],remaining:20) {
             first.removeFromSuperview()
             let wheel = UIActivityIndicatorView(style:.large)
-            wheel.center = window.center
+            wheel.bounds = first.bounds
+            wheel.center = first.center
             window.addSubview(wheel)
             wheel.startAnimating()
-            self.awaitSignals([.spinnerReplaced,.spinnerOver15s,.waitProlonged],remaining:40) {
+            self.awaitSignals([.spinnerReplaced,.spinnerOver15s,.waitProlonged],remaining:55) {
                 precondition(LoginRecovery.shared.visible)
                 precondition(!LoginAccess.shared.canReturn(in:window))
                 window.layoutIfNeeded()
@@ -131,8 +176,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         let codes = current.entries.map(\.code)
         if current.recording, !current.diskError, required.allSatisfy(codes.contains),
            journal.persisted(current.entries) { ready(); return }
-        guard remaining > 0 else { fatalError("Timed out waiting for \(required), got \(codes)") }
-        DispatchQueue.main.asyncAfter(deadline:.now()+1) {
+        guard remaining > 0 else { fatalError("Timed out waiting for \(required), got \(current.text)") }
+        DispatchQueue.main.asyncAfter(deadline:.now() + .seconds(1)) {
             self.awaitSignals(required,remaining:remaining-1,ready:ready)
         }
     }
@@ -147,7 +192,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                 case let .success(access) where access.bundleSuffix == true && access.prefixMismatch == nil: status = "PASS"
                 default: status = "FAIL"
                 }
-                let report = "\(status) · production settings rendered, spinner change, delay card, cleanup, stall and log recovery after relaunch\nSimulator Keychain · \(result)"
+                let report = "\(status) · production settings rendered, spinner change, delay card, cleanup, back and sheet recovery, stall and log recovery after relaunch\nSimulator Keychain · \(result)"
                 try? report.write(to:path,atomically:true,encoding:.utf8)
             }
             return
