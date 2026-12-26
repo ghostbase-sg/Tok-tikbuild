@@ -3,7 +3,7 @@ import Foundation
 enum JTError: Error { case invalid, tooLarge, missing, unavailable }
 enum Flag: String, CaseIterable, Codable {
     case ghost, profiles, posts, active, read
-    case keepText, exactTime, lockChats, saveMedia, saveAudio, saveImages, date, region, links, pip, copyText, searchComments, blockMedia, noShift
+    case keepText, markRead, exactTime, lockChats, saveMedia, saveAudio, saveImages, date, region, links, pip, copyText, searchComments, blockMedia, noShift
     case ads, live, shop, ai, accounts, reposts, noRefresh, noDouble
     case likeVideo, likeComment, follow, unfollow, repost, comment, send, favorite
     case background, progress, remember, expand, stopStories, profileStats

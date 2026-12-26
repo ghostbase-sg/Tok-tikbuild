@@ -11,7 +11,8 @@ typedef void (^JTDecision)(NSObject *receiver, NSString *action, JTContinuation 
 void JTConnect(JTEvent update, JTDecision decide);
 id _Nullable JTValue(NSObject * _Nullable receiver, NSString *field);
 NSIndexPath * _Nullable JTCommentIndex(NSObject *manager, NSObject *comment);
-void JTSetUIOptions(BOOL freezeRefresh, BOOL stopAdvance);
+void JTSetUIOptions(BOOL freezeRefresh, BOOL stopAdvance, NSArray<NSString *> *roles);
+BOOL JTReadInboxRow(NSObject *viewModel, NSObject *row);
 void JTBackground(NSObject *receiver);
 BOOL JTPlaybackRate(NSObject *receiver, double rate);
 NS_ASSUME_NONNULL_END

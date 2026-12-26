@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import CoreText
 
 extension Tint {
     var color: Color {
@@ -70,3 +71,20 @@ func readLocal(_ url: URL, max: Int) throws -> Data {
 }
 
 extension Notification.Name { static let jtChanged = Notification.Name("sg.ghostbase.JerkTok.settings") }
+
+@MainActor
+enum TypeScale {
+    // Resolve only fonts already registered in the current process. The fallback respects Dynamic Type.
+    static func text(_ size: CGFloat,weight: Int = 400) -> UIFont {
+        let scale = UIFontMetrics(forTextStyle:.body)
+        for family in ["TikTok2026060101VF-Light","TikTokSans-Light"] {
+            guard let variable = UIFont(name:family,size:size) else { continue }
+            let variation = UIFontDescriptor.AttributeName(rawValue:kCTFontVariationAttribute as String)
+            let axes: [NSNumber:NSNumber] = [NSNumber(value:0x77676874):NSNumber(value:weight)]
+            let descriptor = variable.fontDescriptor.addingAttributes([variation:axes])
+            return scale.scaledFont(for:UIFont(descriptor:descriptor,size:size))
+        }
+        let level: UIFont.Weight = weight >= 600 ? .semibold:(weight > 400 ? .medium:.regular)
+        return scale.scaledFont(for:.systemFont(ofSize:size,weight:level))
+    }
+}

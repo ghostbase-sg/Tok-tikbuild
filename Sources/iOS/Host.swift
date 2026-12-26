@@ -128,7 +128,9 @@ final class Host: NSObject {
         case "post": return c.changesFeed
         case "commentCell","discussion": return c.changesComments
         case "cover": return c[.profileStats]
-        case "chat","message": return c.changesChat || ChatLock.any
+        case "chat": return c.changesChat || ChatLock.any
+        case "message": return c[.keepText] || c[.exactTime]
+        case "inbox": return c[.markRead]
         case "privacy": return !c.wantsPrivacy.isEmpty
         case "tabs": return c[.dock]
         case "avatar": return c.mine != .system || c.others != .system
@@ -139,7 +141,19 @@ final class Host: NSObject {
     }
     @objc private func changed() {
         let config = Model.shared.config
-        JTSetUIOptions(config[.noRefresh],config[.stopStories])
+        var roles = ["settings"]
+        let optional = ["privacy","commentCell","discussion","cover","avatar","header","replies","chat","message","inbox","tabs"]
+        roles += optional.filter { enabled($0) }
+        if config.changesFeed || !config.enabled.isDisjoint(with:[.likeVideo,.favorite,.repost]) {
+            roles += ["feedCell","post","postChanged"]
+        }
+        if config[.background] || config[.progress] || config.speed != 1 { roles.append("player") }
+        if config[.noDouble] || config[.likeVideo] { roles.append("double") }
+        if enabled("avatar") || config[.oled] { roles += ["account","profile"] }
+        if enabled("chat") { roles.append("chatHide") }
+        if roles.count > 1 { roles.append("retire") }
+        roles += Panel.confirm.flags.filter { config[$0] }.map(\.rawValue)
+        JTSetUIOptions(config[.noRefresh],config[.stopStories],roles)
         let visible = effects.keyEnumerator().allObjects.compactMap { $0 as? NSObject }
         for item in visible {
             guard let state = effects.object(forKey:item) else { continue }
@@ -147,6 +161,7 @@ final class Host: NSObject {
             state.undo()
             if enabled(role) { receive(item,role) }
         }
+        if config.speed == 1 && !config[.progress] && !config[.background] { Playback.restore() }
         if let tabs, effects.object(forKey:tabs) == nil { receive(tabs,"tabs") }
         if let post, effects.object(forKey:post) == nil { receive(post,"post") }
     }
@@ -196,7 +211,10 @@ final class Host: NSObject {
         state.later(0) { effect,owner in self.apply(effect,owner,attempt:0) }
     }
     private func apply(_ state: Effect,_ item: NSObject,attempt: Int) {
-        let view = item as? UIView ?? (item as? UIViewController)?.viewIfLoaded ?? (state.role == "avatar" ? obj(item,"view") as? UIView:nil)
+        let ownerView = (item as? UIViewController)?.viewIfLoaded
+        var view = item as? UIView ?? ownerView
+        if state.role == "avatar" { view = obj(item,"view") as? UIView }
+        if state.role == "inbox" { view = (obj(item,"viewController") as? UIViewController)?.viewIfLoaded }
         guard let view, view.displayed else {
             if attempt < 2 { state.later(attempt == 0 ? 0.12:0.36) { self.apply($0,$1,attempt:attempt+1) } }
             return
@@ -211,6 +229,7 @@ final class Host: NSObject {
         case "avatar": state.avatar(view)
         case "header": state.header(view)
         case "message": state.message(view)
+        case "inbox": state.readAll(item,view)
         case "privacy": Privacy.visit(view)
         default: break
         }
@@ -237,7 +256,7 @@ enum SettingsRow {
         let icon = UIImageView(image:UIImage(systemName:"slider.horizontal.3"))
         let text = UILabel()
         text.text = "JerkTok"
-        text.font = UIFontMetrics(forTextStyle:.body).scaledFont(for:.systemFont(ofSize:16,weight:.medium))
+        text.font = TypeScale.text(16,weight:500)
         text.adjustsFontForContentSizeCategory = true
         let arrow = UIImageView(image:UIImage(systemName:"chevron.right",withConfiguration:UIImage.SymbolConfiguration(pointSize:14,weight:.medium)))
         icon.tintColor = .label

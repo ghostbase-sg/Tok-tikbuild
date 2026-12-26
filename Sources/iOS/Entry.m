@@ -53,6 +53,18 @@ NSIndexPath *JTCommentIndex(NSObject *manager, NSObject *comment) {
     } @catch (NSException *exception) { return nil; }
 }
 
+BOOL JTReadInboxRow(NSObject *viewModel, NSObject *row) {
+    if (![viewModel isKindOfClass:NSClassFromString(@"AWEIMInboxDMSectionViewModel")] ||
+        ![row isKindOfClass:NSClassFromString(@"AWEIMChatModel")]) return NO;
+    SEL action = NSSelectorFromString(@"didSelectMarkAsReadForChat:");
+    Method m = class_getInstanceMethod(object_getClass(viewModel),action);
+    if (!m || strcmp(method_getTypeEncoding(m),"v24@0:8@16")) return NO;
+    @try {
+        ((void(*)(id,SEL,id))method_getImplementation(m))(viewModel,action,row);
+        return YES;
+    } @catch (NSException *exception) { return NO; }
+}
+
 void JTBackground(NSObject *receiver) {
     if (![receiver isKindOfClass:NSClassFromString(@"TTKMediaVideoPlayerController")]) return;
     SEL s = NSSelectorFromString(@"playInBackground");
@@ -76,8 +88,10 @@ BOOL JTPlaybackRate(NSObject *receiver, double rate) {
     } @catch (NSException *exception) { return NO; }
 }
 
+static NSSet<NSString *> *activeRoles;
 static BOOL noRefresh, pauseStories;
-void JTSetUIOptions(BOOL freezeRefresh, BOOL stopAdvance) {
+void JTSetUIOptions(BOOL freezeRefresh, BOOL stopAdvance, NSArray<NSString *> *roles) {
+    activeRoles = [NSSet setWithArray:roles];
     noRefresh = freezeRefresh;
     pauseStories = stopAdvance;
 }
@@ -94,20 +108,28 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
     IMP adapted = NULL;
     if (!strcmp(types,"v16@0:8")) {
         adapted = imp_implementationWithBlock(^(NSObject *owner) {
+            if (!NSThread.isMainThread || ![activeRoles containsObject:role]) {
+                ((void(*)(id,SEL))original)(owner,sel);
+                return;
+            }
             void (^invoke)(void) = ^{ ((void(*)(id,SEL))original)(owner,sel); };
-            if (decide && NSThread.isMainThread) JTChoose(decide,owner,role,invoke);
-            else { invoke(); if (update && NSThread.isMainThread) update(owner,role); }
+            if (decide) JTChoose(decide,owner,role,invoke);
+            else { invoke(); if (update) update(owner,role); }
         });
     } else if (!strcmp(types,"v24@0:8@16")) {
         adapted = imp_implementationWithBlock(^(NSObject *owner, id argument) {
+            if (!NSThread.isMainThread || ![activeRoles containsObject:role]) {
+                ((void(*)(id,SEL,id))original)(owner,sel,argument);
+                return;
+            }
             void (^invoke)(void) = ^{ ((void(*)(id,SEL,id))original)(owner,sel,argument); };
-            if (decide && NSThread.isMainThread) JTChoose(decide,owner,role,invoke);
-            else { invoke(); if (update && NSThread.isMainThread) update(owner,role); }
+            if (decide) JTChoose(decide,owner,role,invoke);
+            else { invoke(); if (update) update(owner,role); }
         });
     } else if (update && !strcmp(types,"v20@0:8B16")) {
         adapted = imp_implementationWithBlock(^(NSObject *owner, BOOL animated) {
             ((void(*)(id,SEL,BOOL))original)(owner,sel,animated);
-            if (NSThread.isMainThread) update(owner,role);
+            if (NSThread.isMainThread && [activeRoles containsObject:role]) update(owner,role);
         });
     }
     if (!strcmp(types,"B16@0:8") && [role isEqualToString:@"refresh"]) {
@@ -117,7 +139,7 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
     } else if (!strcmp(types,"B16@0:8") && [role isEqualToString:@"player"]) {
         adapted = imp_implementationWithBlock(^BOOL(NSObject *owner) {
             BOOL result = ((BOOL(*)(id,SEL))original)(owner,sel);
-            if (NSThread.isMainThread) update(owner,role);
+            if (NSThread.isMainThread && [activeRoles containsObject:role]) update(owner,role);
             return result;
         });
     } else if (!strcmp(types,"v44@0:8{CGPoint=dd}16B32d36") && [role isEqualToString:@"stories"]) {
@@ -167,6 +189,8 @@ void JTConnect(JTEvent update, JTDecision decide) {
         VIEW("TTKProfileHomeViewController","viewWillAppear:","account");
         VIEW("TTKProfileHomeViewController","viewDidAppear:","account");
         VIEW("TTKProfileOtherViewController","viewDidAppear:","profile");
+        VIEW("AWEIMInboxDMSectionController","viewControllerDidAppear:","inbox");
+        VIEW("AWEIMInboxDMSectionController","viewControllerDidDisappear:","retire");
         VIEW("TTKTabBar","layoutSubviews","tabs");
         ACTION("TTKFeedInteractionLikeManager","onLikeButtonClicked","likeVideo");
         ACTION("TTKFeedInteractionLikeManager","onLikeButtonClickedWithEnterMethod:","likeVideo");

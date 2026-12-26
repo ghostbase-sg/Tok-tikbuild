@@ -48,7 +48,7 @@ actor TextCache {
         guard !dirty else { return }
         dirty = true
         Task {
-            try? await Task.sleep(nanoseconds:500_000_000)
+            try? await Task.sleep(nanoseconds:1_300_000_000)
             flush()
         }
     }
@@ -205,6 +205,7 @@ final class ChatLock: NSObject {
         }
         shield.removeFromSuperview()
         let c = Model.shared.config
+        if !c[.keepText] { closeHistory() }
         var actions: [UIMenuElement] = []
         if !thread.isEmpty && (locked || (c[.lockChats] && Self.faceID)) {
             actions.append(UIAction(title:locked ? tr("Снять блокировку","Remove lock"):tr("Закрыть с Face ID","Lock with Face ID"),
@@ -331,5 +332,53 @@ extension Effect {
                 Task { await TextCache.store.capture(key,thread:thread,body:body,date:date) }
             }
         }
+    }
+}
+
+extension Effect {
+    // Explicit bulk action. Never fetch extra conversations or mark a newly arrived row.
+    func readAll(_ section:NSObject,_ view:UIView) {
+        guard let vm = obj(section,"viewModel"), matches(vm,"AWEIMInboxDMSectionViewModel") else { return }
+        let button = Control(type:.system)
+        button.tintColor = .label
+        button.backgroundColor = .secondarySystemGroupedBackground
+        button.setImage(UIImage(systemName:"checkmark.circle"),for:.normal)
+        button.accessibilityLabel = tr("Прочитать все","Mark all as read")
+        button.layer.cornerRadius = 21
+        button.translatesAutoresizingMaskIntoConstraints = false
+        install(button,in:view)
+        NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant:42),button.heightAnchor.constraint(equalTo:button.widthAnchor),
+            button.trailingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.trailingAnchor,constant:-17),
+            button.bottomAnchor.constraint(equalTo:view.safeAreaLayoutGuide.bottomAnchor,constant:-22)])
+        button.addAction(UIAction { [weak section,weak vm,weak view,weak self,weak button] _ in
+            guard let vm, let section, let self, let button, let view, view.displayed,
+                  let presenter = Host.instance.top, obj(section,"viewModel") === vm else { return }
+            let rows = (obj(vm,"chatModels") as? [NSObject] ?? []).filter {
+                matches($0,"AWEIMChatModel") && (number($0,"unreadCount")?.intValue ?? 0) > 0
+            }
+            let title = rows.isEmpty ? tr("Нет загруженных непрочитанных диалогов","No loaded unread chats")
+                : tr("Пометить диалоги прочитанными?","Mark conversations as read?")
+            let alert = UIAlertController(title:title,message:rows.isEmpty ? nil :
+                tr("Загружено диалогов — \(rows.count). TikTok может отправить уведомления о прочтении.","\(rows.count) loaded chats. TikTok may send read receipts."),preferredStyle:.alert)
+            alert.addAction(UIAlertAction(title:rows.isEmpty ? "OK":tr("Отмена","Cancel"),style:.cancel))
+            if !rows.isEmpty {
+                alert.addAction(UIAlertAction(title:tr("Прочитать все","Mark all as read"),style:.default) { _ in
+                    let revision = self.revision
+                    button.isEnabled = false
+                    Task {
+                        defer { button.isEnabled = true }
+                        for row in rows {
+                            guard revision == self.revision, Model.shared.config[.markRead], view.displayed,
+                                  obj(section,"viewModel") === vm, UIApplication.shared.applicationState == .active else { break }
+                            guard (obj(vm,"chatModels") as? [NSObject])?.contains(where:{$0 === row}) == true,
+                                  (number(row,"unreadCount")?.intValue ?? 0) > 0 else { continue }
+                            if !JTReadInboxRow(vm,row) { break }
+                            try? await Task.sleep(nanoseconds:220_000_000)
+                        }
+                    }
+                })
+            }
+            presenter.present(alert,animated:true)
+        },for:.touchUpInside)
     }
 }

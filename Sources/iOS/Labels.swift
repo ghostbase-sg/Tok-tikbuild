@@ -4,6 +4,7 @@ extension Flag {
     var title: String {
         switch self {
         case .ghost: return tr("Режим невидимки","Ghost Mode")
+        case .markRead: return tr("Кнопка «Прочитать все»","Mark all as read button")
         case .keepText: return tr("Сохранять показанный текст","Keep viewed text")
         case .lockChats: return tr("Блокировка чатов с Face ID","Chat lock with Face ID")
         case .exactTime: return tr("Время с секундами","Show seconds")

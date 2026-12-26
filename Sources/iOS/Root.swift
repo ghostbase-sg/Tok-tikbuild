@@ -5,7 +5,7 @@ extension Panel {
     var flags: [Flag] {
         switch self {
         case .privacy: return [.ghost,.profiles,.posts,.active,.read]
-        case .inbox: return [.keepText,.exactTime,.lockChats]
+        case .inbox: return [.keepText,.exactTime,.lockChats,.markRead]
         case .feed: return [.ads,.live,.shop,.ai,.accounts,.reposts,.noRefresh,.noDouble]
         case .confirm: return [.likeVideo,.likeComment,.follow,.unfollow,.repost,.comment,.send,.favorite]
         case .player: return [.progress,.remember,.background,.pip,.stopStories]
@@ -76,11 +76,11 @@ struct Card<Content: View>: View {
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
             if let title {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundColor(.secondary)
+                Text(title).font(Font(TypeScale.text(14,weight:600))).foregroundColor(.secondary)
                     .padding(.horizontal,4).accessibilityAddTraits(.isHeader)
             }
             VStack(alignment:.leading,spacing:0,content:content)
-                .font(.body).frame(maxWidth:.infinity,alignment:.leading)
+                .font(Font(TypeScale.text(16,weight:450))).frame(maxWidth:.infinity,alignment:.leading)
                 .padding(.horizontal,16).padding(.vertical,2)
                 .background(scheme == .dark ? Color(white:0.13):.white,in:RoundedRectangle(cornerRadius:12,style:.continuous))
         }
@@ -247,6 +247,7 @@ struct RulesPage: View {
                 Note(tr("Сохраняются только показанные обычные текстовые сообщения, до 1 500 на устройстве. После отзыва нажмите на отметку в чате. История доступна через меню диалога.",
                         "Up to 1,500 viewed, non-disappearing text messages stay on this device. Tap the deleted label after a recall. History is in the chat menu."))
                 Card {
+                    SettingLine(.markRead,hint:tr("Для загруженных диалогов во входящих","For loaded conversations in the inbox"))
                     SettingLine(.lockChats,symbol:"faceid",hint:tr("Выбор в меню диалога","Choose chats in the conversation menu"))
                 }
                 Note(tr("Блокировка закрывает экран диалога. Уведомления и превью остаются видимыми. Уже закрытые диалоги разблокируются по отдельности.",
