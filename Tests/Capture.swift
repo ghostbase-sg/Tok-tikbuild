@@ -139,7 +139,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
             await settle()
 
             // Loopback only. No account, external provider or remote page.
-            let safari = SFSafariViewController(url:URL(string:"https://127.0.0.1:1/")!)
+            let safari = SFSafariViewController(url:self.loopback("page"))
             access.present(over:window)
             root.present(safari,animated:false,completion:nil)
             await settle()
@@ -174,13 +174,18 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         return window
     }
 
-    // Exercise iOS routing only. The simulator app owns both the scheme and
-    // the local redirect. This sends no requests to Google or TikTok.
-    @MainActor private func exerciseWebSession(in window: UIWindow) async {
+    private func loopback(_ path: String) -> URL {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of:"--port"), index+1 < args.count,
               let port = UInt16(args[index+1]),
-              let url = URL(string:"http://127.0.0.1:\(port)/return") else { fatalError("Loopback missing") }
+              let url = URL(string:"http://127.0.0.1:\(port)/\(path)") else { fatalError("Loopback missing") }
+        return url
+    }
+
+    // Exercise iOS routing only. The simulator app owns both the scheme and
+    // the local redirect. This sends no requests to Google or TikTok.
+    @MainActor private func exerciseWebSession(in window: UIWindow) async {
+        let url = loopback("return")
         let scheme = "sg.ghostbase.jerktokcapture"
         var completions = 0
         var returned = false

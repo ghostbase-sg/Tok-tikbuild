@@ -94,26 +94,36 @@ port_file="$PWD/build/loopback.port"
 : > "$port_file"
 python3 - "$port_file" <<'PY' &
 from http.server import BaseHTTPRequestHandler
-from socketserver import TCPServer
+from socketserver import ThreadingTCPServer
 from pathlib import Path
 import sys
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 5
+
     def log_message(self, *args):
         pass
 
     def do_GET(self):
-        if self.path != '/return':
-            self.send_response(404)
-        else:
+        if self.path == '/return':
             self.send_response(302)
             self.send_header('Location', 'sg.ghostbase.jerktokcapture://complete')
-            print("Local test redirect served", flush=True)
+        elif self.path == '/page':
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+        else:
+            self.send_response(404)
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('Connection', 'close')
         self.send_header('Content-Length', '0')
         self.end_headers()
+        if self.path == '/return':
+            print("Local test redirect served", flush=True)
 
-with TCPServer(('127.0.0.1', 0), Handler) as server:
+# WebKit can open a speculative idle connection first. It must not block
+# the request used by the other installation's authentication session.
+with ThreadingTCPServer(('127.0.0.1', 0), Handler) as server:
+    server.daemon_threads = True
     Path(sys.argv[1]).write_text(str(server.server_address[1]))
     server.serve_forever()
 PY
