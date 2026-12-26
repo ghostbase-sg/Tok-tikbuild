@@ -130,10 +130,13 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
     }
     private func anchor(in window: UIWindow) -> UIViewController? {
         guard window.isKeyWindow, !window.isHidden, window.windowLevel == .normal,
-              window.windowScene?.activationState == .foregroundActive,
-              let scene = LoginScene.read(window),
+              window.windowScene?.activationState == .foregroundActive else { return nil }
+        return panelSource(in:window)
+    }
+    private func panelSource(in window: UIWindow) -> UIViewController? {
+        guard let scene = LoginScene.read(window),
               scene.screen != .screenAlert, scene.screen != .screenWeb else { return nil }
-        return scene.top
+        return scene.controller ?? scene.top
     }
     @objc private func show(_ press: UILongPressGestureRecognizer) {
         guard press.state == .began, let window = press.view as? UIWindow else { return }
@@ -164,13 +167,15 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
             self.trackPresentation(overlay,source:source)
         }
     }
-    // UIKit need not change key windows when it presents a system alert or
-    // Safari. Watch only the presentation chain, only while our menu is open.
+    // A provider can reveal an embedded web view without changing the
+    // presenter, window or scene. Reuse the bounded visibility check while
+    // the menu is up. Our own file exporter can temporarily hold focus.
     private func trackPresentation(_ overlay: UIWindow,source: UIViewController) {
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.2) { [weak self,weak overlay,weak source] in
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.35) { [weak self,weak overlay,weak source] in
             guard let self, let overlay, self.panel === overlay else { return }
             guard let window = self.original, let source, !window.isHidden,
-                  LoginScene.foreground(in:window) === source,
+                  window.windowScene === overlay.windowScene,
+                  self.panelSource(in:window) === source,
                   !source.isBeingDismissed, source.viewIfLoaded?.window === window
             else { self.close(); return }
             self.trackPresentation(overlay,source:source)

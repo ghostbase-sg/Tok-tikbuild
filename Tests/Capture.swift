@@ -154,14 +154,27 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
             await settle()
 
             let page = EmbeddedPage(frame:root.view.bounds,configuration:WKWebViewConfiguration())
+            // A provider can unhide an existing WKWebView without presenting
+            // a new controller. The JerkTok panel must give up hit testing.
+            page.isHidden = true
             root.view.addSubview(page)
+            access.present(over:window)
             await settle()
-            precondition(page.displayed && window.isKeyWindow)
+            precondition(access.panelIsVisible(over:window))
+            page.isHidden = false
+            await settle()
+            precondition(page.displayed && window.isKeyWindow && root.presentedViewController == nil)
+            check("existing panel covered embedded browser")
             if LoginScene.read(window)?.screen != .screenWeb { failures.append("embedded browser missed") }
             access.present(over:window)
             await settle()
             check("new panel covered embedded browser")
             page.removeFromSuperview()
+            await settle()
+            access.present(over:window)
+            await settle()
+            precondition(access.panelIsVisible(over:window), "Menu unavailable after WebKit left")
+            access.close()
             await settle()
             precondition(failures.isEmpty,"Same-window handoff: " + failures.joined(separator:", "))
             await self.exerciseWebSession(in:window)
