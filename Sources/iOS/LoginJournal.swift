@@ -14,7 +14,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
         case bindings, active, inactive, background, memoryWarning
         case urlSchemes, outboundQueries, intendedBundle, signedBundle, prefixMatches
         case googleCallback, googleBundle, facebookCallback, appleDeclared, groupDeclared, defaultGroupIsApp
-        case keychainProbe, keychainReadback, keychainGroupIsApp, keychainPrefixMismatch
+        case keychainProbe, keychainSlow, keychainReadback, keychainGroupIsApp, keychainPrefixMismatch
         case keychainAddFailed, keychainReadFailed, keychainDeleteFailed, keychainVerifyFailed
         case pathAvailable, pathUnavailable, pathNeedsConnection, pathUnknown
         case mainResponding, mainDelayed, mainRecovered
@@ -45,7 +45,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
 
     @MainActor @Published private(set) var snapshot = Snapshot()
     private let queue = DispatchQueue(label:"sg.ghostbase.JerkTok.diagnostics",qos:.utility)
-    private let probeQueue = DispatchQueue(label:"sg.ghostbase.JerkTok.probes",qos:.utility)
+    private let probeQueue = DispatchQueue(label:"sg.ghostbase.JerkTok.probes",qos:.userInitiated)
     private var state = Snapshot()
     private var timer: DispatchSourceTimer?
     private var network: NWPathMonitor?
@@ -54,6 +54,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
     private var started = 0.0
     private var foreground = false
     private var pending: Int?
+    private var probingSince: Int?
     private var delayed = false
     private var lastScreen: Signal?
     private var lastPath: Signal?
@@ -145,7 +146,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
             loaded = true
             started = ProcessInfo.processInfo.systemUptime
             foreground = active
-            pending = nil; delayed = false; lastScreen = nil; lastPath = nil
+            pending = nil; probingSince = nil; delayed = false; lastScreen = nil; lastPath = nil
             spinner = nil; spinnerReported = false; lastPulse = -15
             append(.start); append(.bindings,bound); append(active ? .active:.inactive)
             publish()
@@ -164,7 +165,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
             network = watch
             watch.start(queue:queue)
             let clock = DispatchSource.makeTimerSource(queue:queue)
-            clock.schedule(deadline:.now()+1,repeating:2,leeway:.milliseconds(200))
+            clock.schedule(deadline:.now(),repeating:2,leeway:.milliseconds(200))
             clock.setEventHandler { [weak self] in self?.tick(sequence) }
             timer = clock
             clock.resume()
@@ -174,11 +175,14 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
                     guard self.state.recording, sequence == self.generation else { return }
                     self.record(audit)
                     self.append(.keychainProbe)
+                    self.probingSince = self.elapsed
                     self.publish()
                 }
                 let verdict = LocalKeychain.check()
                 self.queue.async {
                     guard self.state.recording, sequence == self.generation else { return }
+                    self.markSlowProbe()
+                    self.probingSince = nil
                     self.record(verdict)
                     self.publish()
                 }
@@ -233,16 +237,24 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
     }
     private func finish(_ why: Signal) {
         guard state.recording else { return }
+        markSlowProbe()
         timer?.cancel(); timer = nil
         network?.cancel(); network = nil
         state.recording = false
         append(why)
         publish()
     }
+    @discardableResult private func markSlowProbe() -> Bool {
+        guard let since = probingSince, elapsed-since >= 8 else { return false }
+        probingSince = nil
+        append(.keychainSlow)
+        return true
+    }
     private func tick(_ sequence: Int) {
         guard generation == sequence, state.recording else { return }
         if elapsed >= 180 { finish(.timeout); return }
         guard foreground else { return }
+        if markSlowProbe() { publish() }
         if let pending {
             if !delayed && elapsed-pending >= 6 {
                 delayed = true; append(.mainDelayed); publish()
@@ -250,20 +262,23 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
             return // at most one outstanding main-thread callback
         }
         pending = elapsed
+        let sent = ProcessInfo.processInfo.systemUptime
         pingID &+= 1
         let current = pingID
         DispatchQueue.main.async {
+            let latency = ProcessInfo.processInfo.systemUptime - sent
             let sample = LoginAccess.shared.sample()
             self.queue.async {
                 guard sequence == self.generation, self.state.recording, current == self.pingID else { return }
-                self.accept(sample)
+                self.accept(sample,latency:latency)
             }
         }
     }
-    private func accept(_ sample: (Signal,Bool)?) {
+    private func accept(_ sample: (Signal,Bool)?,latency:TimeInterval) {
         let previous = state.entries.last
         pending = nil
-        if delayed { append(.mainRecovered); delayed = false }
+        if !delayed && latency >= 6 { delayed = true; append(.mainDelayed) }
+        if delayed { append(.mainRecovered,min(180,max(0,Int(latency)))); delayed = false }
         if elapsed-lastPulse >= 15 { lastPulse = elapsed; append(.mainResponding) }
         if let (screen,loading) = sample {
             if lastScreen != screen { lastScreen = screen; append(screen) }

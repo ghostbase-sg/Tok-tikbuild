@@ -58,7 +58,7 @@ root="$(xcrun simctl get_app_container "$udid" "$id" data)/Documents"
 # Wait for scene activation before testing a stalled main queue. Keep only the
 # test process's own console output, with no simulator-wide log collection.
 xcrun simctl launch --stdout="$PWD/build/record.out" --stderr="$PWD/build/record.err" "$udid" "$id" --record
-for n in {1..90}; do
+for n in {1..125}; do
   if test -f "$root/recorded.txt"; then break; fi
   sleep 1
 done

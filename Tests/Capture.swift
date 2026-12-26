@@ -64,20 +64,15 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             checkSaveControl()
             LoginAccess.shared.present(over:window)
             precondition(LoginAccess.shared.hasPanel)
-            LoginAccess.shared.close()
-            precondition(window.isKeyWindow && LoginAccess.shared.attached(to:window))
-            journal.begin()
-            DispatchQueue.main.asyncAfter(deadline:.now()+2.3) {
-                Thread.sleep(forTimeInterval:9.5)
-                DispatchQueue.main.asyncAfter(deadline:.now()+1.5) {
-                    let current = journal.snapshot
-                    let codes = current.entries.map(\.code)
-                    guard current.recording, !current.diskError,
-                          codes.contains(.keychainReadback), codes.contains(.mainDelayed),
-                          codes.contains(.mainRecovered), journal.persisted(current.entries) else {
-                        fatalError("Recording or main-thread stall detection failed: \(codes)")
+            DispatchQueue.main.asyncAfter(deadline:.now()+1) {
+                LoginAccess.shared.close()
+                precondition(window.isKeyWindow && LoginAccess.shared.attached(to:window))
+                journal.begin()
+                self.awaitSignals([.mainResponding,.keychainReadback],remaining:60) {
+                    Thread.sleep(forTimeInterval:9.5)
+                    self.awaitSignals([.mainDelayed,.mainRecovered],remaining:24) {
+                        try! "PASS".write(to:self.directory.appendingPathComponent("recorded.txt"),atomically:true,encoding:.utf8)
                     }
-                    try! "PASS".write(to:self.directory.appendingPathComponent("recorded.txt"),atomically:true,encoding:.utf8)
                 }
             }
         } else {
@@ -91,6 +86,17 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                 else { fatalError("Recovery or private export failed") }
                 self.next()
             }
+        }
+    }
+    private func awaitSignals(_ required: [LoginJournal.Signal], remaining: Int, ready: @escaping () -> Void) {
+        let journal = LoginJournal.shared
+        let current = journal.snapshot
+        let codes = current.entries.map(\.code)
+        if current.recording, !current.diskError, required.allSatisfy(codes.contains),
+           journal.persisted(current.entries) { ready(); return }
+        guard remaining > 0 else { fatalError("Timed out waiting for \(required), got \(codes)") }
+        DispatchQueue.main.asyncAfter(deadline:.now()+1) {
+            self.awaitSignals(required,remaining:remaining-1,ready:ready)
         }
     }
     private func next() {
