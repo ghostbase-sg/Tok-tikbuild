@@ -20,6 +20,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
         case mainResponding, mainDelayed, mainRecovered
         case screenUnknown, screenLogin, screenAccountChoice, screenEmail, screenAlert
         case spinnerVisible, spinnerGone, spinnerOver15s, returnedToChoice, returnUnavailable
+        case saveOptionTapped, saveOptionOff
     }
 
     struct Entry: Codable, Equatable {

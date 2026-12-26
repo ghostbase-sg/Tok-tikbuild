@@ -78,6 +78,7 @@ struct DiagnosticText: FileDocument {
 struct Installation: View {
     var quick = false
     var canReturn = false
+    var canSkipSaving = false
     @ObservedObject private var journal = LoginJournal.shared
     @State private var checking = false
     @State private var audit: InstallationAudit?
@@ -196,6 +197,18 @@ struct Installation: View {
     }
     var body: some View {
         Form {
+            if quick && canSkipSaving {
+                Section {
+                    Button(tr("Снять галочку сохранения входа","Uncheck save login info")) {
+                        if !LoginAccess.shared.skipSaving() {
+                            error = tr("Проверьте галочку на экране TikTok.","Check the option on the TikTok screen.")
+                        }
+                    }
+                } footer: {
+                    Text(tr("Изменится только галочка на открытой форме TikTok. Вход подтвердите на этой же форме. Сохранённые пароли и настройки iCloud останутся без изменений.",
+                            "Only the checkbox on the current TikTok form will change. Finish signing in on that form. Saved passwords and iCloud settings are untouched."))
+                }
+            }
             if quick && canReturn {
                 Section {
                     Button(tr("Вернуться к выбору способа входа","Back to sign-in methods")) {

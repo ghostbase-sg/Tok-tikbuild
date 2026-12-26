@@ -55,15 +55,20 @@ echo "Testing $udid"
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"
 root="$(xcrun simctl get_app_container "$udid" "$id" data)/Documents"
-xcrun simctl launch "$udid" "$id" --record
-for n in {1..48}; do
+# Wait for scene activation before testing a stalled main queue. Keep only the
+# test process's own console output, with no simulator-wide log collection.
+xcrun simctl launch --stdout="$PWD/build/record.out" --stderr="$PWD/build/record.err" "$udid" "$id" --record
+for n in {1..90}; do
   if test -f "$root/recorded.txt"; then break; fi
   sleep 1
 done
-grep -q '^PASS' "$root/recorded.txt"
+if ! grep -q '^PASS' "$root/recorded.txt"; then
+  tail -30 build/record.err
+  exit 1
+fi
 xcrun simctl terminate "$udid" "$id"
-xcrun simctl launch "$udid" "$id" --recover
-for n in {1..60}; do
+xcrun simctl launch --stdout="$PWD/build/recover.out" --stderr="$PWD/build/recover.err" "$udid" "$id" --recover
+for n in {1..90}; do
   if test -f "$root/result.txt"; then
     cat "$root/result.txt"
     echo
@@ -74,4 +79,5 @@ for n in {1..60}; do
   sleep 1
 done
 echo "Simulator timed out"
+tail -30 build/recover.err
 exit 1

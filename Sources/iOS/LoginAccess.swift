@@ -15,6 +15,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
     private var installed = false
     private var panel: AccessWindow?
     private weak var original: UIWindow?
+    private weak var savingControl: UIControl?
     private let journal = LoginJournal.shared
 
     func install() {
@@ -72,7 +73,9 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         original = window
         let overlay = AccessWindow(windowScene:scene)
         overlay.windowLevel = UIWindow.Level(rawValue:UIWindow.Level.normal.rawValue + 1)
-        let content = Installation(quick:true,canReturn:target(in:window) != nil)
+        savingControl = front(window).flatMap { RememberLogin.find(in:$0,window:window) }
+        let content = Installation(quick:true,canReturn:target(in:window) != nil,
+                                   canSkipSaving:savingControl != nil)
         overlay.rootViewController = UIHostingController(rootView:NavigationView { content }.navigationViewStyle(.stack))
         panel = overlay
         overlay.makeKeyAndVisible()
@@ -84,6 +87,22 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         if restore, let original, !original.isHidden { original.makeKey() }
         self.panel = nil
         original = nil
+        savingControl = nil
+    }
+    func skipSaving() -> Bool {
+        guard let window = original, let expected = savingControl, let top = front(window),
+              RememberLogin.find(in:top,window:window) === expected else { return false }
+        close()
+        guard window.isKeyWindow, front(window) === top,
+              RememberLogin.find(in:top,window:window) === expected else { return false }
+        RememberLogin.deselect(expected)
+        journal.event(.saveOptionTapped)
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { [weak expected,weak window] in
+            guard let expected, let window, expected.window === window, expected.displayed,
+                  !RememberLogin.selected(expected) else { return }
+            self.journal.event(.saveOptionOff)
+        }
+        return true
     }
     private func front(_ window: UIWindow) -> UIViewController? {
         var current = window.rootViewController
@@ -109,7 +128,8 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         return (nav,previous)
     }
     static func canReturn(from: String,to: String) -> Bool {
-        let eligible = ["TTKEmailOrUsernameLoginViewController","AWENewSavedLastSSOLoginViewController",
+        let eligible = ["TTKEmailOrUsernameLoginViewController","TMPhoneEmailLoginViewController",
+                        "TMRegisteredEmailLoginViewController","AWENewSavedLastSSOLoginViewController",
                         "TTKHistoryLoginViewController","TTKAccountClickLoginViewController"]
         let choices = ["TTKSelectAccountLoginViewController","AWEI18NLoginViewController",
                        "TTKPadI18NLoginViewController"]
@@ -141,11 +161,13 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         else { return nil }
         let phase: LoginJournal.Signal
         if root is UIAlertController { phase = .screenAlert }
-        else if matches(root,"TTKEmailOrUsernameLoginViewController") { phase = .screenEmail }
+        else if matches(root,"TTKEmailOrUsernameLoginViewController") ||
+                 matches(root,"TMRegisteredEmailLoginViewController") { phase = .screenEmail }
         else if matches(root,"TTKSelectAccountLoginViewController") || matches(root,"AWENewSavedLastSSOLoginViewController")
                  || matches(root,"TTKHistoryLoginViewController") { phase = .screenAccountChoice }
         else if matches(root,"AWELoginBaseViewController") || matches(root,"AWEUserLoginBaseViewController")
-                 || matches(root,"AWEI18NLoginViewController") || matches(root,"TTKAccountClickLoginViewController") {
+                 || matches(root,"AWEI18NLoginViewController") || matches(root,"TTKAccountClickLoginViewController")
+                 || matches(root,"TMPhoneEmailLoginViewController") {
             phase = .screenLogin
         } else { phase = .screenUnknown }
         var pending: [UIView] = [window]

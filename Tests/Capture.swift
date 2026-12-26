@@ -28,7 +28,30 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         LoginAccess.shared.install()
         window?.rootViewController = UIHostingController(rootView:Root(page:.prefs))
         window?.makeKeyAndVisible()
-        DispatchQueue.main.asyncAfter(deadline:.now()+1.5) { self.exerciseDiagnostics() }
+    }
+    private var started = false
+    func sceneDidBecomeActive(_ scene:UIScene) {
+        guard !started else { return }
+        started = true
+        DispatchQueue.main.asyncAfter(deadline:.now()+1) { self.exerciseDiagnostics() }
+    }
+
+    private func checkSaveControl() {
+        let control = UISwitch()
+        var updates = 0
+        control.addAction(UIAction { _ in updates += 1 },for:.valueChanged)
+        control.isOn = true
+        control.accessibilityLabel = "I agree to the terms"
+        RememberLogin.deselect(control)
+        precondition(updates == 0 && control.isOn)
+        control.accessibilityLabel = "Save login info in iCloud Keychain"
+        control.isEnabled = false
+        RememberLogin.deselect(control)
+        precondition(updates == 0 && control.isOn)
+        control.isEnabled = true
+        RememberLogin.deselect(control)
+        RememberLogin.deselect(control)
+        precondition(updates == 1 && !control.isOn)
     }
 
     // Exercise the real recorder twice across a simctl termination. The stall
@@ -38,6 +61,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         else { fatalError("Pre-login entry unavailable") }
         let journal = LoginJournal.shared
         if ProcessInfo.processInfo.arguments.contains("--record") {
+            checkSaveControl()
             LoginAccess.shared.present(over:window)
             precondition(LoginAccess.shared.hasPanel)
             LoginAccess.shared.close()
