@@ -21,10 +21,25 @@ cat > build/Capture.simulated.xcent <<PLIST
 PLIST
 plutil -lint build/Capture.simulated.xcent
 xcrun --sdk iphonesimulator clang -isysroot "$sdk" -target "$target" -fobjc-arc -c Sources/iOS/Entry.m -o build/EntrySim.o
+gtm="$PWD/build/gtm-test/Sources/Core"
+test -f "$gtm/GTMSessionFetcher.m"
+objects=()
+for source in "$gtm"/*.m Tests/GoogleTransport.m; do
+  object="build/$(basename "$source" .m).o"
+  xcrun --sdk iphonesimulator clang -isysroot "$sdk" -target "$target" -fobjc-arc -fblocks \
+    -DGTM_DISABLE_FETCHER_TEST_BLOCK=0 -I"$gtm/Public" -I"$gtm/Public/GTMSessionFetcher" -I"$gtm" \
+    -c "$source" -o "$object"
+  objects+=("$object")
+done
+cat > build/Simulator.h <<'HEADER'
+#import "../Sources/iOS/JerkTok.h"
+void JTCheckGoogleTransport(NSInteger code, BOOL match, BOOL transient, void (^ _Nonnull done)(NSInteger));
+HEADER
 xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -sdk "$sdk" -target "$target" \
-  -module-name JerkTok -Xcc -DJT_SWIFT=1 -import-objc-header Sources/iOS/JerkTok.h \
+  -module-name JerkTok -Xcc -DJT_SWIFT=1 -import-objc-header build/Simulator.h \
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker build/Capture.simulated.xcent \
-  Sources/Core/*.swift Sources/iOS/*.swift Tests/Capture.swift build/EntrySim.o -o "$app/Capture"
+  Sources/Core/*.swift Sources/iOS/*.swift Tests/Capture.swift build/EntrySim.o "${objects[@]}" \
+  -framework SystemConfiguration -framework Security -framework CFNetwork -lz -o "$app/Capture"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -66,6 +81,7 @@ if ! grep -q '^PASS' "$root/recorded.txt"; then
   tail -65 build/record.err
   exit 1
 fi
+echo "PASS: GTMSessionFetcher 3.3.2 offline transport, UIKit, watchdog and recorder"
 xcrun simctl terminate "$udid" "$id"
 xcrun simctl launch --stdout="$PWD/build/recover.out" --stderr="$PWD/build/recover.err" "$udid" "$id" --recover
 for n in {1..110}; do

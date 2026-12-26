@@ -38,6 +38,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
     func install() {
         guard !installed else { return }
         installed = true
+        GoogleProfile.shared.install()
         let center = NotificationCenter.default
         for event in [UIWindow.didBecomeKeyNotification,UIWindow.didResignKeyNotification,
                       UIWindow.didBecomeHiddenNotification,UIApplication.didBecomeActiveNotification,
@@ -63,6 +64,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
                   window === original || window.gestureRecognizers?.contains(where:{ $0 is AccessPress }) == true
             else { return }
             autoCheck?.cancel()
+            GoogleProfile.shared.hide()
             LoginRecovery.shared.lostFocus(in:window)
             if window === original, window.isHidden || panel?.rootViewController?.presentedViewController == nil {
                 close()
@@ -76,6 +78,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
             if journal.snapshot.recording { journal.event(.active) }
         case UIApplication.willResignActiveNotification:
             autoCheck?.cancel()
+            GoogleProfile.shared.hide()
             LoginRecovery.shared.suspend()
             if panel?.rootViewController?.presentedViewController == nil { close() }
             if journal.snapshot.recording { journal.event(.inactive) }
@@ -112,6 +115,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
               window.windowLevel == .normal, let root = window.rootViewController,
               root.transitionCoordinator == nil, !(root is UIAlertController) else { return }
         autoCheck?.cancel()
+        GoogleProfile.shared.hide()
         LoginRecovery.shared.reset()
         original = window
         let overlay = AccessWindow(windowScene:scene)
@@ -184,7 +188,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         return true
     }
 
-    private func currentWindow() -> UIWindow? {
+    func currentWindow() -> UIWindow? {
         guard panel == nil, UIApplication.shared.applicationState == .active else { return nil }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let windows = scenes.filter { $0.activationState == .foregroundActive }

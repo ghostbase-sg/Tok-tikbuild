@@ -19,9 +19,13 @@ final class LoginRecovery: NSObject {
     private var last: TimeInterval?
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    func reset() {
+    var watching: Bool { timer != nil && now < until }
+    func hideNotice() {
         banner?.removeFromSuperview()
         banner = nil
+    }
+    func reset() {
+        hideNotice()
         observed = nil
         page = nil
         last = nil
@@ -87,7 +91,8 @@ final class LoginRecovery: NSObject {
         phase = scene.screen
         observed = wheel
         last = stamp
-        if let result = wait.observe(now:stamp,sameIndicator:same,loading:true,offline:offline) {
+        if let result = wait.observe(now:stamp,sameIndicator:same,loading:true,offline:offline),
+           !GoogleProfile.shared.hasNotice {
             let access = LoginAccess.shared
             let window = scene.window
             let canGoBack = scene.known && access.canReturn(in:window)
@@ -119,10 +124,11 @@ final class LoginRecovery: NSObject {
 }
 
 @MainActor
-private final class LoginNotice: UIView, JTDecoration {
+final class LoginNotice: UIView, JTDecoration {
     required init?(coder: NSCoder) { nil }
 
-    init(offline: Bool,known: Bool,canReturn: Bool,action: @escaping () -> Void,dismiss: @escaping () -> Void) {
+    init(offline: Bool,known: Bool,canReturn: Bool,profile: GoogleProfile.Step? = nil,
+         action: @escaping () -> Void,dismiss: @escaping () -> Void) {
         super.init(frame:.zero)
         backgroundColor = .secondarySystemGroupedBackground
         layer.cornerRadius = 18
@@ -135,7 +141,8 @@ private final class LoginNotice: UIView, JTDecoration {
         title.font = .preferredFont(forTextStyle:.headline)
         title.adjustsFontForContentSizeCategory = true
         title.numberOfLines = 0
-        if offline { title.text = tr("Нет подключения к сети","No network connection") }
+        if let profile { title.text = profile.title }
+        else if offline { title.text = tr("Нет подключения к сети","No network connection") }
         else if known { title.text = tr("Вход занимает больше 20 секунд","Sign-in is taking over 20 seconds") }
         else { title.text = tr("Загрузка длится больше 20 секунд","Loading for over 20 seconds") }
         let detail = UILabel()
@@ -143,7 +150,10 @@ private final class LoginNotice: UIView, JTDecoration {
         detail.adjustsFontForContentSizeCategory = true
         detail.textColor = .secondaryLabel
         detail.numberOfLines = 0
-        if canReturn {
+        if let profile {
+            detail.text = profile.detail + (canReturn ? tr(" При возврате можно потерять введённые данные.",
+                                                           " Going back may discard unsaved input."):"")
+        } else if canReturn {
             detail.text = tr("Можно вернуться к выбору способа входа. Введённые данные могут пропасть.",
                              "You can go back to sign-in methods. Unsaved input may be lost.")
         } else if offline {
@@ -162,7 +172,7 @@ private final class LoginNotice: UIView, JTDecoration {
         }
         back.addAction(UIAction { _ in action() },for:.touchUpInside)
         let leave = UIButton(type:.system)
-        leave.setTitle(tr("Подождать","Keep waiting"),for:.normal)
+        leave.setTitle(profile?.waiting == false ? tr("Понятно","Dismiss"):tr("Подождать","Keep waiting"),for:.normal)
         leave.tintColor = .secondaryLabel
         leave.titleLabel?.font = .preferredFont(forTextStyle:.body)
         leave.addAction(UIAction { _ in dismiss() },for:.touchUpInside)

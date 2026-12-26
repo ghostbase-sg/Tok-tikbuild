@@ -85,6 +85,7 @@ struct Installation: View {
     var canReturn = false
     var canSkipSaving = false
     @ObservedObject private var journal = LoginJournal.shared
+    @ObservedObject private var profile = GoogleProfile.shared
     @State private var checking = false
     @State private var audit: InstallationAudit?
     @State private var result: LocalKeychain.Result?
@@ -214,6 +215,14 @@ struct Installation: View {
     }
     var body: some View {
         Form {
+            if let step = profile.step {
+                Section {
+                    VStack(alignment:.leading,spacing:4) {
+                        Text(step.title).font(.headline)
+                        Text(step.detail).font(.subheadline).foregroundColor(.secondary)
+                    }
+                }
+            }
             if quick && canSkipSaving {
                 Section {
                     Button(tr("Снять галочку сохранения входа","Uncheck save login info")) {

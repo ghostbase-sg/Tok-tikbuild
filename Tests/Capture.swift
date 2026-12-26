@@ -69,7 +69,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                 self.awaitSignals([.mainResponding,.keychainReadback],remaining:60) {
                     Thread.sleep(forTimeInterval:9.5)
                     self.awaitSignals([.mainDelayed,.mainRecovered],remaining:24) {
-                        self.exerciseWait(in:window)
+                        self.exerciseGoogleTransport(in:window)
                     }
                 }
             }
@@ -82,9 +82,41 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                       export.contains("keychainReadback"), export.contains("waitProlonged"),
                       export.contains("spinnerReplaced"), export.contains("spinnerGone"),
                       export.hasPrefix("JerkTok 1.0.0 (5)"), !export.contains(Bundle.main.bundleIdentifier!),
-                      !export.contains("SIMULATOR0"), !export.contains("://"), !export.contains("@")
+                      !export.contains("SIMULATOR0"), !export.contains("://"), !export.contains("@"),
+                      export.contains("googleProfileHTTP403"), export.contains("googleProfileRetry"),
+                      !export.contains("fixture.invalid"), !export.contains("GIDSignIn:")
                 else { fatalError("Recovery or private export failed") }
                 self.exerciseReturn(in:window)
+            }
+        }
+    }
+
+    // Actual GTMSessionFetcher with controlled HTTP statuses, no OAuth or
+    // external traffic. Unrelated requests must never produce an event.
+    private func exerciseGoogleTransport(in window: UIWindow) {
+        let profile = GoogleProfile.shared
+        let journal = LoginJournal.shared
+        JTCheckGoogleTransport(403,false,false) { ignored in
+            DispatchQueue.main.asyncAfter(deadline:.now()+1.1) {
+                precondition(ignored == 403 && profile.step == nil)
+                precondition(!journal.snapshot.entries.contains { $0.code == .googleProfileStarted })
+                JTCheckGoogleTransport(403,true,false) { failure in
+                    precondition(failure == 403)
+                    self.awaitSignals([.googleProfileStarted,.googleProfileHTTP403],remaining:10) {
+                        precondition(profile.step == .denied(403) && !profile.hasNotice)
+                        JTCheckGoogleTransport(200,true,true) { recovered in
+                            precondition(recovered == 200)
+                            self.awaitSignals([.googleProfileRetry,.googleProfileHTTP2xx],remaining:10) {
+                                let codes = journal.snapshot.entries.map(\.code)
+                                precondition(codes.filter { $0 == .googleProfileStarted }.count == 2)
+                                precondition(!codes.contains(.googleProfileHTTP5xx))
+                                precondition(!codes.contains(.googleProfileNoVerdict))
+                                precondition(profile.step == nil && !profile.hasNotice && window.isKeyWindow)
+                                self.exerciseWait(in:window)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

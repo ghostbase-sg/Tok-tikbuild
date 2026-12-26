@@ -26,6 +26,9 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
         case screenUnknown, screenLogin, screenAccountChoice, screenEmail, screenAlert
         case spinnerVisible, spinnerGone, spinnerOver15s, returnedToChoice, returnUnavailable
         case saveOptionTapped, saveOptionOff
+        case googleProfileStarted, googleProfileRetry, googleProfileHTTP2xx
+        case googleProfileHTTP401, googleProfileHTTP403, googleProfileHTTP429, googleProfileHTTPTimeout
+        case googleProfileHTTP4xx, googleProfileHTTP5xx, googleProfileNoVerdict
     }
 
     struct Sample {

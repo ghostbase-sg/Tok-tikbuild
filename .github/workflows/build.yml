@@ -48,7 +48,15 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 30
-      - name: Verify log recovery and render settings in iOS Simulator
+      # Only the offline Simulator test links the upstream HTTP transport.
+      - name: Check out the Google transport for the simulator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: google/gtm-session-fetcher
+          ref: 9534039303015a84837090d20fa21cae6e5eadb6 # v3.3.2
+          path: build/gtm-test
+          persist-credentials: false
+      - name: Verify Google transport events, log recovery and settings in iOS Simulator
         timeout-minutes: 11
         run: bash Scripts/smoke.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

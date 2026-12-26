@@ -16,6 +16,7 @@ Sources/**
 !Sources/iOS/*.h
 Tests/**
 !Tests/*.swift
+!Tests/GoogleTransport.m
 Scripts/**
 !Scripts/*.sh
 .github/**
