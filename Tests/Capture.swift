@@ -19,7 +19,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         ("privacy",.privacy,.dark,.ru), ("appearance",.look,.light,.ru),
         ("feed",.feed,.light,.en), ("messages",.inbox,.dark,.ru),
         ("confirmations",.confirm,.light,.ru), ("comments",.discussion,.dark,.en),
-        ("preferences",.prefs,.light,.ru)
+        ("preferences",.prefs,.light,.ru), ("installation",.prefs,.light,.ru),
+        ("installationEN",.prefs,.dark,.en)
     ]
     func scene(_ scene:UIScene,willConnectTo session:UISceneSession,options connectionOptions:UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
@@ -32,7 +33,12 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             let path = directory.appendingPathComponent("result.txt")
             DispatchQueue.global(qos:.userInitiated).async {
                 let result = LocalKeychain.check()
-                let report = "PASS · production settings rendered\nSimulator Keychain · \(result)"
+                let status: String
+                switch result {
+                case .success(privateGroup:true,prefixChanged:false): status = "PASS"
+                default: status = "FAIL"
+                }
+                let report = "\(status) · production settings rendered\nSimulator Keychain · \(result)"
                 try? report.write(to:path,atomically:true,encoding:.utf8)
             }
             return
@@ -47,7 +53,13 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         if page == .discussion { config[.blockMedia] = true; config[.copyText] = true }
         Model.shared.config = config
         window.overrideUserInterfaceStyle = theme
-        window.rootViewController = UIHostingController(rootView:Root(page:page))
+        if file.hasPrefix("installation") {
+            window.rootViewController = UIHostingController(rootView:NavigationView {
+                Installation().navigationBarTitleDisplayMode(.inline)
+            }.navigationViewStyle(.stack))
+        } else {
+            window.rootViewController = UIHostingController(rootView:Root(page:page))
+        }
         window.makeKeyAndVisible()
         DispatchQueue.main.asyncAfter(deadline:.now()+1.25) {
             window.layoutIfNeeded()

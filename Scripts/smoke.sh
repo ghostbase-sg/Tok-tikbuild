@@ -8,9 +8,22 @@ sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 export SDKROOT="$sdk"
 arch="$(uname -m)"
 target="$arch-apple-ios15.0-simulator"
+id=sg.ghostbase.JerkTokCapture
+# The CLI-built simulator target needs its own simulated application ID.
+# These values never go into the iPhone library or a distribution profile.
+cat > build/Capture.simulated.xcent <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>application-identifier</key><string>SIMULATOR0.$id</string>
+<key>keychain-access-groups</key><array><string>SIMULATOR0.$id</string></array>
+</dict></plist>
+PLIST
+plutil -lint build/Capture.simulated.xcent
 xcrun --sdk iphonesimulator clang -isysroot "$sdk" -target "$target" -fobjc-arc -c Sources/iOS/Entry.m -o build/EntrySim.o
 xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -sdk "$sdk" -target "$target" \
   -module-name JerkTok -Xcc -DJT_SWIFT=1 -import-objc-header Sources/iOS/JerkTok.h \
+  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker build/Capture.simulated.xcent \
   Sources/Core/*.swift Sources/iOS/*.swift Tests/Capture.swift build/EntrySim.o -o "$app/Capture"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -41,7 +54,6 @@ fi
 echo "Testing $udid"
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"
-id=sg.ghostbase.JerkTokCapture
 root="$(xcrun simctl get_app_container "$udid" "$id" data)/Documents"
 xcrun simctl launch "$udid" "$id"
 for n in {1..60}; do
