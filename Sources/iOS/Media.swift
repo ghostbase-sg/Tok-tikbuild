@@ -150,6 +150,9 @@ struct MediaView: View {
     var body: some View {
         List {
             Section {
+                NavigationLink { PostList(workspace:workspace) } label: {
+                    Label(tr("Мои публикации в TikTok","My TikTok posts"),systemImage:"rectangle.stack.person.crop")
+                }
                 Button { browse = true } label: { Label(tr("Из файлов","From Files"),systemImage:"folder") }
                 Button { photos = true } label: { Label(tr("Из медиатеки","From Photos"),systemImage:"photo.on.rectangle") }
             } footer: {

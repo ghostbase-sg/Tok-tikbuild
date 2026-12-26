@@ -37,10 +37,14 @@ PLIST
 codesign --force --sign - "$fw"
 codesign --force --sign - "$app"
 unset SDKROOT
+xcrun simctl list runtimes
 udid="$(xcrun simctl list devices available -j | python3 -c 'import json,sys
 entries=json.load(sys.stdin)["devices"]
-ios=[k for k in entries if "runtime.iOS-" in k]
-print(next(d["udid"] for k in sorted(ios,reverse=True) for d in entries[k] if d["name"].startswith("iPhone") and "Pro" in d["name"]))')"
+ios=sorted([k for k in entries if ".iOS-" in k],reverse=True)
+print(next((d["udid"] for k in ios for d in entries[k] if d["name"].startswith("iPhone")), ""))')"
+if test -z "$udid"; then
+  udid="$(xcrun simctl create JerkTokSmoke com.apple.CoreSimulator.SimDeviceType.iPhone-16)"
+fi
 echo "Testing $udid"
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"

@@ -70,3 +70,11 @@ precondition(Recognition.feed(["an ad for my live show"]).kinds.isEmpty)
 precondition(Recognition.overlay("Comments, 23") == .comments)
 precondition(Recognition.counter(for:.comments) == .commentCount)
 print("PASS: screen policy and ambiguous action rejection")
+let postsData = #"{"Post":{"Posts":{"PostList":[{"Date":"2025-03-20 18:20:17","Title":"A","Link":"https://www.tiktok.com/media","Location":"L","Likes":17},{"Date":"2025-01-03","Link":"file:///tmp/other"}]}}}"#
+let posts = try MyPost.parse(Data(postsData.utf8))
+precondition(posts.count == 2 && posts[0].assets.count == 1 && posts[1].assets.isEmpty)
+precondition(posts[0].country.isEmpty && posts[0].location == "L" && posts[0].likes == "17")
+for link in ["http://www.tiktok.com/file","https://tiktok.com.evil.com/movie","https://u@tiktok.com/","https://tiktok.com:8000/","https://evilcdn.com/"] {
+    precondition(!MyPost.allowed(URL(string:link)!))
+}
+print("PASS: user-export posts, explicit country and download boundaries")
