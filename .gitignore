@@ -1,4 +1,32 @@
-# На этапе исследования публикуем только описание проекта и этот файл.
+# Only source, tests, build configuration and documentation belong in Git.
 /*
 !/.gitignore
 !/README.md
+!/Sources/
+!/Tests/
+!/Scripts/
+!/.github/
+Sources/**
+!Sources/Core/
+!Sources/Core/*.swift
+!Sources/iOS/
+!Sources/iOS/*.swift
+!Sources/iOS/*.m
+!Sources/iOS/*.h
+Tests/**
+!Tests/*.swift
+Scripts/**
+!Scripts/*.sh
+.github/**
+!.github/workflows/
+!.github/workflows/*.yml
+# Keep locally supplied content and build products out of history.
+*.ipa
+*.app/
+*.dylib
+*.framework/
+*.p12
+*.mobileprovision
+*.xcarchive/
+*.zip
+.DS_Store
