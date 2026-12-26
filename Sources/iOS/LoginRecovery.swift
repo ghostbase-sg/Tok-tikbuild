@@ -28,6 +28,15 @@ final class LoginRecovery: NSObject {
         wait.reset()
         phase = nil
     }
+    func lostFocus(in window: UIWindow) {
+        guard window === context || observed?.window === window || banner?.window === window else { return }
+        suspend()
+    }
+    func suspend() {
+        // A user-requested watch is scoped to its original window. Automatic
+        // monitoring is re-evaluated only when a login screen is visible again.
+        if manual { reset() } else { stop() }
+    }
     func stop() {
         reset()
         timer?.invalidate()
@@ -38,7 +47,8 @@ final class LoginRecovery: NSObject {
         manual = false
     }
     func watch(_ window: UIWindow, explicit: Bool) {
-        guard !LoginJournal.shared.snapshot.recording else { return }
+        guard !LoginJournal.shared.snapshot.recording, window.isKeyWindow,
+              window.windowScene?.activationState == .foregroundActive else { return }
         if !explicit && timer != nil && context === window { return }
         stop()
         manual = explicit
@@ -55,7 +65,8 @@ final class LoginRecovery: NSObject {
         tick()
     }
     @objc private func tick() {
-        guard now < until, let window = context, !LoginJournal.shared.snapshot.recording else { stop(); return }
+        guard now < until, let window = context, window.windowScene != nil,
+              !LoginJournal.shared.snapshot.recording else { stop(); return }
         guard !LoginAccess.shared.covered, UIApplication.shared.applicationState == .active,
               window.isKeyWindow, window.windowScene?.activationState == .foregroundActive,
               let scene = LoginScene.read(window) else { reset(); return }

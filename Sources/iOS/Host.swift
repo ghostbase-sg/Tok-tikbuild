@@ -107,12 +107,14 @@ final class Host: NSObject {
         return vc
     }
     func start() {
+        // Returning from another app must not repeat host initialization.
+        guard !running else { return }
         // The guest sign-in screen can be reached before the settings class loads.
         // Keep the diagnostic gesture available even if a signer rewrote the version.
         if Bundle.main.infoDictionary?["JerkTokInstallID"] != nil || Self.supported {
             LoginAccess.shared.install()
         }
-        guard !running, Self.supported else { return }
+        guard Self.supported else { return }
         // Defer a clean install until activation. Existing chat locks must be in
         // place before their first view appears, including on a deep-link launch.
         if UIApplication.shared.applicationState != .active,

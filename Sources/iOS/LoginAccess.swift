@@ -7,7 +7,11 @@ private final class AccessPress: UILongPressGestureRecognizer {
     override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
     override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }
-private final class AccessWindow: UIWindow {}
+// AppAuth uses the presenting controller's window as its presentation anchor.
+// Our panel must never compete for the scene's key window, even while closing.
+private final class AccessWindow: UIWindow {
+    override var canBecomeKey: Bool { false }
+}
 
 @MainActor
 final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
@@ -35,7 +39,8 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         guard !installed else { return }
         installed = true
         let center = NotificationCenter.default
-        for event in [UIWindow.didBecomeKeyNotification,UIApplication.didBecomeActiveNotification,
+        for event in [UIWindow.didBecomeKeyNotification,UIWindow.didResignKeyNotification,
+                      UIWindow.didBecomeHiddenNotification,UIApplication.didBecomeActiveNotification,
                       UIApplication.willResignActiveNotification,UIApplication.didEnterBackgroundNotification,
                       UIResponder.keyboardDidHideNotification,UIApplication.didReceiveMemoryWarningNotification] {
             center.addObserver(self,selector:#selector(changed(_:)),name:event,object:nil)
@@ -53,15 +58,26 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
                 attach(to:window)
                 detectLogin()
             }
+        case UIWindow.didResignKeyNotification,UIWindow.didBecomeHiddenNotification:
+            guard let window = note.object as? UIWindow, !(window is AccessWindow),
+                  window === original || window.gestureRecognizers?.contains(where:{ $0 is AccessPress }) == true
+            else { return }
+            autoCheck?.cancel()
+            LoginRecovery.shared.lostFocus(in:window)
+            if window === original, window.isHidden || panel?.rootViewController?.presentedViewController == nil {
+                close()
+            }
         case UIResponder.keyboardDidHideNotification:
             detectLogin()
         case UIApplication.didBecomeActiveNotification:
+            if panel != nil && original?.isKeyWindow != true { close() }
             Host.instance.start()
             detectLogin()
             if journal.snapshot.recording { journal.event(.active) }
         case UIApplication.willResignActiveNotification:
             autoCheck?.cancel()
-            LoginRecovery.shared.reset()
+            LoginRecovery.shared.suspend()
+            if panel?.rootViewController?.presentedViewController == nil { close() }
             if journal.snapshot.recording { journal.event(.inactive) }
         case UIApplication.didEnterBackgroundNotification:
             if journal.snapshot.recording { journal.event(.background) }
@@ -71,8 +87,9 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         }
     }
     private func attach(to window: UIWindow) {
-        guard !(window is AccessWindow), window.windowLevel == .normal, window.windowScene != nil,
-              window.gestureRecognizers?.contains(where: { $0 is AccessPress }) != true else { return }
+        guard !(window is AccessWindow), window.windowLevel == .normal,
+              window.windowScene != nil, window.isKeyWindow else { return }
+        guard window.gestureRecognizers?.contains(where: { $0 is AccessPress }) != true else { return }
         let press = AccessPress(target:self,action:#selector(show(_:)))
         press.minimumPressDuration = 1.5
         press.numberOfTouchesRequired = 2
@@ -91,7 +108,10 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
     }
     func present(over window: UIWindow) {
         guard panel == nil, window.isKeyWindow, let scene = window.windowScene,
-              scene.activationState == .foregroundActive, !(window is AccessWindow) else { return }
+              scene.activationState == .foregroundActive, !(window is AccessWindow),
+              window.windowLevel == .normal, let root = window.rootViewController,
+              root.transitionCoordinator == nil, !(root is UIAlertController) else { return }
+        autoCheck?.cancel()
         LoginRecovery.shared.reset()
         original = window
         let overlay = AccessWindow(windowScene:scene)
@@ -101,16 +121,14 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
                                    canSkipSaving:savingControl != nil)
         overlay.rootViewController = UIHostingController(rootView:NavigationView { content }.navigationViewStyle(.stack))
         panel = overlay
-        overlay.makeKeyAndVisible()
+        overlay.isHidden = false
     }
     func close() {
         guard let panel else { return }
-        let restore = panel.isKeyWindow
-        panel.isHidden = true
-        if restore, let original, !original.isHidden { original.makeKey() }
         self.panel = nil
         original = nil
         savingControl = nil
+        panel.isHidden = true
     }
     func skipSaving() -> Bool {
         guard let window = original, let expected = savingControl,
@@ -150,7 +168,8 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         return returnToChoice(in:window)
     }
     func returnToChoice(in window: UIWindow) -> Bool {
-        guard let step = target(in:window) else {
+        guard window.isKeyWindow, window.windowScene?.activationState == .foregroundActive,
+              let step = target(in:window) else {
             journal.event(.returnUnavailable)
             return false
         }
@@ -189,5 +208,11 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         window.gestureRecognizers?.filter { $0 is AccessPress }.count == 1
     }
     var hasPanel: Bool { panel != nil }
+    func panelIsVisible(over window: UIWindow) -> Bool {
+        guard let panel, let vc = panel.rootViewController, let view = vc.viewIfLoaded else { return false }
+        let point = CGPoint(x:panel.bounds.midX,y:panel.bounds.midY)
+        return window.isKeyWindow && original === window && !panel.isKeyWindow && !panel.canBecomeKey &&
+            !panel.isHidden && view.window === panel && panel.hitTest(point,with:nil) != nil
+    }
     #endif
 }

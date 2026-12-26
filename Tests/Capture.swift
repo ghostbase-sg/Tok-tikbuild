@@ -64,11 +64,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             checkSaveControl()
             let old = LoginJournal.Snapshot(entries:[.init(seconds:0,code:.start,value:nil)])
             precondition(old.text.hasPrefix("JerkTok 1.0.0 (4)"))
-            LoginAccess.shared.present(over:window)
-            precondition(LoginAccess.shared.hasPanel)
-            DispatchQueue.main.asyncAfter(deadline:.now()+1) {
-                LoginAccess.shared.close()
-                precondition(window.isKeyWindow && LoginAccess.shared.attached(to:window))
+            exerciseFocus(in:window) {
                 journal.begin()
                 self.awaitSignals([.mainResponding,.keychainReadback],remaining:60) {
                     Thread.sleep(forTimeInterval:9.5)
@@ -89,6 +85,35 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                       !export.contains("SIMULATOR0"), !export.contains("://"), !export.contains("@")
                 else { fatalError("Recovery or private export failed") }
                 self.exerciseReturn(in:window)
+            }
+        }
+    }
+
+    // Exercise an actual UIKit key-window handoff. No provider, network
+    // request, credentials or imitation sign-in screen in this test.
+    private func exerciseFocus(in window: UIWindow, then completion: @escaping () -> Void) {
+        guard let scene = window.windowScene else { fatalError("Scene disconnected") }
+        let access = LoginAccess.shared
+        access.present(over:window)
+        precondition(access.hasPanel && window.isKeyWindow)
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.7) {
+            precondition(access.panelIsVisible(over:window))
+            access.close()
+            precondition(window.isKeyWindow && !access.hasPanel)
+            access.present(over:window)
+            precondition(access.hasPanel && window.isKeyWindow)
+            let other = UIWindow(windowScene:scene)
+            other.rootViewController = UIViewController()
+            other.makeKeyAndVisible()
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.4) {
+                precondition(other.isKeyWindow && !window.isKeyWindow && !access.hasPanel)
+                access.close()
+                access.present(over:window)
+                precondition(other.isKeyWindow && !access.hasPanel)
+                window.makeKey()
+                other.isHidden = true
+                precondition(window.isKeyWindow && access.attached(to:window))
+                completion()
             }
         }
     }
@@ -192,7 +217,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                 case let .success(access) where access.bundleSuffix == true && access.prefixMismatch == nil: status = "PASS"
                 default: status = "FAIL"
                 }
-                let report = "\(status) · production settings rendered, spinner change, delay card, cleanup, back and sheet recovery, stall and log recovery after relaunch\nSimulator Keychain · \(result)"
+                let report = "\(status) · key-window handoff, production settings rendered, spinner change, delay card, cleanup, back and sheet recovery, stall and log recovery after relaunch\nSimulator Keychain · \(result)"
                 try? report.write(to:path,atomically:true,encoding:.utf8)
             }
             return
