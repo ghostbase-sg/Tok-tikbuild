@@ -8,7 +8,7 @@ enum TabLayout {
     static func signature(_ bar: UIView) -> String {
         guard let buttons = obj(bar,"buttons") as? [UIView] else { return "empty" }
         var result = "\(bar.bounds)"
-        for button in buttons { result += "\(ObjectIdentifier(button))|\(button.frame)|\(button.isHidden)" }
+        for button in buttons { result += "\(ObjectIdentifier(button))|" }
         return result
     }
     static func title(_ item: UIView) -> String? {
@@ -34,15 +34,23 @@ extension Effect {
         let step = min((full-inset*2)/CGFloat(visible.count),c[.centered] ? 76:full)
         guard step > 30 else { return }
         let start = (full-CGFloat(visible.count)*step)*0.5
+        var place: [() -> Void] = []
         for i in candidates {
             let item = buttons[i]
-            guard let order = visible.firstIndex(where:{$0.id == i}) else { hide(item); continue }
+            guard let order = visible.firstIndex(where:{$0.id == i}) else {
+                hide(item)
+                place.append { [weak item] in if item?.isHidden == false { item?.isHidden = true } }
+                continue
+            }
             let old = item.frame
-            item.frame = CGRect(x:start+step*CGFloat(order),y:old.minY,width:step,height:old.height)
+            let frame = CGRect(x:start+step*CGFloat(order),y:old.minY,width:step,height:old.height)
+            item.frame = frame
+            place.append { [weak item] in if item?.frame != frame { item?.frame = frame } }
             rollback.append { [weak item] in item?.frame = old }
             if c[.noTitles] {
                 for case let label as UILabel in Visible.nodes(item,budget:40) where !Recognition.numeric(label.text ?? "") {
                     hide(label)
+                    place.append { [weak label] in if label?.isHidden == false { label?.isHidden = true } }
                 }
             }
         }
@@ -59,6 +67,7 @@ extension Effect {
             parent.insertSubview(plate,at:idx)
             rollback.append { [weak plate] in plate?.removeFromSuperview() }
         }
+        reflow = { for restore in place { restore() } }
         identity = TabLayout.signature(bar)
     }
     func header(_ root: UIView) {

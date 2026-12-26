@@ -26,6 +26,22 @@ private enum Scroll {
 }
 
 extension Effect {
+    static let buttonFields = ["likes":"i18nTitleButton","comments":"commentButton","shares":"shareButton","saves":"favoriteButton"]
+    func rightButton(_ button: UIView) {
+        let c = Model.shared.config
+        guard let flag = Flag(rawValue:role), let count = Recognition.counter(for:flag) else { return }
+        let label = obj(button,"label") as? UIView
+        if c[flag], c[count] { hide(button); return }
+        if c[count], let label { hide(label) }
+        if c[flag] {
+            let icons = ["buttonImageView","aweImageView"].compactMap { obj(button,$0) as? UIView }
+            for icon in icons where icon !== button && icon !== label { hide(icon) }
+            if !icons.isEmpty && button.isUserInteractionEnabled {
+                button.isUserInteractionEnabled = false
+                rollback.append { [weak button] in button?.isUserInteractionEnabled = true }
+            }
+        }
+    }
     func feed(_ owner: NSObject,_ view: UIView) {
         guard let post = obj(owner,"model"), matches(post,"AWEAwemeModel"), let id = string(post,"itemID") else { return }
         identity = id
@@ -146,6 +162,7 @@ extension Effect {
             }
             guard view !== cell, view.bounds.height < cell.bounds.height * 0.5,
                   let role = overlayRole(view) else { continue }
+            if matches(view,"AWEFeedVideoButton") { continue }
             if let count = Recognition.counter(for:role) {
                 let close = view.subviews + (view.superview?.subviews ?? []).filter {
                     abs($0.center.x-view.center.x) < 22 && abs($0.frame.minY-view.frame.maxY) < 22

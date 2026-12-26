@@ -132,7 +132,12 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
             if (NSThread.isMainThread && [activeRoles containsObject:role]) update(owner,role);
         });
     }
-    if (!strcmp(types,"B16@0:8") && [role isEqualToString:@"refresh"]) {
+    if (update && !strcmp(types,"v40@0:8@16@24@32")) {
+        adapted = imp_implementationWithBlock(^(NSObject *owner, id list, id cell, id index) {
+            ((void(*)(id,SEL,id,id,id))original)(owner,sel,list,cell,index);
+            if (NSThread.isMainThread && [activeRoles containsObject:role] && [cell isKindOfClass:UIView.class]) update(cell,role);
+        });
+    } else if (!strcmp(types,"B16@0:8") && [role isEqualToString:@"refresh"]) {
         adapted = imp_implementationWithBlock(^BOOL(NSObject *owner) {
             return (NSThread.isMainThread && noRefresh) || ((BOOL(*)(id,SEL))original)(owner,sel);
         });
@@ -174,6 +179,10 @@ void JTConnect(JTEvent update, JTDecision decide) {
         VIEW("AWEIMMessageBaseViewController","viewWillAppear:","chat");
         VIEW("AWEIMMessageBaseViewController","viewDidAppear:","chat");
         VIEW("AWEIMMessageBaseCellView","updateCellViewModel:","message");
+        VIEW("AWEIMMessageListViewController","collectionView:willDisplayCell:forItemAtIndexPath:","showMessage");
+        VIEW("AWEIMMessageListViewController","collectionView:didEndDisplayingCell:forItemAtIndexPath:","endMessage");
+        VIEW("TTKCommentListControllerComponent","tableView:willDisplayCell:forRowAtIndexPath:","showComment");
+        VIEW("TTKCommentListControllerComponent","tableView:didEndDisplayingCell:forRowAtIndexPath:","endComment");
         VIEW("AWEIMMessageBaseCellView","prepareForReuse","retire");
         VIEW("AWEIMMessageBaseViewController","viewWillDisappear:","chatHide");
         VIEW("AWESubCommentFooterView","updateExpandButtonHiddenState","replies");
@@ -191,6 +200,14 @@ void JTConnect(JTEvent update, JTDecision decide) {
         VIEW("TTKProfileOtherViewController","viewDidAppear:","profile");
         VIEW("AWEIMInboxDMSectionController","viewControllerDidAppear:","inbox");
         VIEW("AWEIMInboxDMSectionController","viewControllerDidDisappear:","retire");
+        VIEW("TTKPlayInteractionLikeElement","containerWillDisplay","likes");
+        VIEW("TTKPlayInteractionLikeElement","mountStateDidUpdate","likes");
+        VIEW("AWEPlayInteractionCommentElement","containerWillDisplay","comments");
+        VIEW("AWEPlayInteractionCommentElement","mountStateDidUpdate","comments");
+        VIEW("AWEPlayInteractionShareElement","containerWillDisplay","shares");
+        VIEW("AWEPlayInteractionShareElement","mountStateDidUpdate","shares");
+        VIEW("TTKPlayInteractionFavoriteElement","containerWillDisplay","saves");
+        VIEW("TTKPlayInteractionFavoriteElement","mountStateDidUpdate","saves");
         VIEW("TTKTabBar","layoutSubviews","tabs");
         ACTION("TTKFeedInteractionLikeManager","onLikeButtonClicked","likeVideo");
         ACTION("TTKFeedInteractionLikeManager","onLikeButtonClickedWithEnterMethod:","likeVideo");

@@ -56,6 +56,7 @@ final class Effect {
     var role = ""
     var revision = 0
     var identity: String?
+    var reflow: (() -> Void)?
     var retained: AnyObject?
     func install(_ view: UIView, in host: UIView) {
         host.addSubview(view)
@@ -71,6 +72,7 @@ final class Effect {
         for action in rollback.reversed() { action() }
         rollback.removeAll()
         retained = nil
+        reflow = nil
         identity = nil
     }
     func later(_ delay: Double,_ call: @escaping (Effect, NSObject) -> Void) {
@@ -125,6 +127,9 @@ final class Host: NSObject {
     private func enabled(_ role: String) -> Bool {
         let c = Model.shared.config
         switch role {
+        case "likes","comments","shares","saves":
+            guard let f = Flag(rawValue:role), let counter = Recognition.counter(for:f) else { return false }
+            return c[f] || c[counter]
         case "post": return c.changesFeed
         case "commentCell","discussion": return c.changesComments
         case "cover": return c[.profileStats]
@@ -142,7 +147,7 @@ final class Host: NSObject {
     @objc private func changed() {
         let config = Model.shared.config
         var roles = ["settings"]
-        let optional = ["privacy","commentCell","discussion","cover","avatar","header","replies","chat","message","inbox","tabs"]
+        let optional = ["privacy","commentCell","discussion","cover","avatar","header","replies","chat","message","inbox","tabs","likes","comments","saves","shares"]
         roles += optional.filter { enabled($0) }
         if config.changesFeed || !config.enabled.isDisjoint(with:[.likeVideo,.favorite,.repost]) {
             roles += ["feedCell","post","postChanged"]
@@ -151,6 +156,8 @@ final class Host: NSObject {
         if config[.noDouble] || config[.likeVideo] { roles.append("double") }
         if enabled("avatar") || config[.oled] { roles += ["account","profile"] }
         if enabled("chat") { roles.append("chatHide") }
+        if enabled("message") { roles += ["showMessage","endMessage"] }
+        if enabled("commentCell") { roles += ["showComment","endComment"] }
         if roles.count > 1 { roles.append("retire") }
         roles += Panel.confirm.flags.filter { config[$0] }.map(\.rawValue)
         JTSetUIOptions(config[.noRefresh],config[.stopStories],roles)
@@ -184,6 +191,24 @@ final class Host: NSObject {
         case "settings":
             if let vc = item as? UIViewController { SettingsRow.install(in:vc) }
             return
+        case "showMessage","endMessage":
+            guard let cell = item as? UIView else { return }
+            var queue = [cell]
+            var left = 60
+            while let next = queue.popLast(), left > 0 {
+                left -= 1
+                if matches(next,"AWEIMMessageBaseCellView") {
+                    if role == "showMessage" { receive(next,"message") } else { retire(next) }
+                    continue
+                }
+                if !(next is UILabel || next is UIImageView) { queue.append(contentsOf:next.subviews.prefix(30)) }
+            }
+            return
+        case "showComment","endComment":
+            if matches(item,"AWECommentPanelBaseCell") {
+                if role == "showComment" { receive(item,"commentCell") } else { retire(item) }
+            }
+            return
         case "chatHide": if let vc = item as? UIViewController { ChatLock.hide(vc) }; return
         case "retire": retire(item); return
         case "feedCell":
@@ -200,19 +225,21 @@ final class Host: NSObject {
         if role == "chat", let vc = item as? UIViewController { ChatLock.attach(vc); return }
         if role == "tabs", let bar = item as? UIView {
             let frame = TabLayout.signature(bar)
-            if let existing = effects.object(forKey:bar), existing.identity == frame { return }
+            if let existing = effects.object(forKey:bar), existing.identity == frame { existing.reflow?(); return }
         }
         let state = effects.object(forKey:item) ?? Effect()
         state.undo()
         state.owner = item
         state.role = role
         effects.setObject(state,forKey:item)
-        if role == "tabs", let bar = item as? UIView { state.identity = TabLayout.signature(bar) }
         state.later(0) { effect,owner in self.apply(effect,owner,attempt:0) }
     }
     private func apply(_ state: Effect,_ item: NSObject,attempt: Int) {
         let ownerView = (item as? UIViewController)?.viewIfLoaded
         var view = item as? UIView ?? ownerView
+        if let key = Effect.buttonFields[state.role] {
+            view = obj(item,key) as? UIView ?? obj(item,"standardPortraitButtonView") as? UIView
+        }
         if state.role == "avatar" { view = obj(item,"view") as? UIView }
         if state.role == "inbox" { view = (obj(item,"viewController") as? UIViewController)?.viewIfLoaded }
         guard let view, view.displayed else {
@@ -220,6 +247,7 @@ final class Host: NSObject {
             return
         }
         switch state.role {
+        case "likes","comments","shares","saves": state.rightButton(view)
         case "post": state.feed(item,view)
         case "commentCell": state.comment(view)
         case "discussion": state.discussion(item,view)

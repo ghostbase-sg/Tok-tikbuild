@@ -88,7 +88,7 @@ extension Settings {
     }
     var changesComments: Bool {
         !enabled.isDisjoint(with:[.copyText,.searchComments,.expand,.blockMedia,.saveImages,.noShift]) ||
-            !self[.commentWords].isEmpty || !self[.blockedImages].isEmpty || opacity < 1
+            !self[.commentWords].isEmpty || opacity < 1
     }
     var changesChat: Bool { self[.keepText] || self[.lockChats] || self[.exactTime] }
 }

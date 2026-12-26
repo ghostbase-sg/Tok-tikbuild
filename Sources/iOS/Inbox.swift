@@ -328,7 +328,9 @@ extension Effect {
                 guard let cell = item as? UIView, cell.displayed, UIApplication.shared.applicationState == .active,
                       obj(cell,"message") === message, !yes(message,"recalled"), !yes(message,"isDisappearingMessage"),
                       ChatLock.visible(thread), Model.shared.config[.keepText],
-                      let text = obj(cell,"contentLabel") as? UIView, text.displayed,
+                      let text = obj(cell,"contentLabel") as? UIView, text.displayed, let window = text.window,
+                      let target = window.hitTest(text.convert(CGPoint(x:text.bounds.midX,y:text.bounds.midY),to:window),with:nil),
+                      let row = Visible.cell(cell), target.isDescendant(of:row),
                       let body = string(text,"text") ?? (obj(text,"attributedText") as? NSAttributedString)?.string else { return }
                 Task { await TextCache.store.capture(key,thread:thread,body:body,date:date) }
             }

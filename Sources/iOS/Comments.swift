@@ -173,7 +173,7 @@ extension Effect {
             cell.backgroundColor = .clear
             rollback.append { [weak cell] in cell?.backgroundColor = old }
         }
-        if !c[.blockedImages].isEmpty {
+        if c[.blockMedia], !c[.blockedImages].isEmpty {
             filterMedia(cell)
             later(0.65) { effect,row in
                 if let cell = row as? UIView, cell.displayed, obj(cell,"commentModel") === model { effect.filterMedia(cell) }
