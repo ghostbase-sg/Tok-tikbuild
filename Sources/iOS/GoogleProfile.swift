@@ -14,6 +14,7 @@ final class GoogleProfile: NSObject, ObservableObject {
     private weak var current: NSObject?
     private var installed = false
     private weak var context: UIWindow?
+    private weak var origin: UIViewController?
     private var version = 0
     private var generation = 0
     private var inRetryDelay = false
@@ -78,10 +79,12 @@ final class GoogleProfile: NSObject, ObservableObject {
                 // A background restore or a different Google feature has no
                 // reason to show a banner outside an active login screen.
                 let window = LoginAccess.shared.currentWindow()
+                let scene = window.flatMap(LoginScene.read)
                 guard LoginJournal.shared.snapshot.recording || LoginRecovery.shared.watching ||
-                      window.flatMap(LoginScene.read)?.known == true else { return }
+                      scene?.known == true else { return }
                 clear()
                 context = window
+                if let scene, scene.known, !scene.limited { origin = scene.controller ?? scene.top }
                 current = sender
                 LoginJournal.shared.event(.googleProfileStarted)
                 let sequence = generation
@@ -124,6 +127,7 @@ final class GoogleProfile: NSObject, ObservableObject {
 
     private func respond(to status: Int) {
         let sourceWindow = context
+        let sourceController = origin
         clear()
         let journal = LoginJournal.shared
         switch status {
@@ -142,6 +146,7 @@ final class GoogleProfile: NSObject, ObservableObject {
             return
         }
         context = sourceWindow
+        origin = sourceController
         expire(in:45)
         showIfVisible()
     }
@@ -163,6 +168,15 @@ final class GoogleProfile: NSObject, ObservableObject {
         notice = nil
     }
 
+    // A scheduled retry or delayed response still belongs to the old screen.
+    // Keep its categorical event for a running recording, never show a card
+    // over a subsequent attempt that happens to reuse the same UIWindow.
+    func leave(_ window: UIWindow? = nil) {
+        if let window, window !== context { return }
+        origin = nil
+        hide()
+    }
+
     private func clear() {
         generation &+= 1
         inRetryDelay = false
@@ -174,14 +188,15 @@ final class GoogleProfile: NSObject, ObservableObject {
         clearing = nil
         current = nil
         context = nil
+        origin = nil
         step = nil
         hide()
     }
 
     private func showIfVisible() {
-        guard let step, let window = LoginAccess.shared.currentWindow(), window === context,
-              let scene = LoginScene.read(window), scene.known, !scene.limited else { return }
-        let source = scene.controller ?? scene.top
+        guard let step, let source = origin, let window = LoginAccess.shared.currentWindow(),
+              window === context, let scene = LoginScene.read(window), scene.known, !scene.limited,
+              (scene.controller ?? scene.top) === source else { hide(); return }
         let access = LoginAccess.shared
         let canReturn = !step.waiting && access.canReturn(in:window)
         hide()

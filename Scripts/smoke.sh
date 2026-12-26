@@ -49,6 +49,9 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.0.0</string>
 <key>CFBundleVersion</key><string>5</string>
+<key>CFBundleURLTypes</key><array><dict>
+<key>CFBundleURLSchemes</key><array><string>sg.ghostbase.jerktokcapture</string></array>
+</dict></array>
 <key>MinimumOSVersion</key><string>15.0</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
 <key>UIDeviceFamily</key><array><integer>1</integer></array>
@@ -70,9 +73,42 @@ echo "Testing $udid"
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"
 root="$(xcrun simctl get_app_container "$udid" "$id" data)/Documents"
+# The simulator and runner share loopback. Safari gets one fixed redirect to
+# this test process only. No account, OAuth credentials or request logging.
+port_file="$(mktemp)"
+python3 - "$port_file" <<'PY' &
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+import sys
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path != '/return':
+            self.send_response(404)
+        else:
+            self.send_response(302)
+            self.send_header('Location', 'sg.ghostbase.jerktokcapture://complete')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+with HTTPServer(('127.0.0.1', 0), Handler) as server:
+    Path(sys.argv[1]).write_text(str(server.server_port))
+    server.serve_forever()
+PY
+loopback=$!
+trap 'kill "$loopback" 2>/dev/null || true' EXIT
+for n in {1..20}; do
+  if test -s "$port_file"; then break; fi
+  sleep 0.25
+done
+test -s "$port_file"
 # Wait for scene activation before testing a stalled main queue. Keep only the
 # test process's own console output, with no simulator-wide log collection.
-xcrun simctl launch --stdout="$PWD/build/record.out" --stderr="$PWD/build/record.err" "$udid" "$id" --record
+xcrun simctl launch --stdout="$PWD/build/record.out" --stderr="$PWD/build/record.err" "$udid" "$id" --record --port "$(cat "$port_file")"
 for n in {1..165}; do
   if test -f "$root/recorded.txt" || grep -qE 'Fatal error:|Precondition failed|Assertion failed' build/record.err; then break; fi
   sleep 1
@@ -86,6 +122,7 @@ if grep -q 'Unbalanced calls to begin/end appearance transitions' build/record.e
   grep 'Unbalanced calls to begin/end appearance transitions' build/record.err | cut -c 1-300
   exit 1
 fi
+echo "PASS: system web session returned to the simulator app on loopback. Same-window alerts, Safari and WebKit stayed visible."
 echo "PASS: GTMSessionFetcher 3.3.2 offline transport, UIKit, watchdog and recorder"
 xcrun simctl terminate "$udid" "$id"
 xcrun simctl launch --stdout="$PWD/build/recover.out" --stderr="$PWD/build/recover.err" "$udid" "$id" --recover

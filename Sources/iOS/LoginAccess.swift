@@ -41,7 +41,8 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         GoogleProfile.shared.install()
         let center = NotificationCenter.default
         for event in [UIWindow.didBecomeKeyNotification,UIWindow.didResignKeyNotification,
-                      UIWindow.didBecomeHiddenNotification,UIApplication.didBecomeActiveNotification,
+                      UIWindow.didBecomeHiddenNotification,UIScene.willDeactivateNotification,
+                      UIScene.didDisconnectNotification,UIApplication.didBecomeActiveNotification,
                       UIApplication.willResignActiveNotification,UIApplication.didEnterBackgroundNotification,
                       UIResponder.keyboardDidHideNotification,UIApplication.didReceiveMemoryWarningNotification] {
             center.addObserver(self,selector:#selector(changed(_:)),name:event,object:nil)
@@ -63,11 +64,11 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
             guard let window = note.object as? UIWindow, !(window is AccessWindow),
                   window === original || window.gestureRecognizers?.contains(where:{ $0 is AccessPress }) == true
             else { return }
-            autoCheck?.cancel()
-            GoogleProfile.shared.hide()
-            LoginRecovery.shared.lostFocus(in:window)
-            if window === original, window.isHidden || panel?.rootViewController?.presentedViewController == nil {
-                close()
+            leave(window,disconnecting:window.isHidden)
+        case UIScene.willDeactivateNotification,UIScene.didDisconnectNotification:
+            guard let scene = note.object as? UIWindowScene else { return }
+            for window in scene.windows where window.windowLevel == .normal {
+                leave(window,disconnecting:note.name == UIScene.didDisconnectNotification)
             }
         case UIResponder.keyboardDidHideNotification:
             detectLogin()
@@ -78,7 +79,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
             if journal.snapshot.recording { journal.event(.active) }
         case UIApplication.willResignActiveNotification:
             autoCheck?.cancel()
-            GoogleProfile.shared.hide()
+            GoogleProfile.shared.leave()
             LoginRecovery.shared.suspend()
             if panel?.rootViewController?.presentedViewController == nil { close() }
             if journal.snapshot.recording { journal.event(.inactive) }
@@ -87,6 +88,14 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         case UIApplication.didReceiveMemoryWarningNotification:
             if journal.snapshot.recording { journal.event(.memoryWarning) }
         default: break
+        }
+    }
+    private func leave(_ window: UIWindow,disconnecting: Bool) {
+        autoCheck?.cancel()
+        GoogleProfile.shared.leave(window)
+        LoginRecovery.shared.lostFocus(in:window)
+        if window === original, disconnecting || panel?.rootViewController?.presentedViewController == nil {
+            close()
         }
     }
     private func attach(to window: UIWindow) {
@@ -105,15 +114,23 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard panel == nil, let window = gestureRecognizer.view as? UIWindow else { return false }
+        return anchor(in:window) != nil
+    }
+    private func anchor(in window: UIWindow) -> UIViewController? {
+        guard window.isKeyWindow, !window.isHidden, window.windowLevel == .normal,
+              window.windowScene?.activationState == .foregroundActive,
+              let scene = LoginScene.read(window),
+              scene.screen != .screenAlert, scene.screen != .screenWeb else { return nil }
+        return scene.top
+    }
     @objc private func show(_ press: UILongPressGestureRecognizer) {
         guard press.state == .began, let window = press.view as? UIWindow else { return }
         present(over:window)
     }
     func present(over window: UIWindow) {
-        guard panel == nil, window.isKeyWindow, let scene = window.windowScene,
-              scene.activationState == .foregroundActive, !(window is AccessWindow),
-              window.windowLevel == .normal, let root = window.rootViewController,
-              root.transitionCoordinator == nil, !(root is UIAlertController) else { return }
+        guard panel == nil, let scene = window.windowScene, let source = anchor(in:window) else { return }
         autoCheck?.cancel()
         GoogleProfile.shared.hide()
         LoginRecovery.shared.reset()
@@ -124,18 +141,29 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         // A provider or a system sheet may be taking the key window in
         // this very UIKit event. Don't start a second appearance transition
         // until that handoff has settled. A cancelled panel stays hidden.
-        DispatchQueue.main.async { [weak self,weak window,weak overlay,weak root] in
+        DispatchQueue.main.async { [weak self,weak window,weak overlay,weak source] in
             guard let self, let overlay, self.panel === overlay else { return }
-            guard let window, let root, window === self.original, window.isKeyWindow,
-                  !window.isHidden, window.rootViewController === root,
-                  window.windowScene === overlay.windowScene,
-                  window.windowScene?.activationState == .foregroundActive,
-                  root.transitionCoordinator == nil else { self.close(); return }
+            guard let window, let source, window === self.original,
+                  window.windowScene === overlay.windowScene, self.anchor(in:window) === source
+            else { self.close(); return }
             self.savingControl = RememberLogin.find(in:window)
             let content = Installation(quick:true,canReturn:self.target(in:window) != nil,
                                        canSkipSaving:self.savingControl != nil)
             overlay.rootViewController = UIHostingController(rootView:NavigationView { content }.navigationViewStyle(.stack))
             overlay.isHidden = false
+            self.trackPresentation(overlay,source:source)
+        }
+    }
+    // UIKit need not change key windows when it presents a system alert or
+    // Safari. Watch only the presentation chain, only while our menu is open.
+    private func trackPresentation(_ overlay: UIWindow,source: UIViewController) {
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.2) { [weak self,weak overlay,weak source] in
+            guard let self, let overlay, self.panel === overlay else { return }
+            guard let window = self.original, let source, !window.isHidden,
+                  LoginScene.foreground(in:window) === source,
+                  !source.isBeingDismissed, source.viewIfLoaded?.window === window
+            else { self.close(); return }
+            self.trackPresentation(overlay,source:source)
         }
     }
     func close() {

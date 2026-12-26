@@ -35,7 +35,6 @@ struct LoginScene {
         switch type {
         case "TTKEmailOrUsernameLoginViewController","TMRegisteredEmailLoginViewController": return .screenEmail
         case "AWENewSavedLastSSOLoginViewController","TTKHistoryLoginViewController": return .screenAccountChoice
-        case "SFSafariViewController": return .screenWeb
         default:
             if choices.contains(type) { return .screenAccountChoice }
             if methods.contains(type) || matches(vc,"AWELoginBaseViewController")
@@ -43,6 +42,25 @@ struct LoginScene {
             return nil
         }
     }
+    // A native sheet may cover the app without changing its key window.
+    // Do not descend into the provider's controller or its child views.
+    private static func boundary(_ vc: UIViewController) -> Signal? {
+        if vc is UIAlertController { return .screenAlert }
+        if matches(vc,"SFSafariViewController") { return .screenWeb }
+        return nil
+    }
+
+    // Full-screen presentation can detach the presenting view entirely.
+    static func foreground(in window: UIWindow) -> UIViewController? {
+        guard var node = window.rootViewController else { return nil }
+        for _ in 0..<24 {
+            if boundary(node) != nil { return node }
+            guard let next = node.presentedViewController else { return node }
+            node = next
+        }
+        return nil
+    }
+
     // Only the foreground branch of a standard container. Custom containers
     // are followed through their already visible, loaded child views.
     private static func visible(_ root: UIViewController, window: UIWindow) -> [UIViewController] {
@@ -50,6 +68,7 @@ struct LoginScene {
         while result.count < 32, let node = pending.popLast() {
             guard let view = node.viewIfLoaded, view.window === window, view.displayed,
                   !node.isBeingDismissed, !node.isMovingFromParent else { continue }
+            if boundary(node) != nil { return [node] }
             if let modal = node.presentedViewController {
                 result.removeAll()
                 pending = [modal]
@@ -67,17 +86,14 @@ struct LoginScene {
         return result
     }
     static func read(_ window: UIWindow) -> LoginScene? {
-        guard var root = window.rootViewController else { return nil }
-        // A full-screen presentation can detach the presenting view entirely.
-        for _ in 0..<24 {
-            guard let presented = root.presentedViewController else { break }
-            root = presented
-        }
+        guard let root = foreground(in:window) else { return nil }
         let branch = visible(root,window:window)
         guard let top = branch.first, let base = top.viewIfLoaded else { return nil }
-        if branch.contains(where:{ $0 is UIAlertController }) {
-            return LoginScene(window:window,top:top,controller:nil,screen:.screenAlert,wheel:nil,form:nil,limited:false)
+        func blocked(_ state: Signal) -> LoginScene {
+            LoginScene(window:window,top:top,controller:nil,screen:state,wheel:nil,form:nil,limited:false)
         }
+        if let signal = boundary(top) { return blocked(signal) }
+        if branch.contains(where:{ $0.isBeingPresented || $0.transitionCoordinator != nil }) { return nil }
         let candidates = branch.compactMap { vc in phase(vc).map { (vc,$0) } }
         let matched = candidates.last
         var state = matched?.1 ?? .screenUnknown
@@ -93,10 +109,15 @@ struct LoginScene {
         var ambiguous = false
         var budget = 360
         var truncated = false
+        let browser: AnyClass? = NSClassFromString("WKWebView")
         while budget > 0, let v = pending.popLast() {
             budget -= 1
             if v.isHidden || v.alpha < 0.02 || v is UITextInput || v is UISearchBar || v is JTDecoration
                 || v is UILabel || v is UIImageView || v is UISwitch { continue }
+            if let browser, v.isKind(of:browser) {
+                if v.displayed { return blocked(.screenWeb) }
+                continue
+            }
             if let indicator = v as? UIActivityIndicatorView {
                 if wheel == nil && indicator.isAnimating && indicator.displayed { wheel = indicator }
                 continue
@@ -108,9 +129,6 @@ struct LoginScene {
                 } else { form = v }
             }
             switch type {
-            case "WKWebView":
-                if v.displayed { state = .screenWeb }
-                continue
             case "TTKUnifiedLoginView","TikTokUserImpl.UnifiedLoginInputView":
                 if state == .screenUnknown && v.displayed { state = .screenUnifiedLogin }
             case "AWEUserLoginInputView","TMLoginInputView","TMComplianceLoginInputView","TTKSaveAutoLoginView":
@@ -125,8 +143,7 @@ struct LoginScene {
             pending.append(contentsOf:v.subviews.suffix(40))
         }
         let limited = truncated || !pending.isEmpty
-        return LoginScene(window:window,top:top,controller:state == .screenWeb ? nil:single,
-                          screen:state,wheel:state == .screenWeb ? nil:wheel,
-                          form:ambiguous || limited || state == .screenWeb ? nil:form,limited:limited)
+        return LoginScene(window:window,top:top,controller:single,screen:state,wheel:wheel,
+                          form:ambiguous || limited ? nil:form,limited:limited)
     }
 }

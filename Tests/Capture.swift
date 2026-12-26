@@ -3,6 +3,9 @@ import UIKit
 import SwiftUI
 import SafariServices
 import WebKit
+import AuthenticationServices
+
+private final class EmbeddedPage: WKWebView {}
 
 @main
 final class Capture: UIResponder, UIApplicationDelegate {
@@ -13,7 +16,7 @@ final class Capture: UIResponder, UIApplicationDelegate {
         return config
     }
 }
-final class Scene: UIResponder, UIWindowSceneDelegate {
+final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresentationContextProviding {
     var window: UIWindow?
     private var directory: URL { FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0] }
     private var pages: [(String,Panel?,UIUserInterfaceStyle,LocaleChoice)] = [
@@ -139,7 +142,6 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             safari.dismiss(animated:false,completion:nil)
             await settle()
 
-            final class EmbeddedPage: WKWebView {}
             let page = EmbeddedPage(frame:root.view.bounds,configuration:WKWebViewConfiguration())
             root.view.addSubview(page)
             await settle()
@@ -151,8 +153,46 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             page.removeFromSuperview()
             await settle()
             precondition(failures.isEmpty,"Same-window handoff: " + failures.joined(separator:", "))
+            await self.exerciseWebSession(in:window)
             completion()
         }
+    }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        guard let window else { fatalError("Missing web authentication anchor") }
+        return window
+    }
+
+    // Exercise iOS routing only. The simulator app owns both the scheme and
+    // the local redirect. This sends no requests to Google or TikTok.
+    @MainActor private func exerciseWebSession(in window: UIWindow) async {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of:"--port"), index+1 < args.count,
+              let port = UInt16(args[index+1]),
+              let url = URL(string:"http://127.0.0.1:\(port)/return") else { fatalError("Loopback missing") }
+        let scheme = "sg.ghostbase.jerktokcapture"
+        var completions = 0
+        var returned = false
+        let session = ASWebAuthenticationSession(url:url,callbackURLScheme:scheme) { target,error in
+            let success = error == nil && target?.absoluteString == scheme + "://complete"
+            DispatchQueue.main.async {
+                completions += 1
+                returned = success
+            }
+        }
+        session.presentationContextProvider = self
+        session.prefersEphemeralWebBrowserSession = true
+        precondition(window.isKeyWindow && !LoginAccess.shared.hasPanel)
+        precondition(session.start(),"System web authentication session refused to start")
+        for _ in 0..<120 {
+            try? await Task.sleep(nanoseconds:200_000_000)
+            if completions > 0 && window.isKeyWindow && window.windowScene?.activationState == .foregroundActive { break }
+        }
+        if completions == 0 { session.cancel(); fatalError("Loopback session did not return") }
+        try? await Task.sleep(nanoseconds:800_000_000)
+        precondition(completions == 1 && returned,"Unexpected loopback completion")
+        precondition(window.isKeyWindow && LoginAccess.shared.currentWindow() === window)
+        precondition(!LoginAccess.shared.hasPanel && LoginAccess.shared.attached(to:window))
     }
 
     // Actual GTMSessionFetcher with controlled HTTP statuses, no OAuth or
