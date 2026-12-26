@@ -1,194 +1,335 @@
-import SwiftUI
+import UIKit
 import LocalAuthentication
-import UniformTypeIdentifiers
+import CryptoKit
+import SwiftUI
 
-final class Vault: ObservableObject {
-    static let shared = Vault()
-    @Published private(set) var data = History()
-    @Published private(set) var working = false
-    @Published var failure = false
-    private var ready = false
-    private let queue = DispatchQueue(label:"sg.ghostbase.JerkTok.vault",qos:.userInitiated)
+private func token(_ components: String...) -> String {
+    SHA256.hash(data:Data(components.joined(separator:"\u{1f}").utf8)).map { String(format:"%02x",$0) }.joined()
+}
 
-    private static func folder() throws -> URL {
-        let base = try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,
-                                               appropriateFor:nil,create:true)
-        var folder = base.appendingPathComponent("sg.ghostbase.JerkTok",isDirectory:true)
-        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,
-                                               attributes:[.protectionKey:FileProtectionType.complete])
+private func threadID(_ conversation: NSObject?) -> String? {
+    guard let user = string(conversation,"currentUserID"), let chat = string(conversation,"conversationID"),
+          user != "0", chat != "0" else { return nil }
+    return token(user,chat)
+}
+
+// A bounded cache of previously rendered plain text. Never read an IM database or a message payload.
+actor TextCache {
+    struct Entry: Codable {
+        let body: String
+        let date: Date
+        let thread: String
+        var recalled: Bool
+    }
+    static let store = TextCache()
+    private var rows: [String:Entry]?
+    private var dirty = false
+    private var path: URL {
+        FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+            .appendingPathComponent("JerkTok",isDirectory:true).appendingPathComponent("visible.plist")
+    }
+    private func open() throws {
+        if rows != nil { return }
+        guard FileManager.default.fileExists(atPath:path.path) else { rows = [:]; return }
+        rows = try PropertyListDecoder().decode([String:Entry].self,from:Data(contentsOf:path))
+    }
+    private func save() throws {
+        guard dirty, let rows else { return }
+        var dir = path.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.protectionKey:FileProtectionType.complete])
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
-        try folder.setResourceValues(values)
-        return folder.appendingPathComponent("messages-v1.json")
+        try dir.setResourceValues(values)
+        let data = try PropertyListEncoder().encode(rows)
+        try data.write(to:path,options:[.atomic,.completeFileProtection])
+        dirty = false
     }
-
-    func load() {
-        guard !ready, !working else { return }
-        working = true
-        queue.async {
-            do {
-                let file = try Self.folder()
-                let result = FileManager.default.fileExists(atPath:file.path)
-                    ? try JSONDecoder().decode(History.self,from:Data(contentsOf:file)) : History()
-                DispatchQueue.main.async { self.data = result; self.working = false; self.ready = true }
-            } catch { DispatchQueue.main.async { self.working = false; self.failure = true } }
+    private func mark() {
+        guard !dirty else { return }
+        dirty = true
+        Task {
+            try? await Task.sleep(nanoseconds:500_000_000)
+            flush()
         }
     }
-
-    func update(_ change: @escaping (inout History) throws -> Void, done: (() -> Void)? = nil) {
-        guard ready, !working else { failure = true; return }
-        working = true
-        let current = data
-        queue.async {
-            do {
-                var history = current
-                try change(&history)
-                let file = try Self.folder()
-                let data = try JSONEncoder().encode(history)
-                guard data.count <= 64 * 1024 * 1024 else { throw JTError.tooLarge }
-                try data.write(to:file,options:[.atomic,.completeFileProtection])
-                let saved = history
-                DispatchQueue.main.async { self.data = saved; self.working = false; done?() }
-            } catch { DispatchQueue.main.async { self.failure = true; self.working = false } }
+    func flush() { do { try save() } catch { dirty = false } }
+    func capture(_ id: String, thread: String, body: String, date: Date) {
+        guard !body.isEmpty, body.utf8.count <= 4096, (try? open()) != nil,
+              rows?[id]?.recalled != true, rows?[id]?.body != body else { return }
+        rows?[id] = Entry(body:body,date:date,thread:thread,recalled:false)
+        if let n = rows?.count, n > 1500, let sorted = rows?.sorted(by:{$0.value.date < $1.value.date}) {
+            for old in sorted.prefix(n-1400) { rows?.removeValue(forKey:old.key) }
         }
+        mark()
     }
-
-    static func canLock(_ ctx: LAContext) -> Bool {
-        guard let reason = Bundle.main.object(forInfoDictionaryKey:"NSFaceIDUsageDescription") as? String,
-              !reason.isEmpty else { return false }
-        return ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,error:nil) && ctx.biometryType == .faceID
+    func recall(_ id: String) -> String? {
+        guard (try? open()) != nil, let row = rows?[id] else { return nil }
+        if !row.recalled { rows?[id]?.recalled = true; mark() }
+        return row.body
     }
-    static func auth(_ success: @escaping () -> Void, failure: @escaping () -> Void) {
-        let ctx = LAContext()
-        guard canLock(ctx) else { failure(); return }
-        ctx.localizedFallbackTitle = ""
-        ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
-                           localizedReason:tr("Доступ к локальному диалогу JerkTok","Open a local JerkTok chat")) { ok,_ in
-            DispatchQueue.main.async { if ok { success() } else { failure() } }
-        }
+    func history(_ thread: String) throws -> [Entry] {
+        try open()
+        return (rows ?? [:]).values.filter { $0.thread == thread }.sorted { $0.date > $1.date }
+    }
+    func erase() throws {
+        if FileManager.default.fileExists(atPath:path.path) { try FileManager.default.removeItem(at:path) }
+        rows = [:]
+        dirty = false
     }
 }
 
-struct InboxView: View {
-    @ObservedObject var vault = Vault.shared
-    @State private var importing = false
-    @State private var erase = false
-    @State private var query = ""
-    var body: some View {
-        List {
-            Section {
-                Button { importing = true } label: { Label(tr("Импорт выгрузки TikTok","Import TikTok data"),systemImage:"square.and.arrow.down") }
-                if !vault.data.chats.isEmpty {
-                    Button(tr("Прочитать все в архиве","Mark local archive as read")) {
-                        vault.update { $0.unread.removeAll() }
-                    }.disabled(vault.data.unread.isEmpty)
-                }
-                if vault.working { ProgressView() }
-            } footer: {
-                Text(tr("Загрузите JSON с историей чатов до 32 МБ из своей выгрузки. Время без часового пояса трактуется как UTC. Face ID защищает просмотр локальной копии. Статус в TikTok не меняется.",
-                        "Import chat history from your own TikTok JSON export, up to 32 MB. Dates without a zone use UTC. Face ID gates the local view only. TikTok read status stays unchanged."))
-            }
-            Section {
-                let keys = vault.data.chats.keys.filter { query.isEmpty || normal($0).contains(normal(query)) }
-                    .sorted { (vault.data.chats[$0]?.last?.date ?? .distantPast) > (vault.data.chats[$1]?.last?.date ?? .distantPast) }
-                ForEach(keys,id:\.self) { key in
-                    NavigationLink { ThreadView(key:key) } label: {
-                        HStack {
-                            if vault.data.unread.contains(key) { Circle().fill(Color.accentColor).frame(width:8,height:8) }
-                            Text(key).lineLimit(2)
-                            Spacer()
-                            if vault.data.locked.contains(key) { Image(systemName:"lock.fill").foregroundColor(.secondary) }
-                            else { Text("\(vault.data.chats[key]?.count ?? 0)").foregroundColor(.secondary) }
-                        }
-                    }
-                }
-            }
-            if !vault.data.chats.isEmpty {
-                Button(tr("Стереть локальную историю","Erase local history"),role:.destructive) { erase = true }
-            }
-        }
-        .onAppear { vault.load() }
-        .disabled(vault.working)
-        .searchable(text:$query,prompt:tr("Диалоги","Chats"))
-        .fileImporter(isPresented:$importing,allowedContentTypes:[.json]) { result in
-            guard case .success(let url) = result else { vault.failure = true; return }
-            vault.update { history in
-                let incoming = try History.parse(readLocal(url,max:32*1024*1024))
-                try history.merge(incoming)
-            }
-        }
-        .confirmationDialog(tr("Стереть все локальные диалоги?","Erase all local chats?"),isPresented:$erase,titleVisibility:.visible) {
-            Button(tr("Стереть","Erase"),role:.destructive) { vault.update { $0 = History() } }
-        }
-        .alert(tr("Архив недоступен","Archive unavailable"),isPresented:$vault.failure) {
-            Button("OK") {}
-        } message: { Text(tr("Проверьте размер и формат JSON или доступ к хранилищу.","Check the JSON format, file size and device storage.")) }
+@MainActor
+final class ChatLock: NSObject {
+    private static let key = "sg.ghostbase.JerkTok.locked"
+    private static var sessions = NSMapTable<UIViewController,ChatLock>.weakToStrongObjects()
+    private static var locks = Set(UserDefaults.standard.stringArray(forKey:key) ?? []) {
+        didSet { UserDefaults.standard.set(Array(locks),forKey:key) }
     }
+    static var any: Bool { !locks.isEmpty }
+    static var faceID: Bool {
+        guard Bundle.main.object(forInfoDictionaryKey:"NSFaceIDUsageDescription") != nil else { return false }
+        let context = LAContext()
+        return context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,error:nil) && context.biometryType == .faceID
+    }
+    static func attach(_ vc: UIViewController) {
+        guard let id = threadID(obj(vc,"conversation")) else {
+            if any { unknown(vc) }
+            return
+        }
+        let current = sessions.object(forKey:vc)
+        if current?.thread == id { current?.refresh(); return }
+        current?.remove()
+        let session = ChatLock(vc,id)
+        sessions.setObject(session,forKey:vc)
+        session.refresh()
+    }
+    static func hide(_ vc: UIViewController) { sessions.object(forKey:vc)?.obscure() }
+    static func visible(_ id: String) -> Bool {
+        guard locks.contains(id) else { return true }
+        return sessions.objectEnumerator()?.allObjects.compactMap { $0 as? ChatLock }.contains {
+            $0.thread == id && $0.unlocked && $0.owner?.viewIfLoaded?.window != nil
+        } == true
+    }
+    private static func unknown(_ vc: UIViewController) {
+        let old = sessions.object(forKey:vc)
+        if old?.thread == "" { old?.refresh(); return }
+        old?.remove()
+        let session = ChatLock(vc,"")
+        sessions.setObject(session,forKey:vc)
+        session.refresh()
+    }
+    private weak var owner: UIViewController?
+    private let thread: String
+    private var unlocked = false
+    private var context: LAContext?
+    private let bar = Control(type:.system)
+    private let shield = PanelView()
+    private var locked: Bool { thread.isEmpty || Self.locks.contains(thread) }
+    init(_ vc: UIViewController,_ thread: String) {
+        owner = vc
+        self.thread = thread
+        super.init()
+        let observer = NotificationCenter.default
+        observer.addObserver(self,selector:#selector(obscure),name:UIApplication.willResignActiveNotification,object:nil)
+        observer.addObserver(self,selector:#selector(refresh),name:.jtChanged,object:nil)
+        let host = vc.view!
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.layer.cornerRadius = 17
+        bar.backgroundColor = .secondarySystemGroupedBackground
+        bar.tintColor = .label
+        bar.showsMenuAsPrimaryAction = true
+        bar.accessibilityLabel = tr("Действия с чатом","Chat actions")
+        host.addSubview(bar)
+        NSLayoutConstraint.activate([bar.trailingAnchor.constraint(equalTo:host.safeAreaLayoutGuide.trailingAnchor,constant:-10),
+            bar.topAnchor.constraint(equalTo:host.safeAreaLayoutGuide.topAnchor,constant:52),
+            bar.widthAnchor.constraint(equalToConstant:34),bar.heightAnchor.constraint(equalTo:bar.widthAnchor)])
+        shield.backgroundColor = .systemBackground
+        shield.frame = host.bounds
+        shield.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+        shield.accessibilityViewIsModal = true
+        let open = Control(type:.system)
+        open.setTitle(tr("  Открыть с Face ID","  Open with Face ID"),for:.normal)
+        open.setImage(UIImage(systemName:"faceid"),for:.normal)
+        open.titleLabel?.font = .preferredFont(forTextStyle:.headline)
+        open.tintColor = .label
+        open.addAction(UIAction { [weak self] _ in self?.authenticate() },for:.touchUpInside)
+        let back = Control(type:.system)
+        back.setTitle(tr("Назад","Back"),for:.normal)
+        back.addAction(UIAction { [weak vc] _ in
+            if let nav = vc?.navigationController, nav.viewControllers.count > 1 { nav.popViewController(animated:true) }
+            else { vc?.dismiss(animated:true) }
+        },for:.touchUpInside)
+        let stack = UIStackView(arrangedSubviews:[open,back])
+        stack.axis = .vertical
+        stack.spacing = 18
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        shield.addSubview(stack)
+        NSLayoutConstraint.activate([stack.centerXAnchor.constraint(equalTo:shield.centerXAnchor),stack.centerYAnchor.constraint(equalTo:shield.centerYAnchor)])
+    }
+    private func authenticate() {
+        guard context == nil, Self.faceID else { return }
+        let request = LAContext()
+        context = request
+        request.localizedFallbackTitle = ""
+        request.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+            localizedReason:tr("Доступ к этому диалогу","Access this conversation")) { [weak self] ok,_ in
+            DispatchQueue.main.async {
+                guard let self, self.context === request else { return }
+                self.context = nil
+                guard ok, self.owner?.viewIfLoaded?.window != nil,
+                      UIApplication.shared.applicationState != .background else { return }
+                self.unlocked = true
+                self.refresh()
+            }
+        }
+    }
+    @objc func obscure() {
+        closeHistory()
+        Task { await TextCache.store.flush() }
+        unlocked = false
+        refresh()
+    }
+    func remove() {
+        NotificationCenter.default.removeObserver(self)
+        context?.invalidate()
+        context = nil
+        shield.removeFromSuperview()
+        bar.removeFromSuperview()
+    }
+    @objc func refresh() {
+        guard let host = owner?.viewIfLoaded else { return }
+        if locked && !unlocked {
+            if shield.superview == nil { host.addSubview(shield) }
+            host.bringSubviewToFront(shield)
+            return
+        }
+        shield.removeFromSuperview()
+        let c = Model.shared.config
+        var actions: [UIMenuElement] = []
+        if !thread.isEmpty && (locked || (c[.lockChats] && Self.faceID)) {
+            actions.append(UIAction(title:locked ? tr("Снять блокировку","Remove lock"):tr("Закрыть с Face ID","Lock with Face ID"),
+                                    image:UIImage(systemName:"faceid")) { [weak self] _ in
+                guard let self else { return }
+                if self.locked && self.unlocked { Self.locks.remove(self.thread) }
+                else if Self.faceID { Self.locks.insert(self.thread) }
+                self.obscure()
+            })
+        }
+        if c[.keepText], !thread.isEmpty {
+            actions.append(UIAction(title:tr("Показанные сообщения","Viewed messages"),image:UIImage(systemName:"clock")) { [weak self] _ in self?.showHistory() })
+        }
+        bar.isHidden = actions.isEmpty
+        bar.setImage(UIImage(systemName:locked ? "lock.open":"ellipsis.circle"),for:.normal)
+        bar.menu = UIMenu(children:actions)
+        host.bringSubviewToFront(bar)
+    }
+    private var history: UIView?
+    private var tableData: UITableViewDiffableDataSource<Int,Int>?
+    private func showHistory() {
+        Task {
+            guard let entries = try? await TextCache.store.history(thread),
+                  let host = owner?.viewIfLoaded, host.window != nil, !locked || unlocked,
+                  Model.shared.config[.keepText] else { return }
+            history?.removeFromSuperview()
+            let panel = PanelView(frame:host.bounds)
+            panel.backgroundColor = .systemBackground
+            panel.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+            let close = Control(type:.system)
+            close.setTitle(tr("Вернуться в диалог","Back to conversation"),for:.normal)
+            close.addAction(UIAction { [weak self] _ in self?.closeHistory() },for:.touchUpInside)
+            let table = UITableView(frame:.zero,style:.plain)
+            table.rowHeight = UITableView.automaticDimension
+            if entries.isEmpty {
+                let info = UILabel()
+                info.textAlignment = .center
+                info.text = tr("Сообщений пока нет","No messages yet")
+                table.backgroundView = info
+            }
+            let stack = UIStackView(arrangedSubviews:[close,table])
+            stack.axis = .vertical
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            host.addSubview(panel)
+            panel.addSubview(stack)
+            NSLayoutConstraint.activate([stack.topAnchor.constraint(equalTo:panel.safeAreaLayoutGuide.topAnchor),
+                stack.leadingAnchor.constraint(equalTo:panel.leadingAnchor),stack.trailingAnchor.constraint(equalTo:panel.trailingAnchor),
+                stack.bottomAnchor.constraint(equalTo:panel.bottomAnchor),close.heightAnchor.constraint(equalToConstant:48)])
+            let ds = UITableViewDiffableDataSource<Int,Int>(tableView:table) { table,_,index in
+                let cell = table.dequeueReusableCell(withIdentifier:"shown") ?? UITableViewCell(style:.subtitle,reuseIdentifier:"shown")
+                let entry = entries[index]
+                cell.textLabel?.numberOfLines = 0
+                cell.textLabel?.text = entry.body
+                cell.detailTextLabel?.textColor = entry.recalled ? .systemRed:.secondaryLabel
+                cell.detailTextLabel?.text = (entry.recalled ? tr("Удалено · ","Deleted · "):"") + entry.date.formatted(date:.numeric,time:.standard)
+                cell.selectionStyle = .none
+                return cell
+            }
+            var snapshot = NSDiffableDataSourceSnapshot<Int,Int>()
+            snapshot.appendSections([0])
+            snapshot.appendItems(Array(entries.indices))
+            ds.apply(snapshot,animatingDifferences:false)
+            tableData = ds
+            history = panel
+        }
+    }
+    private func closeHistory() { history?.removeFromSuperview(); history = nil; tableData = nil }
 }
 
-struct ThreadView: View {
-    let key: String
-    @ObservedObject var vault = Vault.shared
-    @State private var opened = false
-    @State private var failed = false
-    @State private var pending = false
-    @State private var query = ""
-    @State private var active = true
-    var locked: Bool { vault.data.locked.contains(key) }
-    var body: some View {
-        SwiftUI.Group {
-            if active && (!locked || opened) { timeline }
-            else {
-                VStack(spacing:16) {
-                    Image(systemName:"faceid").font(.largeTitle)
-                    Button(tr("Открыть с Face ID","Unlock with Face ID")) {
-                        pending = true
-                        Vault.auth({ pending = false; opened = true; read() },failure:{ pending = false; failed = true })
-                    }.disabled(pending)
-                }
+extension Effect {
+    func message(_ cell: UIView) {
+        let c = Model.shared.config
+        guard let message = obj(cell,"message"), matches(message,"AWEIMMessage"),
+              let thread = threadID(obj(cell,"conversation")),
+              threadID(message) == thread, let time = number(message,"createTime")?.doubleValue, time > 0 else { return }
+        let date = Date(timeIntervalSince1970:time >= 1e12 ? time / 1000 : time)
+        let label = Badge()
+        label.font = .monospacedDigitSystemFont(ofSize:10,weight:.medium)
+        label.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.94)
+        label.textColor = .secondaryLabel
+        label.layer.cornerRadius = 6
+        label.clipsToBounds = true
+        let recall = yes(message,"recalled") || String(describing:type(of:obj(cell,"cellViewModel") ?? cell)).contains("RecallMessageCellViewModel")
+        let safe = number(message,"isDisappearingMessage")?.boolValue == false && !yes(message,"hasMessageExpiredOnServer")
+        var parts: [String] = []
+        if c[.keepText] && safe && recall { parts.append(tr("Удалено","Deleted")); label.textColor = .systemRed }
+        if c[.exactTime] { parts.append(date.formatted(date:.omitted,time:.standard)) }
+        if !parts.isEmpty {
+            label.text = "  " + parts.joined(separator:" · ") + "  "
+            label.sizeToFit()
+            label.frame.origin = CGPoint(x:max(0,cell.bounds.width-label.bounds.width-4),y:max(0,cell.bounds.height-label.bounds.height-1))
+            label.autoresizingMask = [.flexibleLeftMargin,.flexibleTopMargin]
+            install(label,in:cell)
+        }
+        guard c[.keepText], safe, let raw = string(message,"messageID") ?? string(message,"serverMessageID"), raw != "0" else { return }
+        let key = token(thread,raw)
+        if recall {
+            Task { [weak cell, weak label] in
+                guard let body = await TextCache.store.recall(key),
+                      let cell, obj(cell,"message") === message, label?.superview === cell else { return }
+                let button = Control(type:.custom)
+                button.frame = label?.frame.insetBy(dx:-2,dy:-5) ?? .zero
+                button.accessibilityLabel = tr("Показать удалённое сообщение","Show deleted message")
+                button.addAction(UIAction { [weak cell] _ in
+                    guard let cell, cell.displayed, ChatLock.visible(thread), obj(cell,"message") === message else { return }
+                    let bubble = Badge()
+                    bubble.numberOfLines = 3
+                    bubble.text = body
+                    bubble.font = .preferredFont(forTextStyle:.footnote)
+                    bubble.backgroundColor = .secondarySystemBackground
+                    bubble.frame = cell.bounds.insetBy(dx:12,dy:1)
+                    self.install(bubble,in:cell)
+                    DispatchQueue.main.asyncAfter(deadline:.now()+6) { [weak bubble] in bubble?.removeFromSuperview() }
+                },for:.touchUpInside)
+                self.install(button,in:cell)
             }
-        }.navigationTitle(key)
-            .onAppear { if !locked { read() } }
-            .onDisappear { opened = false; query = "" }
-            .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) { _ in
-                active = false; opened = false; query = ""
+        } else if matches(cell,"AWEIMTextMessageCellView") {
+            later(0.22) { _,item in
+                guard let cell = item as? UIView, cell.displayed, UIApplication.shared.applicationState == .active,
+                      obj(cell,"message") === message, !yes(message,"recalled"), !yes(message,"isDisappearingMessage"),
+                      ChatLock.visible(thread), Model.shared.config[.keepText],
+                      let text = obj(cell,"contentLabel") as? UIView, text.displayed,
+                      let body = string(text,"text") ?? (obj(text,"attributedText") as? NSAttributedString)?.string else { return }
+                Task { await TextCache.store.capture(key,thread:thread,body:body,date:date) }
             }
-            .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in active = true }
-            .alert(tr("Face ID недоступен или проверка отменена","Face ID unavailable or canceled"),isPresented:$failed) { Button("OK") {} }
-    }
-    var timeline: some View {
-        let rows = vault.data.chats[key] ?? []
-        let filtered = rows.indices.filter { query.isEmpty || normal(rows[$0].body).contains(normal(query)) }
-        return List {
-            Section {
-                Button {
-                    pending = true
-                    let wasLocked = locked
-                    Vault.auth({
-                        vault.update { file in
-                            if wasLocked { file.locked.remove(key) } else { file.locked.insert(key) }
-                        }
-                        opened = false; pending = false
-                    },failure:{ pending = false; failed = true })
-                } label: {
-                    Label(locked ? tr("Снять блокировку","Remove lock"):tr("Защитить с Face ID","Require Face ID"),systemImage:"faceid")
-                }.disabled(pending || vault.working)
-            } footer: {
-                Text(tr("Метка удаления появляется только при явном признаке удаления в файле.","Only explicit deletion flags in the file are shown."))
-            }
-            ForEach(filtered,id:\.self) { i in
-                let item = rows[i]
-                VStack(alignment:.leading,spacing:6) {
-                    HStack { Text(item.from).font(.subheadline.bold()); Spacer()
-                        if item.deleted { Label(tr("Удалено","Deleted"),systemImage:"trash").font(.caption).foregroundColor(.red) }
-                    }
-                    if !item.body.isEmpty { Text(item.body).textSelection(.enabled) }
-                    Text(item.date.formatted(date:.abbreviated,time:.standard)).monospacedDigit().font(.caption).foregroundColor(.secondary)
-                }.padding(.vertical,4)
-            }
-        }.searchable(text:$query,prompt:tr("Сообщения","Messages"))
-    }
-    private func read() {
-        if vault.data.unread.contains(key) { vault.update { $0.unread.remove(key) } }
+        }
     }
 }

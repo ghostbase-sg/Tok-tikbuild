@@ -1,12 +1,11 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
-import SafariServices
 
 extension Tint {
     var color: Color {
         switch self {
-        case .rose: return Color(red:0.98,green:0.15,blue:0.34)
+        case .rose: return Color(red:0.996,green:0.173,blue:0.333)
         case .blue: return .blue
         case .mint: return .teal
         case .violet: return .purple
@@ -24,6 +23,7 @@ final class Model: ObservableObject {
             guard config != oldValue else { return }
             if let data = try? config.encode() { defaults.set(data,forKey:key) }
             rules = FilterRules(config)
+            NotificationCenter.default.post(name:.jtChanged,object:nil)
         }
     }
     private(set) var rules: FilterRules
@@ -69,52 +69,4 @@ func readLocal(_ url: URL, max: Int) throws -> Data {
     return bytes
 }
 
-struct WebPage: UIViewControllerRepresentable {
-    let url: URL
-    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url:url) }
-    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
-}
-
-struct LinkTools: View {
-    @ObservedObject var model = Model.shared
-    @State private var input = ""
-    @State private var web = false
-    @State private var copied = false
-    var clean: URL? { CleanLink.make(input) }
-    var body: some View {
-        Form {
-            Section {
-                TextField("https://www.tiktok.com/…",text:$input)
-                    .keyboardType(.URL).textInputAutocapitalization(.never).disableAutocorrection(true)
-                    .onChange(of:input) { _ in copied = false }
-                Button { input = UIPasteboard.general.string ?? "" } label: {
-                    Label(tr("Вставить ссылку","Paste link"),systemImage:"doc.on.clipboard")
-                }
-            } footer: {
-                Text(tr("Обработка на устройстве. Сокращённые ссылки не разворачиваются.","Cleaned on this device. Short links are not expanded."))
-            }
-            if let url = clean {
-                Section {
-                    Text(url.absoluteString).font(.callout).textSelection(.enabled)
-                    Button {
-                        UIPasteboard.general.string = url.absoluteString
-                        copied = true
-                    } label: {
-                        Label(copied ? tr("Скопировано","Copied") : tr("Копировать","Copy"),systemImage:copied ? "checkmark":"doc.on.doc")
-                    }
-                    Button { web = true } label: { Label(tr("Открыть в Safari","Open in Safari"),systemImage:"safari") }
-                }
-                if let date = CleanLink.postDate(url) {
-                    Section {
-                        Text(date.formatted(date:.long,time:.standard)).monospacedDigit()
-                    } header: { Text(tr("Оценка времени по ID","Time estimated from ID")) }
-                    footer: { Text(tr("Фактическое время публикации может отличаться.","The actual publication time may differ.")) }
-                }
-            } else if !input.isEmpty {
-                Text(tr("Нужна HTTPS-ссылка на TikTok.","Enter a TikTok HTTPS URL.")).foregroundColor(.secondary)
-            }
-        }
-        .navigationTitle(tr("Чистые ссылки","Clean links"))
-        .sheet(isPresented:$web) { if let url = clean { WebPage(url:url).ignoresSafeArea() } }
-    }
-}
+extension Notification.Name { static let jtChanged = Notification.Name("sg.ghostbase.JerkTok.settings") }

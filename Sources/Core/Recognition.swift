@@ -71,42 +71,24 @@ enum Recognition {
         let s = normal(text)
         return s.count <= 14 && s.contains(where:\.isNumber) && s.allSatisfy { $0.isNumber || "kmbмк., тыс".contains($0) }
     }
-    // Accept only labeled quantities. Avoid inferring engagement from unrelated numbers.
-    static func statistics(_ labels: [String]) -> [String:String] {
-        let names = ["views":"play.fill","просмотров":"play.fill","просмотра":"play.fill","просмотр":"play.fill",
-                     "likes":"heart.fill","отметок нравится":"heart.fill","лайков":"heart.fill","лайка":"heart.fill",
-                     "comments":"bubble.left.fill","комментариев":"bubble.left.fill","комментария":"bubble.left.fill"]
-        var stats: [String:String] = [:]
-        for label in labels {
-            for field in normal(label).components(separatedBy:", ") {
-                for (word,symbol) in names {
-                    let value: String
-                    if field.hasSuffix(" " + word) {
-                        value = String(field.dropLast(word.count+1))
-                    } else if field.hasPrefix(word + ": ") {
-                        value = String(field.dropFirst(word.count+2))
-                    } else { continue }
-                    if numeric(value) { stats[symbol] = value }
-                }
-            }
-        }
-        return stats
-    }
 }
-
 extension Settings {
+    var filtersFeed: Bool {
+        !enabled.isDisjoint(with:[.ads,.live,.shop,.ai,.accounts,.reposts]) ||
+        !self[.words].isEmpty || !self[.tags].isEmpty || !self[.authors].isEmpty
+    }
     var changesFeed: Bool {
-        !enabled.isDisjoint(with:[.ads,.live,.shop,.ai,.accounts,.reposts,.noRefresh,.noDouble,.progress,
-            .likes,.comments,.saves,.shares,.author,.description,.music,.likeCount,.commentCount,.saveCount,.shareCount])
-        || !self[.words].isEmpty || !self[.tags].isEmpty || !self[.authors].isEmpty || speed != 1
+        filtersFeed || customHeader || speed != 1 || !enabled.isDisjoint(with:[
+            .noDouble,.noRefresh,.progress,.pip,.background,.stopStories,.date,.region,.links,
+            .saveMedia,.saveAudio,.saveImages,.likes,.comments,.saves,.shares,.author,.music,
+            .description,.likeCount,.commentCount,.saveCount,.shareCount])
+    }
+    var customHeader: Bool {
+        self[.hideSearch] || self[.hideTako] || self[.hideLive] || !self[.topTabs].isEmpty || self[.oled]
     }
     var changesComments: Bool {
-        self[.expand] || !self[.commentWords].isEmpty || !self[.blockedImages].isEmpty || opacity < 1
+        !enabled.isDisjoint(with:[.copyText,.searchComments,.expand,.blockMedia,.saveImages,.noShift]) ||
+            !self[.commentWords].isEmpty || !self[.blockedImages].isEmpty || opacity < 1
     }
-    var needsHost: Bool {
-        changesFeed || changesComments || self[.profileStats] || self[.stopStories] ||
-        mine != .system || others != .system || !self[.topTabs].isEmpty ||
-        !enabled.isDisjoint(with:[.dock,.oled,.hideTako,.hideSearch,.hideLive,.likeVideo,.likeComment,.follow,
-                                  .unfollow,.comment,.send,.repost,.favorite])
-    }
+    var changesChat: Bool { self[.keepText] || self[.lockChats] || self[.exactTime] }
 }

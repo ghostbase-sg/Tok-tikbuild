@@ -1,13 +1,190 @@
-#import <UIKit/UIKit.h>
-
+#define JT_SWIFT 1
 #import "JerkTok.h"
+#import <objc/runtime.h>
+#import <string.h>
+extern void JerkTokStart(void);
+@interface JTContinuation ()
+@property (nonatomic, copy) dispatch_block_t action;
+@end
+@implementation JTContinuation
+- (void)resume { dispatch_block_t call = _action; _action = nil; if (call) call(); }
+@end
+static void JTChoose(JTDecision decide, NSObject *owner, NSString *role, dispatch_block_t invoke) {
+    JTContinuation *next = [JTContinuation new];
+    next.action = invoke;
+    decide(owner,role,next);
+}
 
-// Called only when a host has linked this library. No extension processes.
 __attribute__((constructor))
 static void JTLoaded(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([NSBundle.mainBundle.bundleURL.pathExtension isEqualToString:@"app"]) {
-            JerkTokStart();
-        }
+        if ([NSBundle.mainBundle.bundleURL.pathExtension isEqualToString:@"app"]) JerkTokStart();
+    });
+}
+
+// Accessors on the currently displayed models only. No key paths, KVC fallback or ivar reads.
+id JTValue(NSObject *receiver, NSString *field) {
+    if (!receiver || [field containsString:@":"]) return nil;
+    SEL key = NSSelectorFromString(field);
+    Method m = class_getInstanceMethod(object_getClass(receiver), key);
+    if (!m || method_getNumberOfArguments(m) != 2) return nil;
+    IMP getter = method_getImplementation(m);
+    char type[16] = {0};
+    method_getReturnType(m, type, sizeof(type));
+    @try {
+        if (!strcmp(type, "@")) return ((id(*)(id,SEL))getter)(receiver,key);
+        if (!strcmp(type, "B")) return @(((BOOL(*)(id,SEL))getter)(receiver,key));
+        if (!strcmp(type, "q")) return @(((long long(*)(id,SEL))getter)(receiver,key));
+        if (!strcmp(type, "Q")) return @(((unsigned long long(*)(id,SEL))getter)(receiver,key));
+        if (!strcmp(type, "d")) return @(((double(*)(id,SEL))getter)(receiver,key));
+        if (!strcmp(type, "f")) return @(((float(*)(id,SEL))getter)(receiver,key));
+    } @catch (NSException *exception) { return nil; }
+    return nil;
+}
+
+NSIndexPath *JTCommentIndex(NSObject *manager, NSObject *comment) {
+    if (![manager isKindOfClass:NSClassFromString(@"AWECommentListManager")] || ![comment isKindOfClass:NSClassFromString(@"AWECommentModel")]) return nil;
+    SEL key = NSSelectorFromString(@"getIndexPathForComment:");
+    Method method = class_getInstanceMethod(object_getClass(manager),key);
+    if (!method || strcmp(method_getTypeEncoding(method),"@24@0:8@16")) return nil;
+    @try {
+        id index = ((id(*)(id,SEL,id))method_getImplementation(method))(manager,key,comment);
+        return [index isKindOfClass:NSIndexPath.class] ? index:nil;
+    } @catch (NSException *exception) { return nil; }
+}
+
+void JTBackground(NSObject *receiver) {
+    if (![receiver isKindOfClass:NSClassFromString(@"TTKMediaVideoPlayerController")]) return;
+    SEL s = NSSelectorFromString(@"playInBackground");
+    Method m = class_getInstanceMethod(object_getClass(receiver),s);
+    if (m && !strcmp(method_getTypeEncoding(m),"v16@0:8") && [JTValue(receiver,@"isBackgroundPlayEnabled") boolValue])
+        ((void(*)(id,SEL))method_getImplementation(m))(receiver,s);
+}
+
+BOOL JTPlaybackRate(NSObject *receiver, double rate) {
+    if (!receiver || !(rate >= 0.25 && rate <= 3.0)) return NO;
+    SEL sel = NSSelectorFromString(@"setPlaybackRate:");
+    Method m = class_getInstanceMethod(object_getClass(receiver),sel);
+    if (!m) return NO;
+    const char *encoding = method_getTypeEncoding(m);
+    IMP set = method_getImplementation(m);
+    @try {
+        if (!strcmp(encoding,"v20@0:8f16")) ((void(*)(id,SEL,float))set)(receiver,sel,(float)rate);
+        else if (!strcmp(encoding,"v24@0:8d16")) ((void(*)(id,SEL,double))set)(receiver,sel,rate);
+        else return NO;
+        return YES;
+    } @catch (NSException *exception) { return NO; }
+}
+
+static BOOL noRefresh, pauseStories;
+void JTSetUIOptions(BOOL freezeRefresh, BOOL stopAdvance) {
+    noRefresh = freezeRefresh;
+    pauseStories = stopAdvance;
+}
+
+// The dispatch table is deliberately closed. Never replace an inherited UIKit method.
+static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent update, JTDecision decide) {
+    Class cls = NSClassFromString(name);
+    if (!cls) return;
+    SEL sel = NSSelectorFromString(method);
+    Method m = class_getInstanceMethod(cls,sel);
+    if (!m || (class_getSuperclass(cls) && class_getInstanceMethod(class_getSuperclass(cls),sel) == m)) return;
+    const char *types = method_getTypeEncoding(m);
+    IMP original = method_getImplementation(m);
+    IMP adapted = NULL;
+    if (!strcmp(types,"v16@0:8")) {
+        adapted = imp_implementationWithBlock(^(NSObject *owner) {
+            void (^invoke)(void) = ^{ ((void(*)(id,SEL))original)(owner,sel); };
+            if (decide && NSThread.isMainThread) JTChoose(decide,owner,role,invoke);
+            else { invoke(); if (update && NSThread.isMainThread) update(owner,role); }
+        });
+    } else if (!strcmp(types,"v24@0:8@16")) {
+        adapted = imp_implementationWithBlock(^(NSObject *owner, id argument) {
+            void (^invoke)(void) = ^{ ((void(*)(id,SEL,id))original)(owner,sel,argument); };
+            if (decide && NSThread.isMainThread) JTChoose(decide,owner,role,invoke);
+            else { invoke(); if (update && NSThread.isMainThread) update(owner,role); }
+        });
+    } else if (update && !strcmp(types,"v20@0:8B16")) {
+        adapted = imp_implementationWithBlock(^(NSObject *owner, BOOL animated) {
+            ((void(*)(id,SEL,BOOL))original)(owner,sel,animated);
+            if (NSThread.isMainThread) update(owner,role);
+        });
+    }
+    if (!strcmp(types,"B16@0:8") && [role isEqualToString:@"refresh"]) {
+        adapted = imp_implementationWithBlock(^BOOL(NSObject *owner) {
+            return (NSThread.isMainThread && noRefresh) || ((BOOL(*)(id,SEL))original)(owner,sel);
+        });
+    } else if (!strcmp(types,"B16@0:8") && [role isEqualToString:@"player"]) {
+        adapted = imp_implementationWithBlock(^BOOL(NSObject *owner) {
+            BOOL result = ((BOOL(*)(id,SEL))original)(owner,sel);
+            if (NSThread.isMainThread) update(owner,role);
+            return result;
+        });
+    } else if (!strcmp(types,"v44@0:8{CGPoint=dd}16B32d36") && [role isEqualToString:@"stories"]) {
+        adapted = imp_implementationWithBlock(^(NSObject *owner, CGPoint point, BOOL automatic, double interval) {
+            if (automatic && NSThread.isMainThread && pauseStories) return;
+            ((void(*)(id,SEL,CGPoint,BOOL,double))original)(owner,sel,point,automatic,interval);
+        });
+    }
+    if (adapted) method_setImplementation(m,adapted);
+}
+
+void JTConnect(JTEvent update, JTDecision decide) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+#define VIEW(c,m,r) JTBind(@c,@m,@r,update,nil)
+#define ACTION(c,m,r) JTBind(@c,@m,@r,nil,decide)
+        VIEW("TTKSettingsViewController","viewWillAppear:","settings");
+        VIEW("TTKSettingsViewController","viewDidAppear:","settings");
+        VIEW("TTKSettingsViewController","refreshPage:","settings");
+        VIEW("PNSSwitchCell","cellWillAppear","privacy");
+        VIEW("PNSSwitchCell","configWithViewModel:","privacy");
+        VIEW("AWEFeedViewTemplateCell","containerWillDisplay","feedCell");
+        VIEW("AWEAwemeBaseViewController","containerWillDisplay","post");
+        VIEW("AWEAwemeBaseViewController","containerDidEndDisplaying","retire");
+        VIEW("AWEAwemeBaseViewController","setModel:","postChanged");
+        VIEW("AWECommentPanelBaseCell","configWithComment:","commentCell");
+        VIEW("AWECommentPanelBaseCell","prepareForReuse","retire");
+        VIEW("TTKCommentPanelViewController","viewDidAppear:","discussion");
+        VIEW("TTKCommentPanelViewController","viewDidDisappear:","retire");
+        VIEW("AWEUserWorkCollectionViewCell","setModel:","cover");
+        VIEW("AWEUserWorkCollectionViewCell","prepareForReuse","retire");
+        VIEW("AWEIMMessageBaseViewController","viewWillAppear:","chat");
+        VIEW("AWEIMMessageBaseViewController","viewDidAppear:","chat");
+        VIEW("AWEIMMessageBaseCellView","updateCellViewModel:","message");
+        VIEW("AWEIMMessageBaseCellView","prepareForReuse","retire");
+        VIEW("AWEIMMessageBaseViewController","viewWillDisappear:","chatHide");
+        VIEW("AWESubCommentFooterView","updateExpandButtonHiddenState","replies");
+        VIEW("TTKAvatar","render","avatar");
+        VIEW("TTKAvatar","didFinishUpdateAwemeUser","avatar");
+        VIEW("TTKAvatar","prepareForReuse","retire");
+        VIEW("AWEFeedContainerViewController","viewDidAppear:","header");
+        VIEW("TTKStory2FeedCollectionView","beginAnimateScrollToOffset:autoAdvanced:interval:","stories");
+        VIEW("TTKFeedXTabContainerViewController","disablePullToRefreshGestureRecognizer","refresh");
+        VIEW("TTKFeedInteractionPlayerContainerElement","disablePullToRefreshGestureRecognizer","refresh");
+        VIEW("TTKMediaVideoPlayerController","play","player");
+        VIEW("AWEVideoPlayerController","play","player");
+        VIEW("TTKProfileHomeViewController","viewWillAppear:","account");
+        VIEW("TTKProfileHomeViewController","viewDidAppear:","account");
+        VIEW("TTKProfileOtherViewController","viewDidAppear:","profile");
+        VIEW("TTKTabBar","layoutSubviews","tabs");
+        ACTION("TTKFeedInteractionLikeManager","onLikeButtonClicked","likeVideo");
+        ACTION("TTKFeedInteractionLikeManager","onLikeButtonClickedWithEnterMethod:","likeVideo");
+        ACTION("TTKFeedInteractionLikeManager","doubleTapLikeWithAnimation:","double");
+        ACTION("TTKFeedInteractionFavoriteManager","favoriteButtonClicked","favorite");
+        ACTION("AWECommentPanelBaseCell","onLikeAction:","likeComment");
+        ACTION("TTKCommentInteractionLikeView","clickLikeButton","likeComment");
+        ACTION("TTKRelationButtonViewModel","follow","follow");
+        ACTION("TTKRelationButtonViewModel","unfollow","unfollow");
+        ACTION("AWEIMProfileRelationView","p_didTapFollowButton","follow");
+        ACTION("AWEIMProfileRelationView","p_didTapUnfollowButton","unfollow");
+        ACTION("TTKRepostButtonView","repostButtonTapped:","repost");
+        ACTION("TikTokCommentImpl.CommentInputSendButtonViewComponent","didTapSendButton","comment");
+        ACTION("TTKCommentQuickInputViewController","sendCommentButtonClicked:","comment");
+        ACTION("TTKInternalSharePanelExtensionAdapterImpl","didPressSendFromCell:","send");
+        ACTION("AWEIMMainPostShareDMViewController","didPressSendFromCell:","send");
+        ACTION("TikTokIMImplSwift.SharePostPickerViewController","onSendTapped","send");
+#undef ACTION
+#undef VIEW
     });
 }

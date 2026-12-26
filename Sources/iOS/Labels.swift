@@ -3,7 +3,21 @@ import SwiftUI
 extension Flag {
     var title: String {
         switch self {
-        case .ghost: return tr("Призрачный режим","Ghost Mode")
+        case .ghost: return tr("Режим невидимки","Ghost Mode")
+        case .keepText: return tr("Сохранять показанный текст","Keep viewed text")
+        case .lockChats: return tr("Блокировка чатов с Face ID","Chat lock with Face ID")
+        case .exactTime: return tr("Время с секундами","Show seconds")
+        case .saveMedia: return tr("Сохранять видео","Save videos")
+        case .saveAudio: return tr("Аудиодорожки","Audio tracks")
+        case .saveImages: return tr("Фото, обложки и аватары","Photos, covers and avatars")
+        case .date: return tr("Дата и время публикации","Publication date and time")
+        case .region: return tr("Регион публикации","Post region")
+        case .links: return tr("Чистые ссылки и Safari","Clean links and Safari")
+        case .pip: return tr("Картинка в картинке","Picture in Picture")
+        case .copyText: return tr("Копировать без имени","Copy without username")
+        case .searchComments: return tr("Поиск по комментариям","Search comments")
+        case .blockMedia: return tr("Блокировка стикеров и фото","Block stickers and photos")
+        case .noShift: return tr("Оставлять видео на месте","Keep video in place")
         case .profiles: return tr("История просмотров профиля","Profile view history")
         case .posts: return tr("История просмотров публикаций","Post view history")
         case .active: return tr("Статус активности","Activity status")
@@ -56,6 +70,7 @@ extension Flag {
 extension Group {
     var title: String {
         switch self {
+        case .myHandle: return tr("Мой @ник","My @username")
         case .words: return tr("Слова и фразы","Words and phrases")
         case .tags: return tr("Хештеги","Hashtags")
         case .authors: return tr("Авторы","Creators")
@@ -96,19 +111,19 @@ extension Tint {
 
 enum Panel: String, CaseIterable {
     case privacy, inbox, feed, confirm, media, player, discussion, look, overlays, links, prefs
-    var icon: (String,Color) {
+    var icon: String {
         switch self {
-        case .privacy: return ("hand.raised.fill",.indigo)
-        case .inbox: return ("bubble.left.and.bubble.right.fill",.blue)
-        case .feed: return ("rectangle.stack.fill",.orange)
-        case .confirm: return ("checkmark.shield.fill",.green)
-        case .media: return ("arrow.down.circle.fill",.blue)
-        case .player: return ("play.circle.fill",.pink)
-        case .discussion: return ("text.bubble.fill",.teal)
-        case .look: return ("paintpalette.fill",.purple)
-        case .overlays: return ("square.on.square",.cyan)
-        case .links: return ("safari.fill",.blue)
-        case .prefs: return ("gearshape.fill",.gray)
+        case .privacy: return "eye.slash"
+        case .inbox: return "paperplane"
+        case .feed: return "rectangle.stack"
+        case .confirm: return "checkmark.shield"
+        case .media: return "arrow.down.circle"
+        case .player: return "play.rectangle"
+        case .discussion: return "text.bubble"
+        case .look: return "paintbrush"
+        case .overlays: return "square.on.square"
+        case .links: return "link"
+        case .prefs: return "gearshape"
         }
     }
 }
@@ -116,16 +131,16 @@ enum Panel: String, CaseIterable {
 extension Panel {
     var title: String {
         switch self {
-        case .privacy: return tr("Приватность","Privacy")
-        case .inbox: return tr("История сообщений","Message history")
-        case .feed: return tr("Лента","Feed")
+        case .privacy: return "Ghost Mode"
+        case .inbox: return tr("Сообщения","Direct messages")
+        case .feed: return tr("Фильтры ленты","Feed filters")
         case .confirm: return tr("Подтверждения","Confirmations")
-        case .media: return tr("Медиатека и сохранение","Media and downloads")
+        case .media: return tr("Загрузки","Downloads")
         case .player: return tr("Воспроизведение","Playback")
         case .discussion: return tr("Комментарии","Comments")
         case .look: return tr("Оформление","Appearance")
         case .overlays: return tr("Элементы на видео","Video overlays")
-        case .links: return tr("Чистые ссылки и Safari","Clean links and Safari")
+        case .links: return tr("Публикации и ссылки","Posts and links")
         case .prefs: return tr("Язык и данные","Language and data")
         }
     }

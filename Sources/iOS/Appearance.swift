@@ -90,16 +90,27 @@ struct DockView: View {
     }
 }
 
+func ordered(_ items: [DockItem], _ config: Settings) -> [DockItem] {
+    let hidden = Set(config[.hiddenTabs].map(normal))
+    let order = config[.tabOrder].map(normal)
+    let visible = items.filter { !hidden.contains(normal($0.name)) }
+    guard !visible.isEmpty else { return items }
+    return visible.sorted {
+        let left = order.firstIndex(of:normal($0.name)) ?? .max
+        let right = order.firstIndex(of:normal($1.name)) ?? .max
+        return left == right ? $0.id < $1.id : left < right
+    }
+}
 struct AppearanceView: View {
     @ObservedObject var model = Model.shared
     @State private var selected = 0
     @State private var own = true
     var body: some View {
-        Form {
-            Section {
-                Toggle(Flag.oled.title,isOn:model.toggle(.oled))
+        SettingsPage {
+            Card {
+                SettingLine(.oled)
                 HStack {
-                    Text(tr("Акцент","Accent"))
+                    Text(tr("Акцент","Accent")).font(.subheadline)
                     Spacer()
                     ForEach(Tint.allCases,id:\.self) { t in
                         Button { model.config.accent = t } label: {
@@ -110,7 +121,7 @@ struct AppearanceView: View {
                     }
                 }
             }
-            Section {
+            Card {
                 HStack(spacing:45) {
                     ForEach([true,false],id:\.self) { mine in
                         Button { own = mine } label: {
@@ -125,53 +136,44 @@ struct AppearanceView: View {
                 }.frame(maxWidth:.infinity).padding(.vertical,10)
                 Picker(tr("Форма","Shape"),selection:own ? $model.config.mine:$model.config.others) {
                     ForEach(AvatarStyle.allCases,id:\.self) { kind in Text(kind.title).tag(kind) }
-                }
+                }.pickerStyle(.menu).frame(maxWidth:.infinity,minHeight:44)
                 if (own ? model.config.mine:model.config.others) == .custom {
                     Slider(value:own ? $model.config.myRadius:$model.config.otherRadius,in:0...0.5,step:0.01) {
                         Text(tr("Радиус","Radius"))
                     }
                 }
-            } header: { Text(tr("Аватарки","Avatars")) }
-            footer: { Text(tr("Форма применяется при распознавании владельца. Отдельно нарисованные кольца могут сохранить исходную форму.","Applies when ownership is identifiable. Separately drawn rings can retain their original shape.")) }
-            Section {
+                if own {
+                    HStack {
+                        Text("@").foregroundColor(.secondary)
+                        TextField(tr("Мой ник для распознавания","My username for matching"),text:Binding(
+                            get:{ model.config[.myHandle].first ?? "" },
+                            set:{ model.config[.myHandle] = [account($0)] }))
+                            .textInputAutocapitalization(.never).disableAutocorrection(true)
+                    }.frame(minHeight:46)
+                }
+            }
+            Card {
                 Switches([.dock])
                 if model.config[.dock] {
-                    let defaults = [tr("Главная","Home"),tr("Друзья","Friends"),tr("Входящие","Inbox"),tr("Профиль","Profile")]
-                    let symbols = ["house.fill","person.2.fill","bubble.left.fill","person.crop.circle"]
-                    let samples = defaults.indices.map { DockItem(id:$0,name:defaults[$0],image:UIImage(systemName:symbols[$0])) }
+                    let defaults = TabLayout.names.isEmpty ? [tr("Главная","Home"),tr("Друзья","Friends"),"+",tr("Входящие","Inbox"),tr("Профиль","Profile")]:TabLayout.names
+                    let symbols = ["house.fill","person.2.fill","plus.rectangle.fill","bubble.left.fill","person.crop.circle"]
+                    let samples = defaults.indices.map { DockItem(id:$0,name:defaults[$0],image:UIImage(systemName:symbols[min($0,symbols.count-1)])) }
                     DockView(items:ordered(samples,model.config),selected:selected,config:model.config) { selected = $0 }
                         .padding(.vertical,6)
                     Switches([.glass,.centered,.noTitles])
                     ListLink(.hiddenTabs)
                     ListLink(.tabOrder)
                 }
-            } footer: {
-                Text(tr("Для стандартного UITabBar. Liquid Glass доступен с iOS 26, на более ранних версиях используется материал iOS.","For standard UITabBar. Liquid Glass needs iOS 26. Earlier versions use system material."))
             }
-            Section {
+            Card(tr("Верхняя панель","Header")) {
                 Switches([.hideTako,.hideSearch,.hideLive])
                 ListLink(.topTabs)
-            } header: { Text(tr("Верхняя панель","Header")) }
-            Section {
-                Switches([.profileStats])
-            } footer: {
-                Text(tr("Только подписанные значения, которые уже доступны в ячейках профиля.",
-                        "Shows labeled counts already available in profile cells."))
             }
+            Card { SettingLine(.profileStats) }
         }
-        .animation(.easeInOut(duration:0.2),value:model.config[.dock])
-        .animation(.easeInOut(duration:0.2),value:own)
-    }
-}
-
-func ordered(_ items: [DockItem], _ config: Settings) -> [DockItem] {
-    let hidden = Set(config[.hiddenTabs].map(normal))
-    let order = config[.tabOrder].map(normal)
-    let visible = items.filter { !hidden.contains(normal($0.name)) }
-    guard !visible.isEmpty else { return items }
-    return visible.sorted {
-        let left = order.firstIndex(of:normal($0.name)) ?? .max
-        let right = order.firstIndex(of:normal($1.name)) ?? .max
-        return left == right ? $0.id < $1.id : left < right
+        .animation(.easeInOut(duration:0.22),value:model.config[.dock])
+        .animation(.easeInOut(duration:0.22),value:own)
+        .animation(.easeInOut(duration:0.22),value:model.config.mine)
+        .animation(.easeInOut(duration:0.22),value:model.config.others)
     }
 }

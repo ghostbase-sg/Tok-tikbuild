@@ -1,81 +1,5 @@
 import AVKit
-import SwiftUI
-
-struct SpeedControl: View {
-    @ObservedObject var model = Model.shared
-    var body: some View {
-        VStack {
-            HStack {
-                Text(tr("Скорость","Speed"))
-                Spacer()
-                Button { model.config.speed = 1 } label: { Text(String(format:"%.2f×",model.config.speed == 1 ? 1.0:model.config.speed)) }
-            }
-            Slider(value:$model.config.speed,in:0.25...3,step:0.25) { Text(tr("Скорость","Speed")) }
-        }
-    }
-}
-
-struct PlayerSettings: View {
-    @ObservedObject var model = Model.shared
-    var body: some View {
-        Form {
-            Section {
-                SpeedControl()
-                Switches([.remember,.progress,.stopStories])
-            } footer: {
-                Text(tr("Скорость и шкала времени работают в JerkTok и с доступными AVPlayer в ленте. Пауза между историями доступна только в системной очереди AVQueuePlayer.",
-                        "Speed and the seek bar apply to JerkTok and accessible feed AVPlayers. Pausing between stories requires a native AVQueuePlayer queue."))
-            }
-            Section {
-                Switches([.background])
-                NavigationLink { MediaView().navigationTitle(Panel.media.title) } label: {
-                    Label(Panel.media.title,systemImage:"play.rectangle")
-                }
-            } footer: {
-                Text(tr("Фоновый звук и системная кнопка «Картинка в картинке» доступны в плеере JerkTok, если их поддерживают приложение и устройство.",
-                        "Background audio and the system Picture in Picture button are available in the JerkTok player when supported by the host and device."))
-            }
-        }
-    }
-}
-
-@MainActor
-final class RateControl {
-    private weak var player: AVPlayer?
-    private var initial: Float = 1
-    private var setRate: Float = 1
-    private var observation: NSKeyValueObservation?
-    func apply(_ value: Double, to target: AVPlayer) {
-        let rate = Float(value)
-        if target === player, rate == setRate { return }
-        restore()
-        guard rate != 1 else { return }
-        player = target
-        setRate = rate
-        if #available(iOS 16,*) {
-            initial = target.defaultRate
-            target.defaultRate = rate
-        } else {
-            observation = target.observe(\.rate,options:.new) { [weak self] observed,change in
-                guard change.newValue == 1 else { return }
-                DispatchQueue.main.async {
-                    guard let self, self.player === observed, observed.rate == 1, self.setRate != 1 else { return }
-                    observed.rate = self.setRate
-                }
-            }
-        }
-        if target.rate > 0 { target.rate = rate }
-    }
-    func restore() {
-        observation?.invalidate()
-        observation = nil
-        guard let player else { return }
-        if #available(iOS 16,*), player.defaultRate == setRate { player.defaultRate = initial }
-        if player.rate == setRate { player.rate = initial }
-        self.player = nil
-    }
-}
-
+import UIKit
 final class TimeBar: UISlider {
     private weak var player: AVPlayer?
     private var token: Any?
@@ -100,66 +24,109 @@ final class TimeBar: UISlider {
     deinit { if let token { player?.removeTimeObserver(token) } }
 }
 
-struct PlayerProgress: UIViewRepresentable {
-    let player: AVPlayer
-    func makeUIView(context: Context) -> TimeBar { TimeBar(player) }
-    func updateUIView(_ bar: TimeBar,context: Context) {}
-    static func dismantleUIView(_ bar: TimeBar,coordinator: ()) { bar.stop() }
-}
-
-struct NativePlayer: UIViewControllerRepresentable {
-    let player: AVPlayer
-    let speed: Double
-    let background: Bool
-    @MainActor
-    final class Coordinator {
-        let rate = RateControl()
-        var saved: (AVAudioSession.Category,AVAudioSession.Mode,AVAudioSession.CategoryOptions)?
-        func audio(_ on: Bool) {
-            let session = AVAudioSession.sharedInstance()
-            if on && saved == nil {
-                let old = (session.category,session.mode,session.categoryOptions)
-                do {
-                    try session.setCategory(.playback,mode:.moviePlayback)
-                    saved = old
-                    try session.setActive(true)
-                } catch { audio(false) }
-            } else if !on, let old = saved {
-                if session.category == .playback && session.mode == .moviePlayback {
-                    try? session.setCategory(old.0,mode:old.1,options:old.2)
-                }
-                saved = nil
-            }
+@MainActor
+enum Playback {
+    static weak var current: NSObject?
+    static var original: Double?
+    static func didPlay(_ player: NSObject) {
+        let c = Model.shared.config
+        guard c.speed != 1 || c[.progress] || c[.background] else { return }
+        guard let post = Host.instance.post, let host = post.viewIfLoaded, host.window != nil,
+              let area = obj(player,"view") as? UIView, area.isDescendant(of:host),
+              !yes(obj(post,"model"),"isLive") else { return }
+        if current !== player { restore(); current = player }
+        if c.speed != 1, let value = number(player,"playbackRate")?.doubleValue, value > 0, value != c.speed {
+            if original == nil { original = value }
+            _ = JTPlaybackRate(player,c.speed)
         }
     }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let controller = AVPlayerViewController()
-        controller.player = player
-        controller.allowsPictureInPicturePlayback = true
-        controller.canStartPictureInPictureAutomaticallyFromInline = false
-        return controller
-    }
-    func updateUIViewController(_ controller: AVPlayerViewController,context: Context) {
-        context.coordinator.rate.apply(speed,to:player)
-        player.audiovisualBackgroundPlaybackPolicy = background ? .continuesIfPossible:.automatic
-        context.coordinator.audio(background)
-    }
-    static func dismantleUIViewController(_ vc: AVPlayerViewController,coordinator: Coordinator) {
-        coordinator.rate.restore()
-        vc.player?.pause()
-        coordinator.audio(false)
-        vc.player = nil
+    static func restore() {
+        if let current, let original { _ = JTPlaybackRate(current,original) }
+        original = nil
+        current = nil
     }
 }
 
-struct LibraryPlayer: View {
-    let player: AVPlayer
-    @ObservedObject var model = Model.shared
-    var body: some View {
-        NativePlayer(player:player,speed:model.config.speed,background:model.config[.background])
-            .frame(height:270).clipShape(RoundedRectangle(cornerRadius:12))
-        if model.config[.progress] { PlayerProgress(player:player).frame(height:36) }
-        SpeedControl()
+extension Effect {
+    func attachPlayer(_ root: UIView,post: NSObject) {
+        let config = Model.shared.config
+        guard !yes(post,"isLive") else { return }
+        let nodes = Visible.nodes(root,budget:400)
+        let native = Playback.current.flatMap { p -> NSObject? in
+            guard let area = obj(p,"view") as? UIView, area.isDescendant(of:root) else { return nil }
+            return p
+        }
+        let position = CGRect(x:15,y:root.bounds.height-root.safeAreaInsets.bottom-38,width:max(1,root.bounds.width-30),height:34)
+        if let native {
+            if config[.progress] {
+                let progress = UIProgressView(progressViewStyle:.bar)
+                progress.frame = CGRect(x:12,y:position.midY,width:position.width+6,height:3)
+                progress.autoresizingMask = [.flexibleWidth,.flexibleTopMargin]
+                progress.progressTintColor = UIColor(config.accent.color)
+                progress.trackTintColor = .lightGray
+                install(progress,in:root)
+                let clock = Timer.scheduledTimer(withTimeInterval:0.33,repeats:true) { [weak progress,weak native,weak root] timer in
+                    guard let native, let progress, root != nil else { timer.invalidate(); return }
+                    guard root?.displayed == true, UIApplication.shared.applicationState == .active,
+                          let current = number(native,"currentPlaybackTime")?.doubleValue,
+                          let duration = number(native,"duration")?.doubleValue, duration > 0,
+                          current.isFinite, duration.isFinite else { return }
+                    progress.progress = Float(current/duration)
+                }
+                clock.tolerance = 0.06
+                rollback.append { clock.invalidate() }
+            }
+            if config[.background], yes(native,"isBackgroundPlayEnabled") {
+                let handle = NotificationCenter.default.addObserver(forName:UIApplication.didEnterBackgroundNotification,
+                    object:nil,queue:.main) { [weak native,weak root] _ in
+                    guard let native, root?.window != nil else { return }
+                    JTBackground(native)
+                }
+                rollback.append { NotificationCenter.default.removeObserver(handle) }
+            }
+            rollback.append { [weak native] in if Playback.current === native { Playback.restore() } }
+        }
+        guard let (surface,player) = Visible.player(nodes) else { return }
+        if native == nil {
+            if config[.progress] {
+                let bar = TimeBar(player)
+                bar.frame = position
+                bar.autoresizingMask = [.flexibleWidth,.flexibleTopMargin]
+                bar.tintColor = UIColor(config.accent.color)
+                install(bar,in:root)
+                rollback.append { [weak bar] in bar?.stop() }
+            }
+            if config.speed != 1, player.rate > 0 {
+                let original = player.rate
+                player.rate = Float(config.speed)
+                rollback.append { [weak player] in if player?.rate == Float(config.speed) { player?.rate = original } }
+            }
+        }
+        if config[.background], Bundle.main.object(forInfoDictionaryKey:"UIBackgroundModes") as? [String] != nil {
+            let previous = player.audiovisualBackgroundPlaybackPolicy
+            player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+            rollback.append { [weak player] in player?.audiovisualBackgroundPlaybackPolicy = previous }
+        }
+        if config[.pip], AVPictureInPictureController.isPictureInPictureSupported(),
+           let layer = ([surface.layer]+(surface.layer.sublayers ?? [])).compactMap({$0 as? AVPlayerLayer}).first(where:{$0.player === player}),
+           let pip = AVPictureInPictureController(playerLayer:layer) {
+            let button = Control(type:.custom)
+            button.frame = CGRect(x:root.bounds.width-48,y:root.safeAreaInsets.top+96,width:36,height:36)
+            button.autoresizingMask = .flexibleLeftMargin
+            button.backgroundColor = UIColor.black.withAlphaComponent(0.42)
+            button.layer.cornerRadius = 18
+            button.tintColor = .white
+            button.accessibilityLabel = tr("Картинка в картинке","Picture in Picture")
+            button.setImage(UIImage(systemName:"pip.enter"),for:.normal)
+            let observer = pip.observe(\.isPictureInPicturePossible,options:[.initial,.new]) { [weak button] object,_ in
+                DispatchQueue.main.async { button?.isHidden = !object.isPictureInPicturePossible }
+            }
+            button.addAction(UIAction { _ in
+                if pip.isPictureInPictureActive { pip.stopPictureInPicture() }
+                else if pip.isPictureInPicturePossible { pip.startPictureInPicture() }
+            },for:.touchUpInside)
+            install(button,in:root)
+            rollback.append { observer.invalidate(); if pip.isPictureInPictureActive { pip.stopPictureInPicture() } }
+        }
     }
 }

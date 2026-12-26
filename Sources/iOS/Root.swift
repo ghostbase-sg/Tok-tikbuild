@@ -5,154 +5,298 @@ extension Panel {
     var flags: [Flag] {
         switch self {
         case .privacy: return [.ghost,.profiles,.posts,.active,.read]
+        case .inbox: return [.keepText,.exactTime,.lockChats]
         case .feed: return [.ads,.live,.shop,.ai,.accounts,.reposts,.noRefresh,.noDouble]
         case .confirm: return [.likeVideo,.likeComment,.follow,.unfollow,.repost,.comment,.send,.favorite]
-        case .player: return [.progress,.remember,.background,.stopStories]
-        case .discussion: return [.expand]
+        case .player: return [.progress,.remember,.background,.pip,.stopStories]
+        case .media: return [.saveMedia,.saveAudio,.saveImages]
+        case .discussion: return [.copyText,.searchComments,.blockMedia,.expand,.noShift]
         case .look: return [.dock,.glass,.centered,.noTitles,.oled,.hideTako,.hideSearch,.hideLive,.profileStats]
         case .overlays: return [.likes,.comments,.saves,.shares,.author,.description,.music,.likeCount,.commentCount,.saveCount,.shareCount]
-        default: return []
+        case .links: return [.links,.date,.region]
+        case .prefs: return []
         }
     }
     var groups: [Group] {
         switch self {
         case .feed: return [.words,.tags,.authors,.exceptions]
         case .discussion: return [.commentWords,.blockedImages]
-        case .look: return [.topTabs,.hiddenTabs,.tabOrder]
+        case .look: return [.topTabs,.hiddenTabs,.tabOrder,.myHandle]
         default: return []
         }
     }
     var keywords: String {
         switch self {
         case .look: return "аватар форма печенье обводка акцент цвет avatar cookie shape ring accent"
-        case .media: return "аудио фото обложка голосовые качество видео audio photo cover quality voice video"
-        case .inbox: return "face id время архив удалённые прочитать date time deleted archive read"
+        case .media: return "аудио фото обложка качество видео audio photo cover quality video"
+        case .inbox: return "face id время история удалённые антиудаление date time deleted anti-delete"
         case .discussion: return "поиск прозрачность копировать search opacity copy"
-        case .prefs: return "импорт экспорт сброс import export reset"
+        case .prefs: return "импорт экспорт сброс язык import export reset language"
         case .player: return "pip скорость картинка в картинке speed"
+        case .privacy: return "приватность невидимка онлайн privacy online"
         default: return ""
         }
     }
     @ViewBuilder func page() -> some View {
         switch self {
-        case .inbox: InboxView()
-        case .media: MediaView()
-        case .discussion: DiscussionView()
         case .look: AppearanceView()
-        case .links: LinkTools()
         case .prefs: DataSettings()
         case .privacy: PrivacyView()
-        case .player: PlayerSettings()
-        default: RulePane(panel:self)
+        default: RulesPage(panel:self)
         }
+    }
+}
+
+private struct CanvasColor: View {
+    @ObservedObject var model = Model.shared
+    @Environment(\.colorScheme) var scheme
+    var body: some View {
+        (scheme == .dark ? (model.config[.oled] ? Color.black:Color(white:0.065)):Color(white:0.955)).ignoresSafeArea()
+    }
+}
+
+struct SettingsPage<Content:View>: View {
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        ScrollView(showsIndicators:false) {
+            VStack(alignment:.leading,spacing:17,content:content)
+                .padding(.horizontal,16).padding(.top,16).padding(.bottom,34)
+        }.background(CanvasColor())
+    }
+}
+
+struct Card<Content: View>: View {
+    let title: String?
+    @ViewBuilder let content: () -> Content
+    @Environment(\.colorScheme) var scheme
+    init(_ title: String? = nil,@ViewBuilder content:@escaping () -> Content) {
+        self.title = title
+        self.content = content
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            if let title {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundColor(.secondary)
+                    .padding(.horizontal,4).accessibilityAddTraits(.isHeader)
+            }
+            VStack(alignment:.leading,spacing:0,content:content)
+                .font(.body).frame(maxWidth:.infinity,alignment:.leading)
+                .padding(.horizontal,16).padding(.vertical,2)
+                .background(scheme == .dark ? Color(white:0.13):.white,in:RoundedRectangle(cornerRadius:12,style:.continuous))
+        }
+    }
+}
+struct Note: View {
+    let text: String
+    init(_ text:String) { self.text = text }
+    var body: some View { Text(text).font(.footnote).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true).padding(.horizontal,4) }
+}
+
+struct SettingLine: View {
+    @ObservedObject var model = Model.shared
+    let flag: Flag
+    let symbol: String?
+    let hint: String?
+    init(_ flag: Flag,symbol:String? = nil,hint:String? = nil) { self.flag = flag; self.symbol = symbol; self.hint = hint }
+    var body: some View {
+        Toggle(isOn:model.toggle(flag)) {
+            HStack(spacing:12) {
+                if let symbol { Image(systemName:symbol).frame(width:22) }
+                VStack(alignment:.leading,spacing:3) {
+                    Text(flag.title).fixedSize(horizontal:false,vertical:true)
+                    if let hint { Text(hint).font(.footnote).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true) }
+                }
+            }.padding(.vertical,10)
+        }.frame(minHeight:53).tint(model.config.accent.color)
+    }
+}
+struct Switches: View {
+    let flags:[Flag]
+    init(_ options:[Flag]) { flags = options }
+    var body: some View { ForEach(flags,id:\.self) { SettingLine($0) } }
+}
+
+struct NextArrow: View {
+    var body: some View {
+        Image(systemName:"chevron.right").font(.system(size:14,weight:.medium)).foregroundColor(.secondary.opacity(0.7))
+    }
+}
+private struct RowPress: ButtonStyle {
+    func makeBody(configuration:Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.46:1)
+            .scaleEffect(configuration.isPressed ? 0.986:1).animation(.easeOut(duration:0.12),value:configuration.isPressed)
+    }
+}
+struct MainPage: View {
+    @ObservedObject var model = Model.shared
+    @State private var query = ""
+    var body: some View {
+        SettingsPage {
+            HStack(spacing:9) {
+                Image(systemName:"magnifyingglass").foregroundColor(.secondary)
+                TextField(tr("Поиск по настройкам","Search settings"),text:$query)
+                    .submitLabel(.search).textInputAutocapitalization(.never).disableAutocorrection(true)
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName:"xmark.circle.fill").foregroundColor(.secondary) }
+                        .accessibilityLabel(tr("Очистить","Clear"))
+                }
+            }.padding(.horizontal,12).frame(minHeight:42)
+                .background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:10,style:.continuous))
+            if normal(query).isEmpty {
+                Card(tr("Конфиденциальность","Privacy")) {
+                    link(.privacy,value:model.config[.ghost] ? tr("Вкл.","On"):tr("Выкл.","Off"))
+                    link(.inbox)
+                    link(.confirm)
+                }
+                Card(tr("Контент","Content")) {
+                    link(.feed)
+                    link(.discussion)
+                    link(.player)
+                    link(.media)
+                }
+                Card(tr("Интерфейс и приложение","Display and app")) {
+                    link(.look)
+                    link(.overlays)
+                    link(.links)
+                    link(.prefs,value:model.config.language == .auto ? tr("Авто","Auto"):model.config.language.rawValue.uppercased())
+                }
+                Text("JerkTok 1.0.0  ·  " + tr("Сборка 2","Build 2"))
+                    .font(.footnote.monospacedDigit()).foregroundColor(.secondary).frame(maxWidth:.infinity)
+            } else {
+                let hits = Panel.allCases.filter { panel in
+                    ([panel.title,panel.keywords] + panel.flags.map(\.title) + panel.groups.map(\.title)).contains { normal($0).contains(normal(query)) }
+                }
+                if hits.isEmpty { Note(tr("Совпадений нет","No results")) }
+                else {
+                    Card {
+                        ForEach(hits,id:\.self) { panel in
+                            let labels = (panel.flags.map(\.title)+panel.groups.map(\.title)).filter { normal($0).contains(normal(query)) }
+                            link(panel,subtitle:labels.joined(separator:" · "))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private func link(_ p:Panel,value:String = "",subtitle:String = "") -> some View {
+        NavigationLink {
+            p.page().navigationTitle(p.title).navigationBarTitleDisplayMode(.inline)
+        } label: {
+            HStack(spacing:13) {
+                Image(systemName:p.icon).font(.system(size:19,weight:.regular)).frame(width:23)
+                VStack(alignment:.leading,spacing:3) {
+                    Text(p.title)
+                    if !subtitle.isEmpty { Text(subtitle).font(.footnote).foregroundColor(.secondary).lineLimit(3) }
+                }
+                Spacer(minLength:4)
+                if !value.isEmpty { Text(value).font(.subheadline).foregroundColor(.secondary) }
+                NextArrow()
+            }.padding(.vertical,8).frame(minHeight:51).contentShape(Rectangle()).foregroundColor(.primary)
+        }.buttonStyle(RowPress())
     }
 }
 
 struct Root: View {
     @ObservedObject var model = Model.shared
     @Environment(\.dismiss) var dismiss
-    @Environment(\.colorScheme) var scheme
-    @State private var query = ""
+    var page: Panel? = nil
     var body: some View {
         NavigationView {
-            List {
-                if query.isEmpty {
-                    Section {
-                        ForEach([Panel.privacy,.inbox,.feed,.confirm],id:\.self) { link($0) }
-                    } footer: {
-                        Text(Host.supported
-                             ? tr("Настройки экрана действуют только на распознанные элементы iOS.","Screen controls apply only to recognized iOS elements.")
-                             : tr("Другая сборка. Изменения интерфейса приложения отключены.","Different build. Changes to the host interface are disabled."))
-                    }
-                    Section {
-                        ForEach([Panel.media,.player,.discussion],id:\.self) { link($0) }
-                    }
-                    Section {
-                        ForEach([Panel.look,.overlays,.links,.prefs],id:\.self) { link($0) }
-                    } footer: {
-                        Text("JerkTok  1.0.0  ·  1").font(.footnote.monospacedDigit()).frame(maxWidth:.infinity).padding(.top,16)
-                    }
-                } else {
-                    let result = Panel.allCases.filter { panel in
-                        ([panel.title,panel.keywords] + panel.flags.map(\.title) + panel.groups.map(\.title))
-                            .contains { normal($0).contains(normal(query)) }
-                    }
-                    if result.isEmpty { Text(tr("Ничего не найдено","No results")).foregroundColor(.secondary) }
-                    ForEach(result,id:\.self) { panel in
-                        let hits = (panel.flags.map(\.title) + panel.groups.map(\.title)).filter { normal($0).contains(normal(query)) }
-                        link(panel,subtitle:hits.joined(separator:" · "))
-                    }
-                }
+            SwiftUI.Group {
+                if let page { page.page() } else { MainPage() }
             }
-            .jtBlack(model.config[.oled] && scheme == .dark)
-            .listStyle(.insetGrouped)
-            .navigationTitle("JerkTok")
-            .searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:tr("Поиск по настройкам","Search settings"))
-            .toolbar { ToolbarItem(placement:.confirmationAction) {
-                Button(tr("Готово","Done")) { dismiss() }
+            .navigationTitle(page?.title ?? "JerkTok").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.navigationBarLeading) {
+                Button { dismiss() } label: {
+                    Image(systemName:"chevron.left").font(.system(size:18,weight:.semibold)).foregroundColor(.primary)
+                }.accessibilityLabel(tr("Назад","Back"))
             } }
         }
         .navigationViewStyle(.stack)
-        .environment(\.locale, Locale(identifier:model.ru ? "ru":"en"))
+        .environment(\.locale,Locale(identifier:model.ru ? "ru":"en"))
         .tint(model.config.accent.color)
     }
-    private func link(_ p: Panel,subtitle: String = "") -> some View {
-        NavigationLink {
-            p.page().navigationTitle(p.title).navigationBarTitleDisplayMode(.inline)
-        } label: {
-            HStack(spacing:13) {
-                Image(systemName:p.icon.0).font(.system(size:16,weight:.semibold))
-                    .foregroundColor(.white).frame(width:31,height:31)
-                    .background(LinearGradient(colors:[p.icon.1.opacity(0.78),p.icon.1],startPoint:.topLeading,endPoint:.bottomTrailing),
-                                in:RoundedRectangle(cornerRadius:8,style:.continuous))
-                VStack(alignment:.leading,spacing:4) {
-                    Text(p.title)
-                    if !subtitle.isEmpty { Text(subtitle).font(.footnote).foregroundColor(.secondary).lineLimit(3) }
-                }
-            }.padding(.vertical,4)
-        }
-    }
 }
 
-extension View {
-    @ViewBuilder func jtBlack(_ black: Bool) -> some View {
-        if #available(iOS 16,*), black { self.scrollContentBackground(.hidden).background(Color.black.ignoresSafeArea()) }
-        else { self }
-    }
-}
-
-struct Switches: View {
-    @ObservedObject var model = Model.shared
-    let flags: [Flag]
-    init(_ choices: [Flag]) { flags = choices }
-    var body: some View {
-        ForEach(flags,id:\.self) { flag in Toggle(flag.title,isOn:model.toggle(flag)) }
-    }
-}
-
-struct RulePane: View {
-    @ObservedObject var model = Model.shared
+struct RulesPage: View {
     let panel: Panel
+    @ObservedObject var model = Model.shared
+    @State private var erase = false
+    @State private var failed = false
     var body: some View {
-        Form {
-            if panel == .feed {
-                Section {
+        SettingsPage {
+            switch panel {
+            case .feed:
+                Card(tr("Пропускать в ленте","Skip in feed")) {
                     Switches([.ads,.live,.shop,.ai,.accounts,.reposts])
                     if model.config[.reposts] { ListLink(.exceptions) }
-                } header: { Text(tr("Скрывать в ленте","Hide from feed")) }
-                footer: {
-                    Text(tr("Совпадения закрываются карточкой с кнопкой просмотра. Если есть исключения, репосты с неизвестным автором остаются видимыми.","Matches are covered with a reveal button. With exceptions, unidentified reposters stay visible."))
                 }
-                Section { ListLink(.words); ListLink(.tags); ListLink(.authors) }
-                Section { Switches([.noRefresh,.noDouble]) }
-            } else if panel == .overlays {
-                Section { Switches(Array(panel.flags.prefix(7))) } header: { Text(tr("Скрыть элементы","Hide elements")) }
-                Section { Switches(Array(panel.flags.suffix(4))) } header: { Text(tr("Скрыть счётчики","Hide counters")) }
-            } else {
-                Section { Switches(panel.flags) } header: { Text(tr("Спрашивать перед действием","Ask before acting")) }
-                footer: { Text(tr("Для распознанных кнопок с явным действием. Другие жесты и нестандартные кнопки могут сработать без запроса.","For identified buttons with an explicit action. Other gestures and custom buttons may bypass confirmation.")) }
+                Card { ListLink(.words); ListLink(.tags); ListLink(.authors) }
+                Card(tr("Жесты","Gestures")) { Switches([.noRefresh,.noDouble]) }
+            case .overlays:
+                Card(tr("Скрыть элементы","Hide controls")) { Switches(Array(panel.flags.prefix(7))) }
+                Card(tr("Скрыть счётчики","Hide counts")) { Switches(Array(panel.flags.suffix(4))) }
+            case .confirm:
+                Card(tr("Запрашивать подтверждение","Ask for confirmation")) { Switches([.likeVideo,.likeComment,.favorite,.repost]) }
+                Card { Switches([.follow,.unfollow,.comment,.send]) }
+            case .inbox:
+                Card("Anti-Delete") {
+                    SettingLine(.keepText,symbol:"clock.arrow.circlepath")
+                    SettingLine(.exactTime)
+                }
+                Note(tr("Сохраняются только показанные обычные текстовые сообщения, до 1 500 на устройстве. После отзыва нажмите на отметку в чате. История доступна через меню диалога.",
+                        "Up to 1,500 viewed, non-disappearing text messages stay on this device. Tap the deleted label after a recall. History is in the chat menu."))
+                Card {
+                    SettingLine(.lockChats,symbol:"faceid",hint:tr("Выбор в меню диалога","Choose chats in the conversation menu"))
+                }
+                Note(tr("Блокировка закрывает экран диалога. Уведомления и превью остаются видимыми. Уже закрытые диалоги разблокируются по отдельности.",
+                        "Locks the conversation screen. Notifications and previews remain visible. Unlock previously locked chats individually."))
+                Card {
+                    Button(tr("Удалить сохранённый текст","Clear saved messages"),role:.destructive) { erase = true }.frame(minHeight:50)
+                }
+            case .player:
+                Card(tr("Скорость","Speed")) {
+                    HStack {
+                        Text(String(format:"%.3g×",model.config.speed)).font(.title2.weight(.bold)).monospacedDigit()
+                        Spacer()
+                        Button(tr("Обычная","Normal")) { model.config.speed = 1 }
+                    }.frame(minHeight:48)
+                    Slider(value:$model.config.speed,in:0.25...3,step:0.25).accessibilityLabel(tr("Скорость","Speed"))
+                    SettingLine(.remember)
+                }
+                Card { Switches([.progress,.background,.pip,.stopStories]) }
+                Note(tr("Фон и PiP зависят от плеера текущего видео и разрешений TikTok.","Background and PiP depend on the current video player and TikTok permissions."))
+            case .discussion:
+                Card { Switches([.copyText,.searchComments,.expand,.noShift]) }
+                Card {
+                    ListLink(.commentWords)
+                    SettingLine(.blockMedia)
+                    if model.config[.blockMedia] || !model.config[.blockedImages].isEmpty { ListLink(.blockedImages) }
+                }
+                Card {
+                    HStack { Text(tr("Непрозрачность","Opacity")); Spacer(); Text(model.config.opacity,format:.percent).monospacedDigit() }.padding(.top,14)
+                    Slider(value:$model.config.opacity,in:0.15...1,step:0.05).padding(.bottom,12).accessibilityLabel(tr("Непрозрачность","Opacity"))
+                }
+                Note(tr("Удерживайте комментарий, чтобы скопировать текст или скрыть изображение.","Press and hold a comment to copy its text or block an image."))
+            case .media:
+                Card { Switches(panel.flags) }
+                Note(tr("Качество и выбор фотографий доступны в меню ••• на публикации, когда автор разрешает сохранение. Для фото в комментарии удерживайте его.",
+                        "Choose quality and photos in the ••• post menu when downloads are allowed. Press and hold a comment photo to save it."))
+            case .links:
+                Card { Switches(panel.flags) }
+                Note(tr("Время берётся из публикации. Регион определяется по метке TikTok и может отличаться от страны съёмки.",
+                        "Time comes from the post. TikTok’s region label may differ from the filming location."))
+            default: EmptyView()
             }
-        }.animation(.easeInOut(duration:0.22),value:model.config[.reposts])
+        }
+        .animation(.easeInOut(duration:0.21),value:model.config[.reposts])
+        .animation(.easeInOut(duration:0.21),value:model.config[.blockMedia])
+        .confirmationDialog(tr("Удалить историю всех диалогов на этом устройстве?","Clear all saved conversations on this device?"),isPresented:$erase,titleVisibility:.visible) {
+            Button(tr("Удалить","Delete"),role:.destructive) {
+                Task { do { try await TextCache.store.erase() } catch { failed = true } }
+            }
+        }
+        .alert(tr("Не удалось удалить историю","Could not clear history"),isPresented:$failed) { Button("OK") {} }
     }
 }
 
@@ -162,15 +306,15 @@ struct ListLink: View {
     init(_ group: Group) { self.group = group }
     var body: some View {
         NavigationLink { EditList(group:group) } label: {
-            HStack {
+            HStack(spacing:9) {
                 Text(group.title)
                 Spacer()
                 Text("\(model.config[group].count)").foregroundColor(.secondary).monospacedDigit()
-            }
-        }
+                NextArrow()
+            }.foregroundColor(.primary).frame(minHeight:52).contentShape(Rectangle())
+        }.buttonStyle(RowPress())
     }
 }
-
 struct EditList: View {
     @ObservedObject var model = Model.shared
     let group: Group
@@ -191,6 +335,15 @@ struct EditList: View {
                     if [.hiddenTabs,.topTabs,.tabOrder].contains(group) {
                         Text(tr("Введите точные названия вкладок на языке приложения. Чтобы изменить порядок, нажмите «Править».","Enter exact tab titles in the app language. Tap Edit to reorder."))
                     } else { Text(tr("До 500 записей. Регистр не учитывается.","Up to 500 entries. Case insensitive.")) }
+                }
+            }
+            if group == .tabOrder || group == .hiddenTabs {
+                Section {
+                    ForEach(Array(TabLayout.names.enumerated()),id:\.offset) { _,name in
+                        if !values.contains(name) {
+                            Button { model.config[group].append(name) } label: { Label(name,systemImage:"plus.circle") }
+                        }
+                    }
                 }
             }
             Section {

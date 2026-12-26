@@ -6,7 +6,7 @@ sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 target=arm64-apple-ios15.0
 xcodebuild -version
 xcrun --sdk iphoneos clang -fobjc-arc -isysroot "$sdk" -target "$target" -Oz -c Sources/iOS/Entry.m -o build/Entry.o
-SDKROOT="$sdk" xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O -whole-module-optimization -module-name JerkTok \
+SDKROOT="$sdk" xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O -whole-module-optimization -module-name JerkTok -Xcc -DJT_SWIFT=1 -import-objc-header Sources/iOS/JerkTok.h \
   -target "$target" -sdk "$sdk" -emit-library \
   -Xlinker -install_name -Xlinker @rpath/JerkTok.dylib \
   -Xlinker -current_version -Xlinker 1.0.0 -Xlinker -compatibility_version -Xlinker 1.0 \
@@ -25,7 +25,7 @@ cat > dist/JerkTok.framework/Info.plist <<'PLIST'
 <key>CFBundlePackageType</key><string>FMWK</string>
 <key>CFBundleIdentifier</key><string>sg.ghostbase.JerkTok</string>
 <key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>MinimumOSVersion</key><string>15.0</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 </dict></plist>

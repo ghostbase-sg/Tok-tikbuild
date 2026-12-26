@@ -2,84 +2,260 @@ import UIKit
 import SwiftUI
 
 @_cdecl("JerkTokStart")
-public func startJerkTok() {
-    DispatchQueue.main.async { Host.instance.start() }
+public func startJerkTok() { DispatchQueue.main.async { Host.instance.start() } }
+@_cdecl("JerkTokPresent")
+public func showJerkTok() { DispatchQueue.main.async { Host.instance.present() } }
+
+func obj(_ receiver: NSObject?,_ name: String) -> NSObject? { JTValue(receiver,name) as? NSObject }
+func number(_ receiver: NSObject?,_ name: String) -> NSNumber? { obj(receiver,name) as? NSNumber }
+func yes(_ receiver: NSObject?,_ name: String) -> Bool { number(receiver,name)?.boolValue == true }
+func string(_ receiver: NSObject?,_ name: String) -> String? {
+    let v = obj(receiver,name)
+    guard let s = v as? String ?? (v as? NSNumber)?.stringValue, !s.isEmpty else { return nil }
+    return s
+}
+func matches(_ obj: NSObject?,_ name: String) -> Bool {
+    guard let cls = NSClassFromString(name) else { return false }
+    return obj?.isKind(of:cls) == true
 }
 
-@_cdecl("JerkTokPresent")
-public func showJerkTok() {
-    DispatchQueue.main.async { Host.instance.present(in:nil) }
+extension UIView {
+    var presenter: UIViewController? {
+        var item: UIResponder? = self
+        while let current = item {
+            if let vc = current as? UIViewController { return vc }
+            item = current.next
+        }
+        return nil
+    }
+    var displayed: Bool {
+        guard let window, !bounds.isEmpty else { return false }
+        let rect = convert(bounds,to:window)
+        var v: UIView? = self
+        while let a = v {
+            if a.isHidden || a.alpha < 0.02 || (a.clipsToBounds && !a.convert(a.bounds,to:window).intersects(rect)) { return false }
+            v = a.superview
+        }
+        return window.bounds.intersects(rect)
+    }
+    func ancestor<T: UIView>(_ type: T.Type) -> T? {
+        var p = superview
+        while let v = p { if let result = v as? T { return result }; p = v.superview }
+        return nil
+    }
 }
+
+final class Badge: UILabel, JTDecoration {}
+final class Control: UIButton, JTDecoration {}
+final class PanelView: UIView, JTDecoration {}
 
 @MainActor
-final class PreferencesController: UIHostingController<Root> {
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        if isBeingDismissed || presentingViewController == nil { Host.instance.closed(self) }
+final class Effect {
+    var rollback: [() -> Void] = []
+    weak var owner: NSObject?
+    var role = ""
+    var revision = 0
+    var identity: String?
+    var retained: AnyObject?
+    func install(_ view: UIView, in host: UIView) {
+        host.addSubview(view)
+        rollback.append { [weak view] in view?.removeFromSuperview() }
+    }
+    func hide(_ view: UIView) {
+        guard !view.isHidden else { return }
+        view.isHidden = true
+        rollback.append { [weak view] in view?.isHidden = false }
+    }
+    func undo() {
+        revision &+= 1
+        for action in rollback.reversed() { action() }
+        rollback.removeAll()
+        retained = nil
+        identity = nil
+    }
+    func later(_ delay: Double,_ call: @escaping (Effect, NSObject) -> Void) {
+        let version = revision
+        DispatchQueue.main.asyncAfter(deadline:.now()+delay) { [weak self] in
+            guard let self, self.revision == version, let owner = self.owner else { return }
+            call(self,owner)
+        }
     }
 }
 
 @MainActor
-final class Host: NSObject, UIGestureRecognizerDelegate {
+final class Host: NSObject {
     static let instance = Host()
     static var supported: Bool {
         let info = Bundle.main.infoDictionary
         return info?["CFBundleShortVersionString"] as? String == "48.3.0"
             && info?["CFBundleVersion"] as? String == "483034"
+            && NSClassFromString("TTKSettingsViewController") != nil
     }
     private var running = false
-    private let surfaces = NSMapTable<UIWindow,Surface>.weakToStrongObjects()
+    private let effects = NSMapTable<NSObject,Effect>(keyOptions:[.weakMemory,.objectPointerPersonality],valueOptions:.strongMemory)
     weak var presented: UIViewController?
+    weak var post: UIViewController?
+    weak var tabs: UIView?
+    var top: UIViewController? {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+            .first(where:{$0.activationState == .foregroundActive}),
+              var vc = scene.windows.first(where:{$0.isKeyWindow})?.rootViewController else { return nil }
+        while let child = vc.presentedViewController ?? (vc as? UINavigationController)?.visibleViewController
+            ?? (vc as? UITabBarController)?.selectedViewController, child !== vc { vc = child }
+        return vc
+    }
     func start() {
-        guard !running, Bundle.main.bundleURL.pathExtension == "app" else { return }
+        guard !running, Self.supported else { return }
         running = true
-        for event in [UIApplication.didBecomeActiveNotification, UIWindow.didBecomeKeyNotification, UIScene.didActivateNotification] {
-            NotificationCenter.default.addObserver(self,selector:#selector(refresh),name:event,object:nil)
-        }
-        refresh()
+        changed()
+        NotificationCenter.default.addObserver(self,selector:#selector(changed),name:.jtChanged,object:nil)
+        JTConnect({ receiver, role in Host.instance.receive(receiver,role) },
+                  { receiver, action, next in Confirmations.route(receiver,action,next) })
     }
-    private var activeWindows: [UIWindow] {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .filter { $0.activationState == .foregroundActive }
-            .flatMap { $0.windows }.filter { $0.isKeyWindow && $0.windowLevel == .normal && !$0.isHidden }
-    }
-    @objc func refresh() {
-        for window in activeWindows {
-            if let existing = surfaces.object(forKey:window) {
-                existing.configure()
-                continue
-            }
-            let surface = Surface(window)
-            surfaces.setObject(surface,forKey:window)
-            surface.configure()
-            let gesture = UILongPressGestureRecognizer(target:self,action:#selector(open(_:)))
-            gesture.minimumPressDuration = 0.65
-            gesture.numberOfTouchesRequired = 2
-            gesture.cancelsTouchesInView = false
-            gesture.delegate = self
-            window.addGestureRecognizer(gesture)
-        }
-    }
-    func closed(_ controller: UIViewController) {
-        guard presented === controller else { return }
-        presented = nil
-        Visible.source = nil
-        DispatchQueue.main.async { self.refresh() }
-    }
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
-    @objc private func open(_ gesture: UILongPressGestureRecognizer) {
-        if gesture.state == .began { present(in:gesture.view as? UIWindow) }
-    }
-    func present(in source: UIWindow?) {
-        guard presented == nil, let window = source ?? activeWindows.first,
-              var vc = window.rootViewController else { return }
-        while let child = vc.presentedViewController { vc = child }
-        guard !vc.isBeingDismissed, !(vc is UIAlertController) else { return }
-        Visible.source = vc.view
-        let controller = PreferencesController(rootView:Root())
-        controller.modalPresentationStyle = .pageSheet
-        controller.sheetPresentationController?.prefersGrabberVisible = true
+    func present(from parent: UIViewController? = nil) {
+        guard presented == nil, let source = parent ?? top, !(source is UIAlertController) else { return }
+        #if !targetEnvironment(simulator)
+        guard Self.supported else { return }
+        #endif
+        let controller = UIHostingController(rootView:Root())
+        controller.modalPresentationStyle = .fullScreen
         presented = controller
-        vc.present(controller,animated:true)
+        source.present(controller,animated:true)
+    }
+    private func enabled(_ role: String) -> Bool {
+        let c = Model.shared.config
+        switch role {
+        case "post": return c.changesFeed
+        case "commentCell","discussion": return c.changesComments
+        case "cover": return c[.profileStats]
+        case "chat","message": return c.changesChat || ChatLock.any
+        case "privacy": return !c.wantsPrivacy.isEmpty
+        case "tabs": return c[.dock]
+        case "avatar": return c.mine != .system || c.others != .system
+        case "header": return c.customHeader
+        case "replies": return c[.expand]
+        default: return false
+        }
+    }
+    @objc private func changed() {
+        let config = Model.shared.config
+        JTSetUIOptions(config[.noRefresh],config[.stopStories])
+        let visible = effects.keyEnumerator().allObjects.compactMap { $0 as? NSObject }
+        for item in visible {
+            guard let state = effects.object(forKey:item) else { continue }
+            let role = state.role
+            state.undo()
+            if enabled(role) { receive(item,role) }
+        }
+        if let tabs, effects.object(forKey:tabs) == nil { receive(tabs,"tabs") }
+        if let post, effects.object(forKey:post) == nil { receive(post,"post") }
+    }
+    private func retire(_ item: NSObject) {
+        effects.object(forKey:item)?.undo()
+        effects.removeObject(forKey:item)
+        if item === post { post = nil }
+    }
+    func receive(_ item: NSObject,_ role: String) {
+        switch role {
+        case "account":
+            if let uid = string(obj(item,"user"),"userID") { TabLayout.me = uid }
+            if Model.shared.config[.oled] { receive(item,"header") }
+            return
+        case "profile":
+            if yes(item,"isCurrentUser") { TabLayout.me = string(obj(item,"user"),"userID") }
+            if Model.shared.config[.oled] { receive(item,"header") }
+            return
+        case "player": Playback.didPlay(item); return
+        case "settings":
+            if let vc = item as? UIViewController { SettingsRow.install(in:vc) }
+            return
+        case "chatHide": if let vc = item as? UIViewController { ChatLock.hide(vc) }; return
+        case "retire": retire(item); return
+        case "feedCell":
+            if let vc = obj(item,"viewController") as? UIViewController { receive(vc,"post") }
+            return
+        case "postChanged":
+            if item === post { receive(item,"post") }
+            return
+        case "post": post = item as? UIViewController
+        case "tabs": tabs = item as? UIView
+        default: break
+        }
+        guard enabled(role) else { return }
+        if role == "chat", let vc = item as? UIViewController { ChatLock.attach(vc); return }
+        if role == "tabs", let bar = item as? UIView {
+            let frame = TabLayout.signature(bar)
+            if let existing = effects.object(forKey:bar), existing.identity == frame { return }
+        }
+        let state = effects.object(forKey:item) ?? Effect()
+        state.undo()
+        state.owner = item
+        state.role = role
+        effects.setObject(state,forKey:item)
+        if role == "tabs", let bar = item as? UIView { state.identity = TabLayout.signature(bar) }
+        state.later(0) { effect,owner in self.apply(effect,owner,attempt:0) }
+    }
+    private func apply(_ state: Effect,_ item: NSObject,attempt: Int) {
+        let view = item as? UIView ?? (item as? UIViewController)?.viewIfLoaded ?? (state.role == "avatar" ? obj(item,"view") as? UIView:nil)
+        guard let view, view.displayed else {
+            if attempt < 2 { state.later(attempt == 0 ? 0.12:0.36) { self.apply($0,$1,attempt:attempt+1) } }
+            return
+        }
+        switch state.role {
+        case "post": state.feed(item,view)
+        case "commentCell": state.comment(view)
+        case "discussion": state.discussion(item,view)
+        case "replies": Discussion.expand(view)
+        case "cover": state.cover(view)
+        case "tabs": state.layoutTabs(view)
+        case "avatar": state.avatar(view)
+        case "header": state.header(view)
+        case "message": state.message(view)
+        case "privacy": Privacy.visit(view)
+        default: break
+        }
+    }
+}
+
+@MainActor
+enum SettingsRow {
+    private static let id = "sg.ghostbase.JerkTok.row"
+    static func install(in vc: UIViewController) {
+        guard let list = obj(vc,"collectionView") as? UICollectionView else { return }
+        if let existing = list.subviews.first(where:{$0.accessibilityIdentifier == id}) {
+            existing.frame = CGRect(x:16,y:-56,width:max(0,list.bounds.width-32),height:52)
+            return
+        }
+        let row = Control(type:.custom)
+        row.frame = CGRect(x:16,y:-56,width:max(0,list.bounds.width-32),height:52)
+        row.autoresizingMask = .flexibleWidth
+        row.accessibilityIdentifier = id
+        row.accessibilityLabel = "JerkTok"
+        row.backgroundColor = .secondarySystemGroupedBackground
+        row.layer.cornerRadius = 12
+        row.layer.cornerCurve = .continuous
+        let icon = UIImageView(image:UIImage(systemName:"slider.horizontal.3"))
+        let text = UILabel()
+        text.text = "JerkTok"
+        text.font = UIFontMetrics(forTextStyle:.body).scaledFont(for:.systemFont(ofSize:16,weight:.medium))
+        text.adjustsFontForContentSizeCategory = true
+        let arrow = UIImageView(image:UIImage(systemName:"chevron.right",withConfiguration:UIImage.SymbolConfiguration(pointSize:14,weight:.medium)))
+        icon.tintColor = .label
+        arrow.tintColor = .tertiaryLabel
+        let stack = UIStackView(arrangedSubviews:[icon,text,arrow])
+        stack.isUserInteractionEnabled = false
+        stack.alignment = .center
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        icon.setContentHuggingPriority(.required,for:.horizontal)
+        arrow.setContentHuggingPriority(.required,for:.horizontal)
+        row.addSubview(stack)
+        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo:row.leadingAnchor,constant:16),
+            stack.trailingAnchor.constraint(equalTo:row.trailingAnchor,constant:-16),stack.centerYAnchor.constraint(equalTo:row.centerYAnchor)])
+        row.addAction(UIAction { [weak vc] _ in if let vc { Host.instance.present(from:vc) } },for:.touchUpInside)
+        let atTop = list.contentOffset.y <= -list.adjustedContentInset.top + 2
+        list.contentInset.top += 64
+        list.addSubview(row)
+        if atTop { list.setContentOffset(CGPoint(x:list.contentOffset.x,y:-list.adjustedContentInset.top),animated:false) }
     }
 }

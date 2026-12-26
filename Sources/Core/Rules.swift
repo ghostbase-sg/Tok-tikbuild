@@ -3,6 +3,7 @@ import Foundation
 enum JTError: Error { case invalid, tooLarge, missing, unavailable }
 enum Flag: String, CaseIterable, Codable {
     case ghost, profiles, posts, active, read
+    case keepText, exactTime, lockChats, saveMedia, saveAudio, saveImages, date, region, links, pip, copyText, searchComments, blockMedia, noShift
     case ads, live, shop, ai, accounts, reposts, noRefresh, noDouble
     case likeVideo, likeComment, follow, unfollow, repost, comment, send, favorite
     case background, progress, remember, expand, stopStories, profileStats
@@ -11,7 +12,7 @@ enum Flag: String, CaseIterable, Codable {
     case likeCount, commentCount, saveCount, shareCount
 }
 enum Group: String, CaseIterable {
-    case words, tags, authors, exceptions, commentWords, blockedImages, topTabs, hiddenTabs, tabOrder
+    case myHandle, words, tags, authors, exceptions, commentWords, blockedImages, topTabs, hiddenTabs, tabOrder
 }
 enum AvatarStyle: String, Codable, CaseIterable { case system, circle, square, soft, cookie, custom }
 enum LocaleChoice: String, Codable, CaseIterable { case auto, ru, en }
@@ -142,14 +143,12 @@ enum CleanLink {
         }
         return c.url
     }
-    static func postDate(_ url: URL) -> Date? {
-        guard let safe = make(url.absoluteString) else { return nil }
-        let parts = safe.pathComponents
-        guard parts.count >= 3, let last = parts.last, ["video","photo"].contains(parts[parts.count-2]),
-              let id = UInt64(last), last.count == 19 else { return nil }
-        // A heuristically inferred timestamp, never presented as confirmed publication time.
-        let time = Date(timeIntervalSince1970:Double(id >> 32))
-        guard time.timeIntervalSince1970 >= 1451606400, time <= Date() else { return nil }
-        return time
+}
+enum MyPost {
+    static func allowed(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased(),
+              !url.absoluteString.contains("\\"), url.user == nil, url.password == nil, url.port == nil,
+              url.absoluteString.utf8.count <= 8192 else { return false }
+        return ["tiktok.com","tiktokcdn.com","tiktokv.com","tiktokcdn-us.com"].contains { host == $0 || host.hasSuffix("."+$0) }
     }
 }
