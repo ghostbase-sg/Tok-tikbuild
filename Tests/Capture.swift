@@ -201,7 +201,24 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
             if completions > 0 && window.isKeyWindow && window.windowScene?.activationState == .foregroundActive { break }
         }
         if completions == 0 { session.cancel(); fatalError("Loopback session did not return") }
-        try? await Task.sleep(nanoseconds:800_000_000)
+        // The ASWebAuthenticationSession completion can run before the
+        // system sheet finishes dismissing, even when the window is key.
+        // Wait for UIKit itself, without dismissing or overriding anything.
+        guard let root = window.rootViewController else { fatalError("Lost application root") }
+        @MainActor func hostVisible() -> Bool {
+            window.isKeyWindow && window.windowScene?.activationState == .foregroundActive &&
+                window.rootViewController === root && root.presentedViewController == nil &&
+                root.transitionCoordinator == nil && root.viewIfLoaded?.window === window &&
+                root.viewIfLoaded?.displayed == true
+        }
+        for _ in 0..<100 {
+            if hostVisible() {
+                try? await Task.sleep(nanoseconds:100_000_000)
+                if hostVisible() { break }
+            }
+            try? await Task.sleep(nanoseconds:100_000_000)
+        }
+        precondition(hostVisible(),"System callback arrived but UIKit did not restore the initiating controller")
         precondition(completions == 1 && returned,"Unexpected loopback completion")
         precondition(window.isKeyWindow && LoginAccess.shared.currentWindow() === window)
         precondition(!LoginAccess.shared.hasPanel && LoginAccess.shared.attached(to:window))
@@ -261,7 +278,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         guard let scene = window.windowScene else { fatalError("Scene disconnected") }
         let access = LoginAccess.shared
         access.present(over:window)
-        precondition(access.hasPanel && window.isKeyWindow)
+        precondition(access.hasPanel && window.isKeyWindow,"Menu unavailable after the initiating screen reappeared")
         DispatchQueue.main.asyncAfter(deadline:.now()+0.7) {
             precondition(access.panelIsVisible(over:window))
             access.close()

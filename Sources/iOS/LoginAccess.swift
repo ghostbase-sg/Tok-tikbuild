@@ -23,12 +23,22 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
     private let journal = LoginJournal.shared
     var covered: Bool { panel != nil }
     private var autoCheck: DispatchWorkItem?
-    private func detectLogin() {
+    private func detectLogin(remaining: Int = 3) {
         guard panel == nil, !journal.snapshot.recording else { return }
         autoCheck?.cancel()
         let check = DispatchWorkItem { [weak self] in
             guard let self, !self.journal.snapshot.recording,
-                  let window = self.currentWindow(), LoginScene.read(window)?.known == true else { return }
+                  let window = self.currentWindow() else { return }
+            // A key window can become active before UIKit finishes returning
+            // from web authentication. Never assume that activation means the
+            // old sheet is gone. Bound retries to an unfinished presentation.
+            guard let front = LoginScene.foreground(in:window) else { return }
+            if front.transitionCoordinator != nil || front.isBeingDismissed || front.isBeingPresented ||
+               front.viewIfLoaded?.window !== window {
+                if remaining > 0 { self.detectLogin(remaining:remaining-1) }
+                return
+            }
+            guard LoginScene.read(window)?.known == true else { return }
             LoginRecovery.shared.watch(window,explicit:false)
         }
         autoCheck = check
