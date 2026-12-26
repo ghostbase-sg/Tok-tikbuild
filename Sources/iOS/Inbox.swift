@@ -170,11 +170,12 @@ final class ChatLock: NSObject {
         guard context == nil, Self.faceID else { return }
         let request = LAContext()
         context = request
+        let identity = ObjectIdentifier(request)
         request.localizedFallbackTitle = ""
         request.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
             localizedReason:tr("Доступ к этому диалогу","Access this conversation")) { [weak self] ok,_ in
             DispatchQueue.main.async {
-                guard let self, self.context === request else { return }
+                guard let self, self.context.map(ObjectIdentifier.init) == identity else { return }
                 self.context = nil
                 guard ok, self.owner?.viewIfLoaded?.window != nil,
                       UIApplication.shared.applicationState != .background else { return }
@@ -267,7 +268,7 @@ final class ChatLock: NSObject {
             var snapshot = NSDiffableDataSourceSnapshot<Int,Int>()
             snapshot.appendSections([0])
             snapshot.appendItems(Array(entries.indices))
-            ds.apply(snapshot,animatingDifferences:false)
+            ds.apply(snapshot,animatingDifferences:false,completion:nil)
             tableData = ds
             history = panel
         }

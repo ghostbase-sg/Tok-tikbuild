@@ -121,6 +121,14 @@ extension Effect {
         button.frame = CGRect(x:max(0,view.bounds.width-48),y:view.safeAreaInsets.top+55,width:36,height:36)
         install(button,in:view)
     }
+    private func overlayRole(_ view: UIView) -> Flag? {
+        switch NSStringFromClass(type(of:view)) {
+        case "AWEPlayInteractionAuthorUserNameButton": return .author
+        case "AWEPlayInteractionDescriptionLabel","AWEPlayInteractionDescriptionTailLabel": return .description
+        case "AWEPlayInteractionMusicView": return .music
+        default: return Recognition.overlay(Visible.title(view))
+        }
+    }
     private func applyOverlays(_ views:[UIView],_ cell: UIView) {
         let config = Model.shared.config
         if config[.noRefresh], let list = cell.ancestor(UIScrollView.self),
@@ -137,7 +145,7 @@ extension Effect {
                 }
             }
             guard view !== cell, view.bounds.height < cell.bounds.height * 0.5,
-                  let role = Recognition.overlay(Visible.title(view)) else { continue }
+                  let role = overlayRole(view) else { continue }
             if let count = Recognition.counter(for:role) {
                 let close = view.subviews + (view.superview?.subviews ?? []).filter {
                     abs($0.center.x-view.center.x) < 22 && abs($0.frame.minY-view.frame.maxY) < 22

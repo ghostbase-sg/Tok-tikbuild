@@ -112,6 +112,7 @@ enum Media {
         }
         return items
     }
+    private static var exporting: AVAssetExportSession?
     private static var task: Task<Void,Never>?
     private static func export(_ urls:[URL],from view:UIView,preset:String?) {
         guard task == nil else { return }
@@ -123,7 +124,7 @@ enum Media {
         cancel.sizeToFit()
         cancel.layer.cornerRadius = 12
         cancel.center = CGPoint(x:view.bounds.midX,y:view.bounds.midY)
-        cancel.addAction(UIAction { _ in task?.cancel() },for:.touchUpInside)
+        cancel.addAction(UIAction { _ in task?.cancel(); exporting?.cancelExport() },for:.touchUpInside)
         view.addSubview(cancel)
         task = Task { [weak view] in
             var shared = false
@@ -143,11 +144,11 @@ enum Media {
                     session.outputURL = url
                     session.outputFileType = audio ? .m4a:.mp4
                     try Task.checkCancellation()
-                    await withTaskCancellationHandler(operation:{
-                        await withCheckedContinuation { (done: CheckedContinuation<Void,Never>) in
-                            session.exportAsynchronously { done.resume() }
-                        }
-                    },onCancel:{ session.cancelExport() })
+                    exporting = session
+                    await withCheckedContinuation { (done: CheckedContinuation<Void,Never>) in
+                        session.exportAsynchronously { done.resume() }
+                    }
+                    exporting = nil
                     guard session.status == .completed else { throw JTError.unavailable }
                     files = [url]
                 }

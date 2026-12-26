@@ -47,6 +47,25 @@ enum Playback {
     }
 }
 
+@MainActor
+private final class PlayerWatch: NSObject {
+    weak var player: NSObject?
+    weak var root: UIView?
+    weak var bar: UIProgressView?
+    @objc func tick(_ timer:Timer) {
+        guard let player, let bar, root != nil else { timer.invalidate(); return }
+        guard root?.displayed == true, UIApplication.shared.applicationState == .active,
+              let current = number(player,"currentPlaybackTime")?.doubleValue,
+              let duration = number(player,"duration")?.doubleValue, duration > 0,
+              current.isFinite, duration.isFinite else { return }
+        bar.progress = Float(current/duration)
+    }
+    @objc func background() {
+        guard let player, root?.window != nil, yes(player,"isPlaying") else { return }
+        JTBackground(player)
+    }
+}
+
 extension Effect {
     func attachPlayer(_ root: UIView,post: NSObject) {
         let config = Model.shared.config
@@ -58,6 +77,9 @@ extension Effect {
         }
         let position = CGRect(x:15,y:root.bounds.height-root.safeAreaInsets.bottom-38,width:max(1,root.bounds.width-30),height:34)
         if let native {
+            let watch = PlayerWatch()
+            watch.player = native
+            watch.root = root
             if config[.progress] {
                 let progress = UIProgressView(progressViewStyle:.bar)
                 progress.frame = CGRect(x:12,y:position.midY,width:position.width+6,height:3)
@@ -65,24 +87,15 @@ extension Effect {
                 progress.progressTintColor = UIColor(config.accent.color)
                 progress.trackTintColor = .lightGray
                 install(progress,in:root)
-                let clock = Timer.scheduledTimer(withTimeInterval:0.33,repeats:true) { [weak progress,weak native,weak root] timer in
-                    guard let native, let progress, root != nil else { timer.invalidate(); return }
-                    guard root?.displayed == true, UIApplication.shared.applicationState == .active,
-                          let current = number(native,"currentPlaybackTime")?.doubleValue,
-                          let duration = number(native,"duration")?.doubleValue, duration > 0,
-                          current.isFinite, duration.isFinite else { return }
-                    progress.progress = Float(current/duration)
-                }
+                watch.bar = progress
+                let clock = Timer.scheduledTimer(timeInterval:0.33,target:watch,selector:#selector(PlayerWatch.tick(_:)),userInfo:nil,repeats:true)
                 clock.tolerance = 0.06
                 rollback.append { clock.invalidate() }
             }
             if config[.background], yes(native,"isBackgroundPlayEnabled") {
-                let handle = NotificationCenter.default.addObserver(forName:UIApplication.didEnterBackgroundNotification,
-                    object:nil,queue:.main) { [weak native,weak root] _ in
-                    guard let native, root?.window != nil else { return }
-                    JTBackground(native)
-                }
-                rollback.append { NotificationCenter.default.removeObserver(handle) }
+                NotificationCenter.default.addObserver(watch,selector:#selector(PlayerWatch.background),
+                    name:UIApplication.didEnterBackgroundNotification,object:nil)
+                rollback.append { NotificationCenter.default.removeObserver(watch) }
             }
             rollback.append { [weak native] in if Playback.current === native { Playback.restore() } }
         }
