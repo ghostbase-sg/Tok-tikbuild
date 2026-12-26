@@ -64,6 +64,14 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
     private func exerciseDiagnostics() {
         guard let window, window.isKeyWindow, LoginAccess.shared.attached(to:window)
         else { fatalError("Pre-login entry unavailable") }
+        if ProcessInfo.processInfo.arguments.contains("--routing") {
+            Task { @MainActor in
+                await self.exerciseWebSession(in:window)
+                try! "PASS".write(to:self.directory.appendingPathComponent("returned.txt"),
+                                  atomically:true,encoding:.utf8)
+            }
+            return
+        }
         let journal = LoginJournal.shared
         if ProcessInfo.processInfo.arguments.contains("--record") {
             checkSaveControl()
@@ -80,7 +88,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
                     }
                 }
             }
-        } else {
+        } else if ProcessInfo.processInfo.arguments.contains("--recover") {
             journal.snapshotForExport { saved in
                 let document = DiagnosticText(saved)
                 let export = String(decoding:document.bytes,as:UTF8.self)
@@ -95,6 +103,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
                 else { fatalError("Recovery or private export failed") }
                 self.exerciseReturn(in:window)
             }
+        } else {
+            fatalError("Unexpected launch of a second process")
         }
     }
 

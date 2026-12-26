@@ -3,23 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app="$PWD/build/Capture.app"
-mkdir -p "$app" build/previews
+mkdir -p build/previews
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 export SDKROOT="$sdk"
 arch="$(uname -m)"
 target="$arch-apple-ios15.0-simulator"
 id=sg.ghostbase.JerkTokCapture
-# The CLI-built simulator target needs its own simulated application ID.
-# These values never go into the iPhone library or a distribution profile.
-cat > build/Capture.simulated.xcent <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>application-identifier</key><string>SIMULATOR0.$id</string>
-<key>keychain-access-groups</key><array><string>SIMULATOR0.$id</string></array>
-</dict></plist>
-PLIST
-plutil -lint build/Capture.simulated.xcent
 xcrun --sdk iphonesimulator clang -isysroot "$sdk" -target "$target" -fobjc-arc -c Sources/iOS/Entry.m -o build/EntrySim.o
 gtm="$PWD/build/gtm-test/Sources/Core"
 test -f "$gtm/GTMSessionFetcher.m"
@@ -35,17 +24,33 @@ cat > build/Simulator.h <<'HEADER'
 #import "../Sources/iOS/JerkTok.h"
 void JTCheckGoogleTransport(NSInteger code, BOOL match, BOOL transient, NSUInteger delay, void (^ _Nonnull done)(NSInteger));
 HEADER
-xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -sdk "$sdk" -target "$target" \
-  -module-name JerkTok -Xcc -DJT_SWIFT=1 -import-objc-header build/Simulator.h \
-  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker build/Capture.simulated.xcent \
-  Sources/Core/*.swift Sources/iOS/*.swift Tests/Capture.swift build/EntrySim.o "${objects[@]}" \
-  -framework SystemConfiguration -framework Security -framework CFNetwork -lz -o "$app/Capture"
-cat > "$app/Info.plist" <<'PLIST'
+# Two installations of our own simulator executable share a callback scheme.
+# Only their bundle IDs and matching test entitlements differ.
+build_simulator_copy() {
+  local id="$1" app="$2" entitlements="$PWD/build/$1.simulated.xcent"
+  mkdir -p "$app"
+  # The CLI-built simulator target needs its own simulated application ID.
+  # These values never go into the iPhone library or a distribution profile.
+  cat > "$entitlements" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>application-identifier</key><string>SIMULATOR0.$id</string>
+<key>keychain-access-groups</key><array><string>SIMULATOR0.$id</string></array>
+</dict></plist>
+PLIST
+  plutil -lint "$entitlements"
+  xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -sdk "$sdk" -target "$target" \
+    -module-name JerkTok -Xcc -DJT_SWIFT=1 -import-objc-header build/Simulator.h \
+    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$entitlements" \
+    Sources/Core/*.swift Sources/iOS/*.swift Tests/Capture.swift build/EntrySim.o "${objects[@]}" \
+    -framework SystemConfiguration -framework Security -framework CFNetwork -lz -o "$app/Capture"
+  cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>Capture</string>
 <key>CFBundleName</key><string>Capture</string>
-<key>CFBundleIdentifier</key><string>sg.ghostbase.JerkTokCapture</string>
+<key>CFBundleIdentifier</key><string>$id</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.0.0</string>
 <key>CFBundleVersion</key><string>5</string>
@@ -59,7 +64,12 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
 </dict></plist>
 PLIST
-codesign --force --sign - "$app"
+  codesign --force --sign - "$app"
+}
+peer_id=sg.ghostbase.JerkTokCapturePeer
+peer_app="$PWD/build/CapturePeer.app"
+build_simulator_copy "$id" "$app"
+build_simulator_copy "$peer_id" "$peer_app"
 unset SDKROOT
 xcrun simctl list runtimes
 udid="$(xcrun simctl list devices available -j | python3 -c 'import json,sys
@@ -72,10 +82,13 @@ fi
 echo "Testing $udid"
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"
+xcrun simctl install "$udid" "$peer_app"
+peer_root="$(xcrun simctl get_app_container "$udid" "$peer_id" data)/Documents"
 root="$(xcrun simctl get_app_container "$udid" "$id" data)/Documents"
 # The simulator and runner share loopback. Safari gets one fixed redirect to
 # this test process only. No account, OAuth credentials or request logging.
-port_file="$(mktemp)"
+port_file="$PWD/build/loopback.port"
+: > "$port_file"
 python3 - "$port_file" <<'PY' &
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -106,10 +119,22 @@ for n in {1..20}; do
   sleep 0.25
 done
 test -s "$port_file"
+test "$peer_root" != "$root"
+xcrun simctl launch --stdout="$PWD/build/peer.out" --stderr="$PWD/build/peer.err" "$udid" "$peer_id" --routing --port "$(cat "$port_file")"
+for n in {1..70}; do
+  if test -f "$peer_root/returned.txt" || grep -qE 'Fatal error:|Precondition failed|Assertion failed' build/peer.err; then break; fi
+  sleep 1
+done
+if ! grep -q '^PASS' "$peer_root/returned.txt"; then
+  tail -40 build/peer.err
+  exit 1
+fi
+echo "PASS: the second-installed copy received its own system web-session callback"
+xcrun simctl terminate "$udid" "$peer_id"
 # Wait for scene activation before testing a stalled main queue. Keep only the
 # test process's own console output, with no simulator-wide log collection.
 xcrun simctl launch --stdout="$PWD/build/record.out" --stderr="$PWD/build/record.err" "$udid" "$id" --record --port "$(cat "$port_file")"
-for n in {1..165}; do
+for n in {1..195}; do
   if test -f "$root/recorded.txt" || grep -qE 'Fatal error:|Precondition failed|Assertion failed' build/record.err; then break; fi
   sleep 1
 done
@@ -122,7 +147,7 @@ if grep -q 'Unbalanced calls to begin/end appearance transitions' build/record.e
   grep 'Unbalanced calls to begin/end appearance transitions' build/record.err | cut -c 1-300
   exit 1
 fi
-echo "PASS: system web session returned to the simulator app on loopback. Same-window alerts, Safari and WebKit stayed visible."
+echo "PASS: the first-installed copy received its own system web-session callback with both copies installed. Same-window alerts, Safari and WebKit stayed visible."
 echo "PASS: GTMSessionFetcher 3.3.2 offline transport, UIKit, watchdog and recorder"
 xcrun simctl terminate "$udid" "$id"
 xcrun simctl launch --stdout="$PWD/build/recover.out" --stderr="$PWD/build/recover.err" "$udid" "$id" --recover
