@@ -38,6 +38,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
     func sceneDidBecomeActive(_ scene:UIScene) {
         guard !started else { return }
         started = true
+        fputs("Simulator scene active\n", stderr)
         DispatchQueue.main.asyncAfter(deadline:.now()+1) { self.exerciseDiagnostics() }
     }
 
@@ -194,6 +195,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         session.prefersEphemeralWebBrowserSession = true
         precondition(window.isKeyWindow && !LoginAccess.shared.hasPanel)
         precondition(session.start(),"System web authentication session refused to start")
+        fputs("Started local system session\n", stderr)
         for _ in 0..<120 {
             try? await Task.sleep(nanoseconds:200_000_000)
             if completions > 0 && window.isKeyWindow && window.windowScene?.activationState == .foregroundActive { break }
@@ -203,6 +205,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         precondition(completions == 1 && returned,"Unexpected loopback completion")
         precondition(window.isKeyWindow && LoginAccess.shared.currentWindow() === window)
         precondition(!LoginAccess.shared.hasPanel && LoginAccess.shared.attached(to:window))
+        fputs("System session returned once to its initiating window\n", stderr)
     }
 
     // Actual GTMSessionFetcher with controlled HTTP statuses, no OAuth or

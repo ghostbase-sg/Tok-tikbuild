@@ -108,6 +108,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_response(302)
             self.send_header('Location', 'sg.ghostbase.jerktokcapture://complete')
+            print("Local test redirect served", flush=True)
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Content-Length', '0')
         self.end_headers()
@@ -130,11 +131,14 @@ fi
 echo "Starting web authentication in the second-installed copy"
 test "$peer_root" != "$root"
 xcrun simctl launch --stdout="$PWD/build/peer.out" --stderr="$PWD/build/peer.err" "$udid" "$peer_id" --routing --port "$(cat "$port_file")"
-for n in {1..70}; do
+# Let a cold simulator reach its first active scene. The app still has
+# a separate 24-second deadline for receiving the actual callback.
+for n in {1..165}; do
   if test -f "$peer_root/returned.txt" || grep -qE 'Fatal error:|Precondition failed|Assertion failed' build/peer.err; then break; fi
   sleep 1
 done
-if ! grep -q '^PASS' "$peer_root/returned.txt"; then
+if ! test -s "$peer_root/returned.txt" || ! grep -q '^PASS' "$peer_root/returned.txt"; then
+  echo "Missing confirmed return to the second-installed copy"
   tail -40 build/peer.err
   exit 1
 fi
