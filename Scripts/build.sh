@@ -6,8 +6,8 @@ sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 target=arm64-apple-ios15.0
 xcodebuild -version
 xcrun --sdk iphoneos clang -fobjc-arc -isysroot "$sdk" -target "$target" -Oz -c Sources/iOS/Entry.m -o build/Entry.o
-xcrun swiftc -swift-version 5 -parse-as-library -O -whole-module-optimization -module-name JerkTok \
-  -target "$target" -sdk "$sdk" -emit-library -g \
+SDKROOT="$sdk" xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O -whole-module-optimization -module-name JerkTok \
+  -target "$target" -sdk "$sdk" -emit-library \
   -Xlinker -install_name -Xlinker @rpath/JerkTok.dylib \
   -Xlinker -current_version -Xlinker 1.0.0 -Xlinker -compatibility_version -Xlinker 1.0 \
   -Xlinker -headerpad_max_install_names -Xlinker -no_adhoc_codesign \
