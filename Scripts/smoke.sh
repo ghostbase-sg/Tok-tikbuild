@@ -83,6 +83,8 @@ if ! grep -q '^PASS' "$root/recorded.txt"; then
 fi
 if grep -q 'Unbalanced calls to begin/end appearance transitions' build/record.err; then
   echo "UIKit reported an unbalanced appearance transition"
+  grep 'Unbalanced calls to begin/end appearance transitions' build/record.err | cut -c 1-300
+  exit 1
 fi
 echo "PASS: GTMSessionFetcher 3.3.2 offline transport, UIKit, watchdog and recorder"
 xcrun simctl terminate "$udid" "$id"

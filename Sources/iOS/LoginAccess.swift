@@ -120,21 +120,32 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         original = window
         let overlay = AccessWindow(windowScene:scene)
         overlay.windowLevel = UIWindow.Level(rawValue:UIWindow.Level.normal.rawValue + 1)
-        savingControl = RememberLogin.find(in:window)
-        let content = Installation(quick:true,canReturn:target(in:window) != nil,
-                                   canSkipSaving:savingControl != nil)
-        overlay.rootViewController = UIHostingController(rootView:NavigationView { content }.navigationViewStyle(.stack))
         panel = overlay
-        overlay.isHidden = false
+        // A provider or a system sheet may be taking the key window in
+        // this very UIKit event. Don't start a second appearance transition
+        // until that handoff has settled. A cancelled panel stays hidden.
+        DispatchQueue.main.async { [weak self,weak window,weak overlay,weak root] in
+            guard let self, let overlay, self.panel === overlay else { return }
+            guard let window, let root, window === self.original, window.isKeyWindow,
+                  !window.isHidden, window.rootViewController === root,
+                  window.windowScene === overlay.windowScene,
+                  window.windowScene?.activationState == .foregroundActive,
+                  root.transitionCoordinator == nil else { self.close(); return }
+            self.savingControl = RememberLogin.find(in:window)
+            let content = Installation(quick:true,canReturn:self.target(in:window) != nil,
+                                       canSkipSaving:self.savingControl != nil)
+            overlay.rootViewController = UIHostingController(rootView:NavigationView { content }.navigationViewStyle(.stack))
+            overlay.isHidden = false
+        }
     }
     func close() {
         guard let panel else { return }
         self.panel = nil
         original = nil
         savingControl = nil
-        // A provider can take focus in the same run-loop turn in which
-        // UIKit is presenting this window. Remove it from hit-testing
-        // immediately, but finish the appearance transition before hiding.
+        guard !panel.isHidden else { return }
+        // Withdraw hit testing immediately. Hide the window outside
+        // UIKit's synchronous didResignKey notification.
         panel.isUserInteractionEnabled = false
         panel.accessibilityElementsHidden = true
         panel.alpha = 0

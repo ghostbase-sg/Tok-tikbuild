@@ -149,10 +149,11 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             precondition(access.panelIsVisible(over:window))
             access.close()
             precondition(window.isKeyWindow && !access.hasPanel)
-            access.present(over:window)
-            precondition(access.hasPanel && window.isKeyWindow)
             let other = UIWindow(windowScene:scene)
             other.rootViewController = UIViewController()
+            // Handoff in the same event as an immediate reopen.
+            access.present(over:window)
+            precondition(access.hasPanel && !access.panelIsVisible(over:window))
             other.makeKeyAndVisible()
             DispatchQueue.main.asyncAfter(deadline:.now()+0.4) {
                 precondition(other.isKeyWindow && !window.isKeyWindow && !access.hasPanel)
@@ -160,9 +161,20 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                 access.present(over:window)
                 precondition(other.isKeyWindow && !access.hasPanel)
                 window.makeKey()
-                other.isHidden = true
-                precondition(window.isKeyWindow && access.attached(to:window))
-                completion()
+                precondition(access.attached(to:window))
+                // Handoff when the menu is already visible.
+                access.present(over:window)
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.7) {
+                    precondition(access.panelIsVisible(over:window))
+                    other.makeKey()
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.4) {
+                        precondition(other.isKeyWindow && !access.hasPanel)
+                        window.makeKey()
+                        other.isHidden = true
+                        precondition(window.isKeyWindow && access.attached(to:window))
+                        completion()
+                    }
+                }
             }
         }
     }
