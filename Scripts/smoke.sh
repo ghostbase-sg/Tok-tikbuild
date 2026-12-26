@@ -11,7 +11,7 @@ target="$arch-apple-ios15.0-simulator"
 xcrun --sdk iphonesimulator clang -isysroot "$sdk" -target "$target" -fobjc-arc -c Sources/iOS/Entry.m -o build/EntrySim.o
 xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -sdk "$sdk" -target "$target" \
   -module-name JerkTok -Xcc -DJT_SWIFT=1 -import-objc-header Sources/iOS/JerkTok.h \
-  Sources/Core/*.swift Sources/iOS/*.swift Tests/Host.swift build/EntrySim.o -o "$app/Capture"
+  Sources/Core/*.swift Sources/iOS/*.swift Tests/Capture.swift build/EntrySim.o -o "$app/Capture"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
