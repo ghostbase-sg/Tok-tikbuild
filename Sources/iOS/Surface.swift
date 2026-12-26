@@ -88,6 +88,14 @@ final class Surface {
                 }
             }
             decorate(elements,root:root,config:config)
+            if config[.profileStats] { profileStats(elements,root:root) }
+            if config[.stopStories], elements.contains(where:{
+                ($0 is UIButton || $0.isAccessibilityElement) &&
+                ["story","stories","история","истории","close story","закрыть историю"].contains(Visible.key($0))
+            }), let queue = Visible.player(elements)?.1 as? AVQueuePlayer, queue.actionAtItemEnd == .advance {
+                queue.actionAtItemEnd = .pause
+                rollback.append { [weak queue] in if queue?.actionAtItemEnd == .pause { queue?.actionAtItemEnd = .advance } }
+            }
             let discussion = config.changesComments || config[.likeComment] || config[.likeVideo] ?
                 Visible.commentsRoot(elements):nil
             if !config.enabled.isDisjoint(with:Panel.confirm.flags) {
@@ -320,6 +328,41 @@ final class Surface {
             if layer.mask === mask { layer.mask = nil }
             if layer.cornerRadius == 0 { layer.cornerRadius = oldRadius }
             if layer.borderWidth == 0 && border > 0 { layer.borderWidth = border }
+        }
+    }
+    private func profileStats(_ elements:[UIView],root:UIView) {
+        let headings = Set(elements.filter { $0 is UILabel || $0 is UIButton }.map { Visible.key($0) })
+        guard !headings.isDisjoint(with:["followers","подписчики","подписчиков"]),
+              !headings.isDisjoint(with:["following","подписки"]) else { return }
+        for case let cell as UICollectionViewCell in elements where cell.bounds.width > 84 &&
+            cell.bounds.width < root.bounds.width * 0.6 && cell.bounds.height > 100 {
+            let views = Visible.nodes(cell,budget:65)
+            guard views.contains(where:{ $0 is UIImageView && $0.bounds.width > cell.bounds.width * 0.7 }) else { continue }
+            let fields = views.filter { $0 is UILabel || $0.isAccessibilityElement }.map { String(Visible.title($0).prefix(256)) }
+            let stats = Recognition.statistics(fields)
+            guard !stats.isEmpty else { continue }
+            let box = Veil(frame:CGRect(x:4,y:5,width:cell.bounds.width-8,height:CGFloat(stats.count)*18+6))
+            box.isUserInteractionEnabled = false
+            box.backgroundColor = UIColor.black.withAlphaComponent(0.58)
+            box.layer.cornerRadius = 9
+            var y: CGFloat = 3
+            for icon in ["play.fill","heart.fill","bubble.left.fill"] {
+                guard let value = stats[icon] else { continue }
+                let mark = UIImageView(image:UIImage(systemName:icon))
+                mark.frame = CGRect(x:7,y:y+3,width:12,height:12)
+                mark.contentMode = .scaleAspectFit
+                mark.tintColor = .white
+                let text = UILabel(frame:CGRect(x:24,y:y,width:box.bounds.width-29,height:18))
+                text.text = value
+                text.font = .monospacedDigitSystemFont(ofSize:12,weight:.semibold)
+                text.textColor = .white
+                text.adjustsFontSizeToFitWidth = true
+                box.addSubview(mark)
+                box.addSubview(text)
+                y += 18
+            }
+            cell.contentView.addSubview(box)
+            rollback.append { [weak box] in box?.removeFromSuperview() }
         }
     }
 }

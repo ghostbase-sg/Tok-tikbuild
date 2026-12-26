@@ -7,9 +7,9 @@ extension Panel {
         case .privacy: return [.ghost,.profiles,.posts,.active,.read]
         case .feed: return [.ads,.live,.shop,.ai,.accounts,.reposts,.noRefresh,.noDouble]
         case .confirm: return [.likeVideo,.likeComment,.follow,.unfollow,.repost,.comment,.send,.favorite]
-        case .player: return [.progress,.remember,.background]
+        case .player: return [.progress,.remember,.background,.stopStories]
         case .discussion: return [.expand]
-        case .look: return [.dock,.glass,.centered,.noTitles,.oled,.hideTako,.hideSearch,.hideLive]
+        case .look: return [.dock,.glass,.centered,.noTitles,.oled,.hideTako,.hideSearch,.hideLive,.profileStats]
         case .overlays: return [.likes,.comments,.saves,.shares,.author,.description,.music,.likeCount,.commentCount,.saveCount,.shareCount]
         default: return []
         }

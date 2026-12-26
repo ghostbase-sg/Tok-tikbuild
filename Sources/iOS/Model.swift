@@ -24,10 +24,8 @@ final class Model: ObservableObject {
             guard config != oldValue else { return }
             if let data = try? config.encode() { defaults.set(data,forKey:key) }
             rules = FilterRules(config)
-            changed?()
         }
     }
-    var changed: (() -> Void)?
     private(set) var rules: FilterRules
     var ru: Bool {
         config.language == .ru || (config.language == .auto && (Locale.preferredLanguages.first ?? "").hasPrefix("ru"))

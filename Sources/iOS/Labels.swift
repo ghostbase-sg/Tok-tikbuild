@@ -26,6 +26,8 @@ extension Flag {
         case .favorite: return tr("Добавление в избранное","Add to Favorites")
         case .background: return tr("Фоновое воспроизведение","Background audio")
         case .progress: return tr("Постоянная шкала времени","Always show seek bar")
+        case .stopStories: return tr("Пауза между историями","Pause between stories")
+        case .profileStats: return tr("Статистика на обложках","Profile cover stats")
         case .remember: return tr("Запоминать скорость","Remember speed")
         case .expand: return tr("Раскрывать ответы","Expand replies")
         case .dock: return tr("Настроить нижнюю панель","Customize tab bar")

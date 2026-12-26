@@ -17,8 +17,10 @@ struct History: Codable, Equatable {
         typealias Dict = [String:Any]
         guard let root = try JSONSerialization.jsonObject(with:data) as? Dict else { throw JTError.invalid }
         var branch = root
-        for key in ["Direct Messages","Direct Message","Chat History","ChatHistory","Личные сообщения","История чата","История чатов"] {
-            if let nested = branch[key] as? Dict { branch = nested }
+        let names = ["Direct Messages","Direct Message","Chat History","ChatHistory","Личные сообщения","История чата","История чатов"]
+        for _ in 0..<6 {
+            guard let nested = names.lazy.compactMap({ branch[$0] as? Dict }).first else { break }
+            branch = nested
         }
         let plain = DateFormatter()
         plain.locale = Locale(identifier:"en_US_POSIX")
@@ -50,14 +52,34 @@ struct History: Codable, Equatable {
     }
 
     mutating func merge(_ incoming: [String:[LocalMessage]]) throws {
+        struct Stamp: Hashable {
+            let date: Date
+            let sender: String
+            init(_ message: LocalMessage) { date = message.date; sender = message.from }
+        }
         var next = self
         for (thread, additions) in incoming {
             var rows = next.chats[thread, default:[]]
             // Treat equal timestamps and equal texts as a multiset, preserving repeated messages.
             var seen: [LocalMessage:Int] = [:]
-            for old in rows { seen[old, default:0] += 1 }
+            var matches: [Stamp:[Int]] = [:]
+            for (i,old) in rows.enumerated() {
+                seen[old, default:0] += 1
+                matches[Stamp(old),default:[]].append(i)
+            }
             for item in additions {
                 if seen[item,default:0] > 0 { seen[item,default:0] -= 1 }
+                else if item.deleted, let possible = matches[Stamp(item)], possible.count == 1,
+                        let index = possible.first, item.body.isEmpty || item.body == rows[index].body {
+                    if !rows[index].deleted {
+                        rows[index].deleted = true
+                        next.unread.insert(thread)
+                    }
+                }
+                else if !item.deleted, let possible = matches[Stamp(item)], possible.count == 1,
+                        let index = possible.first, rows[index].deleted, rows[index].body == item.body {
+                    continue
+                }
                 else { rows.append(item); next.unread.insert(thread) }
             }
             next.chats[thread] = rows.sorted { $0.date < $1.date }

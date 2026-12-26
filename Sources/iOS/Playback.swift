@@ -21,10 +21,10 @@ struct PlayerSettings: View {
         Form {
             Section {
                 SpeedControl()
-                Switches([.remember,.progress])
+                Switches([.remember,.progress,.stopStories])
             } footer: {
-                Text(tr("Для плеера JerkTok и доступных AVPlayer в ленте. Воспроизведение защищённых и нестандартных плееров не изменяется.",
-                        "For JerkTok and accessible feed AVPlayers. Protected and custom players are left alone."))
+                Text(tr("Скорость и шкала времени работают в JerkTok и с доступными AVPlayer в ленте. Пауза между историями доступна только в системной очереди AVQueuePlayer.",
+                        "Speed and the seek bar apply to JerkTok and accessible feed AVPlayers. Pausing between stories requires a native AVQueuePlayer queue."))
             }
             Section {
                 Switches([.background])

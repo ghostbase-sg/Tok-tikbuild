@@ -23,7 +23,7 @@ final class MediaWorkspace: ObservableObject {
     @Published var busy = false
     @Published var error = false
     @Published var output: SharedFiles?
-    private var export: AVAssetExportSession?
+    @Published private var export: AVAssetExportSession?
     deinit {
         export?.cancelExport()
         let url = folder
@@ -203,7 +203,11 @@ struct AssetPage: View {
                 LibraryPlayer(player:player)
             }
             if workspace.busy {
-                HStack { ProgressView(); Spacer(); Button(tr("Отмена","Cancel")) { workspace.cancel() } }
+                HStack {
+                    ProgressView()
+                    Spacer()
+                    if workspace.canCancel { Button(tr("Отмена","Cancel")) { workspace.cancel() } }
+                }
             } else {
                 Button(tr("Сохранить оригинал","Export original")) { workspace.output = SharedFiles(urls:[url]) }
                 if movie {

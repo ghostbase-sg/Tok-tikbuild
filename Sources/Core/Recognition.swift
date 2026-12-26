@@ -71,6 +71,27 @@ enum Recognition {
         let s = normal(text)
         return s.count <= 14 && s.contains(where:\.isNumber) && s.allSatisfy { $0.isNumber || "kmbмк., тыс".contains($0) }
     }
+    // Accept only labeled quantities. Avoid inferring engagement from unrelated numbers.
+    static func statistics(_ labels: [String]) -> [String:String] {
+        let names = ["views":"play.fill","просмотров":"play.fill","просмотра":"play.fill","просмотр":"play.fill",
+                     "likes":"heart.fill","отметок нравится":"heart.fill","лайков":"heart.fill","лайка":"heart.fill",
+                     "comments":"bubble.left.fill","комментариев":"bubble.left.fill","комментария":"bubble.left.fill"]
+        var stats: [String:String] = [:]
+        for label in labels {
+            for field in normal(label).components(separatedBy:", ") {
+                for (word,symbol) in names {
+                    let value: String
+                    if field.hasSuffix(" " + word) {
+                        value = String(field.dropLast(word.count+1))
+                    } else if field.hasPrefix(word + ": ") {
+                        value = String(field.dropFirst(word.count+2))
+                    } else { continue }
+                    if numeric(value) { stats[symbol] = value }
+                }
+            }
+        }
+        return stats
+    }
 }
 
 extension Settings {
@@ -83,7 +104,8 @@ extension Settings {
         self[.expand] || !self[.commentWords].isEmpty || !self[.blockedImages].isEmpty || opacity < 1
     }
     var needsHost: Bool {
-        changesFeed || changesComments || mine != .system || others != .system || !self[.topTabs].isEmpty ||
+        changesFeed || changesComments || self[.profileStats] || self[.stopStories] ||
+        mine != .system || others != .system || !self[.topTabs].isEmpty ||
         !enabled.isDisjoint(with:[.dock,.oled,.hideTako,.hideSearch,.hideLive,.likeVideo,.likeComment,.follow,
                                   .unfollow,.comment,.send,.repost,.favorite])
     }

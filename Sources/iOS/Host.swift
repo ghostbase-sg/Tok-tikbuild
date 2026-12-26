@@ -64,7 +64,7 @@ final class Host: NSObject, UIGestureRecognizerDelegate {
         guard presented === controller else { return }
         presented = nil
         Visible.source = nil
-        refresh()
+        DispatchQueue.main.async { self.refresh() }
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
     @objc private func open(_ gesture: UILongPressGestureRecognizer) {

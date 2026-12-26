@@ -152,6 +152,12 @@ struct AppearanceView: View {
                 Switches([.hideTako,.hideSearch,.hideLive])
                 ListLink(.topTabs)
             } header: { Text(tr("Верхняя панель","Header")) }
+            Section {
+                Switches([.profileStats])
+            } footer: {
+                Text(tr("Только подписанные значения, которые уже доступны в ячейках профиля.",
+                        "Shows labeled counts already available in profile cells."))
+            }
         }
         .animation(.easeInOut(duration:0.2),value:model.config[.dock])
         .animation(.easeInOut(duration:0.2),value:own)

@@ -5,7 +5,7 @@ enum Flag: String, CaseIterable, Codable {
     case ghost, profiles, posts, active, read
     case ads, live, shop, ai, accounts, reposts, noRefresh, noDouble
     case likeVideo, likeComment, follow, unfollow, repost, comment, send, favorite
-    case background, progress, remember, expand
+    case background, progress, remember, expand, stopStories, profileStats
     case dock, glass, centered, noTitles, oled, hideTako, hideSearch, hideLive
     case likes, comments, saves, shares, author, description, music
     case likeCount, commentCount, saveCount, shareCount
@@ -124,7 +124,7 @@ enum CleanLink {
         "is_from_webapp","is_copy_url","sender_device","sender_web_id","sender_id","share_app_id",
         "share_item_id","share_link_id","share_iid","share_author_id","_r","_t","tt_from",
         "ttclid","fbclid","gclid","igshid","social_share_type","timestamp","sec_user_id",
-        "refer","referer_url","referer_video_id","enter_from","source","lang","ug_btm"
+        "refer","referer_url","referer_video_id","enter_from","ug_btm"
     ]
     static func make(_ input: String) -> URL? {
         let s = input.trimmingCharacters(in: .whitespacesAndNewlines)
