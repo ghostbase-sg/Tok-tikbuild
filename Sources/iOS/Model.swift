@@ -34,7 +34,8 @@ final class Model: ObservableObject {
     }
     func t(_ ru: String,_ en: String) -> String { self.ru ? ru : en }
     init() {
-        let c = defaults.data(forKey:key).flatMap { try? Settings.decode($0) } ?? Settings()
+        var c = defaults.data(forKey:key).flatMap { try? Settings.decode($0) } ?? Settings()
+        if !c[.remember] { c.speed = 1 }
         config = c
         rules = FilterRules(c)
     }

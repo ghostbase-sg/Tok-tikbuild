@@ -55,6 +55,7 @@ final class Host: NSObject, UIGestureRecognizerDelegate {
               var vc = window.rootViewController else { return }
         while let child = vc.presentedViewController { vc = child }
         guard !vc.isBeingDismissed, !(vc is UIAlertController) else { return }
+        Visible.source = vc.view
         let controller = UIHostingController(rootView:Root())
         controller.modalPresentationStyle = .pageSheet
         controller.sheetPresentationController?.prefersGrabberVisible = true
