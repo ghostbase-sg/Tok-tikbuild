@@ -102,7 +102,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = nav
         nav.pushViewController(child,animated:false)
         DispatchQueue.main.asyncAfter(deadline:.now()+0.6) {
-            func route(_ from: UIViewController,_ to: UIViewController) -> LoginReturn? {
+            @MainActor func route(_ from: UIViewController,_ to: UIViewController) -> LoginReturn? {
                 LoginReturn.resolve(from:from,in:window) { $0 === from && $1 === to }
             }
             precondition(!LoginAccess.shared.canReturn(in:window))
