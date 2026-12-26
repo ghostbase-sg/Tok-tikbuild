@@ -4,7 +4,9 @@ import Combine
 
 // Only these event names and bounded numbers can reach disk or a shared report.
 // There is deliberately no log(String), notification payload, URL or error description.
-final class LoginJournal: ObservableObject {
+// Mutable recorder state is confined to queue. Only the immutable snapshot
+// crosses to the main actor. Network and timer handlers run on that same queue.
+final class LoginJournal: ObservableObject, @unchecked Sendable {
     static let shared = LoginJournal()
 
     enum Signal: String, Codable {
@@ -40,7 +42,7 @@ final class LoginJournal: ObservableObject {
         }
     }
 
-    @Published private(set) var snapshot = Snapshot()
+    @MainActor @Published private(set) var snapshot = Snapshot()
     private let queue = DispatchQueue(label:"sg.ghostbase.JerkTok.diagnostics",qos:.utility)
     private let probeQueue = DispatchQueue(label:"sg.ghostbase.JerkTok.probes",qos:.utility)
     private var state = Snapshot()

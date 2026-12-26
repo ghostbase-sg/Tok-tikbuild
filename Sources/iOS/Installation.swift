@@ -232,8 +232,8 @@ struct Installation: View {
         .navigationTitle(tr("Установка и вход","Installation and sign-in"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if quick {
-                ToolbarItem(placement:.cancellationAction) {
+            ToolbarItem(placement:.cancellationAction) {
+                if quick {
                     Button(tr("Закрыть","Close")) { LoginAccess.shared.close() }
                 }
             }
