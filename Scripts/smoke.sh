@@ -33,7 +33,7 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>sg.ghostbase.JerkTokCapture</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleVersion</key><string>4</string>
 <key>MinimumOSVersion</key><string>15.0</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
 <key>UIDeviceFamily</key><array><integer>1</integer></array>
@@ -55,7 +55,14 @@ echo "Testing $udid"
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"
 root="$(xcrun simctl get_app_container "$udid" "$id" data)/Documents"
-xcrun simctl launch "$udid" "$id"
+xcrun simctl launch "$udid" "$id" --record
+for n in {1..48}; do
+  if test -f "$root/recorded.txt"; then break; fi
+  sleep 1
+done
+grep -q '^PASS' "$root/recorded.txt"
+xcrun simctl terminate "$udid" "$id"
+xcrun simctl launch "$udid" "$id" --recover
 for n in {1..60}; do
   if test -f "$root/result.txt"; then
     cat "$root/result.txt"

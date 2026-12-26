@@ -25,7 +25,49 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene:UIScene,willConnectTo session:UISceneSession,options connectionOptions:UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         window = UIWindow(windowScene:scene)
-        next()
+        LoginAccess.shared.install()
+        window?.rootViewController = UIHostingController(rootView:Root(page:.prefs))
+        window?.makeKeyAndVisible()
+        DispatchQueue.main.asyncAfter(deadline:.now()+1.5) { self.exerciseDiagnostics() }
+    }
+
+    // Exercise the real recorder twice across a simctl termination. The stall
+    // below is confined to this Simulator test process.
+    private func exerciseDiagnostics() {
+        guard let window, window.isKeyWindow, LoginAccess.shared.attached(to:window)
+        else { fatalError("Pre-login entry unavailable") }
+        let journal = LoginJournal.shared
+        if ProcessInfo.processInfo.arguments.contains("--record") {
+            LoginAccess.shared.present(over:window)
+            precondition(LoginAccess.shared.hasPanel)
+            LoginAccess.shared.close()
+            precondition(window.isKeyWindow && LoginAccess.shared.attached(to:window))
+            journal.begin()
+            DispatchQueue.main.asyncAfter(deadline:.now()+2.3) {
+                Thread.sleep(forTimeInterval:9.5)
+                DispatchQueue.main.asyncAfter(deadline:.now()+1.5) {
+                    let current = journal.snapshot
+                    let codes = current.entries.map(\.code)
+                    guard current.recording, !current.diskError,
+                          codes.contains(.keychainReadback), codes.contains(.mainDelayed),
+                          codes.contains(.mainRecovered), journal.persisted(current.entries) else {
+                        fatalError("Recording or main-thread stall detection failed: \(codes)")
+                    }
+                    try! "PASS".write(to:self.directory.appendingPathComponent("recorded.txt"),atomically:true,encoding:.utf8)
+                }
+            }
+        } else {
+            journal.snapshotForExport { saved in
+                let document = DiagnosticText(saved)
+                let export = String(decoding:document.bytes,as:UTF8.self)
+                guard !saved.recording, saved.entries.last?.code == .recoveredAfterRelaunch,
+                      journal.persisted(saved.entries), export.contains("mainDelayed"),
+                      export.contains("keychainReadback"), !export.contains(Bundle.main.bundleIdentifier!),
+                      !export.contains("SIMULATOR0"), !export.contains("://"), !export.contains("@")
+                else { fatalError("Recovery or private export failed") }
+                self.next()
+            }
+        }
     }
     private func next() {
         guard let window else { return }
@@ -38,7 +80,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                 case .success(privateGroup:true,prefixChanged:false): status = "PASS"
                 default: status = "FAIL"
                 }
-                let report = "\(status) · production settings rendered\nSimulator Keychain · \(result)"
+                let report = "\(status) · production settings rendered, stall recorded, log recovered after relaunch and exported\nSimulator Keychain · \(result)"
                 try? report.write(to:path,atomically:true,encoding:.utf8)
             }
             return

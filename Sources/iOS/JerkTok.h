@@ -9,6 +9,7 @@ typedef void (^JTEvent)(NSObject *receiver, NSString *event);
 @end
 typedef void (^JTDecision)(NSObject *receiver, NSString *action, JTContinuation *next);
 void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide);
+NSUInteger JTBoundCount(void);
 id _Nullable JTValue(NSObject * _Nullable receiver, NSString *field);
 NSIndexPath * _Nullable JTCommentIndex(NSObject *manager, NSObject *comment);
 BOOL JTReadInboxRow(NSObject *viewModel, NSObject *row);

@@ -1,19 +1,21 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import Security
 
 // Only a user-initiated test. The query always includes a new random account and
 // our own service name. No enumeration, explicit access group, sync or login data.
 enum LocalKeychain {
+    enum Phase: String { case add, read, delete, verify }
     enum Result {
         case success(privateGroup: Bool?, prefixChanged: Bool)
-        case failure(OSStatus)
+        case failure(OSStatus,Phase)
 
         var summary: String {
             switch self {
-            case let .failure(code):
+            case let .failure(code,_):
                 return tr("Ошибка связки ключей","Keychain error") + " (\(code))"
             case .success(_,true):
-                return tr("Запись и чтение работают. Префикс в Info.plist отличается от префикса группы приложения.",
+                return tr("Запись и чтение работают. Префикс в Info.plist отличается от префикса связки ключей.",
                           "Read and write succeeded. The prefix in Info.plist differs from the app group prefix.")
             case .success(true,false):
                 return tr("Запись, чтение и удаление в группе этой установки работают.",
@@ -40,7 +42,7 @@ enum LocalKeychain {
         add[kSecValueData as String] = marker
         add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let added = SecItemAdd(add as CFDictionary,nil)
-        guard added == errSecSuccess else { return .failure(added) }
+        guard added == errSecSuccess else { return .failure(added,.add) }
 
         var query = identity
         query[kSecReturnAttributes as String] = true
@@ -49,10 +51,10 @@ enum LocalKeychain {
         var output: CFTypeRef?
         let read = SecItemCopyMatching(query as CFDictionary,&output)
         let removed = SecItemDelete(identity as CFDictionary)
-        guard removed == errSecSuccess else { return .failure(removed) }
-        guard read == errSecSuccess else { return .failure(read) }
+        guard removed == errSecSuccess else { return .failure(removed,.delete) }
+        guard read == errSecSuccess else { return .failure(read,.read) }
         guard let item = output as? [String:Any], item[kSecValueData as String] as? Data == marker
-        else { return .failure(errSecDecode) }
+        else { return .failure(errSecDecode,.verify) }
         guard let group = item[kSecAttrAccessGroup as String] as? String,
               let id = Bundle.main.bundleIdentifier, let dot = group.firstIndex(of:".")
         else { return .success(privateGroup:nil,prefixChanged:false) }
@@ -63,32 +65,150 @@ enum LocalKeychain {
     }
 }
 
+struct DiagnosticText: FileDocument {
+    static var readableContentTypes: [UTType] { [.plainText] }
+    let bytes: Data
+    init(_ snapshot: LoginJournal.Snapshot) { bytes = Data(snapshot.text.utf8) }
+    init(configuration: ReadConfiguration) throws { throw CocoaError(.fileReadUnsupportedScheme) }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents:bytes)
+    }
+}
+
 struct Installation: View {
+    var quick = false
+    var canReturn = false
+    @ObservedObject private var journal = LoginJournal.shared
     @State private var checking = false
+    @State private var audit: InstallationAudit?
     @State private var result: LocalKeychain.Result?
+    @State private var exporting = false
+    @State private var document: DiagnosticText?
+    @State private var confirm = false
+    @State private var error: String?
     private let actual = Bundle.main.bundleIdentifier
     private let requested = Bundle.main.infoDictionary?["JerkTokInstallID"] as? String
-    private var schemes: Int {
-        let types = Bundle.main.infoDictionary?["CFBundleURLTypes"] as? [[String:Any]]
-        return (types ?? []).reduce(0) { $0 + (($1["CFBundleURLSchemes"] as? [String])?.count ?? 0) }
+
+    private var recording: Bool { journal.snapshot.recording }
+    private var hasLog: Bool { !journal.snapshot.entries.isEmpty }
+    private var recordTitle: String {
+        if recording { return tr("Остановить запись","Stop recording") }
+        return hasLog ? tr("Записать заново","Replace recording") : tr("Начать запись","Start recording")
+    }
+    private func start() {
+        journal.begin()
+        if quick { LoginAccess.shared.close() }
+    }
+    private func export() {
+        journal.snapshotForExport { copy in
+            document = DiagnosticText(copy)
+            exporting = true
+        }
+    }
+    @ViewBuilder private var journalSection: some View {
+        Section {
+            if let last = journal.snapshot.entries.last {
+                HStack {
+                    Circle().fill(recording ? Color.red : Color.secondary).frame(width:8,height:8)
+                    Text(recording ? tr("Идёт запись","Recording") : tr("Журнал готов","Log available"))
+                    Spacer()
+                    Text("+\(last.seconds) " + tr("с","s")).monospacedDigit().foregroundColor(.secondary)
+                }
+                if journal.snapshot.entries.contains(where:{ $0.code == .recoveredAfterRelaunch }) {
+                    Text(tr("Сохранились события до прерывания предыдущего запуска.",
+                            "Events from the interrupted run are available.")).font(.footnote)
+                }
+            }
+            Button {
+                if recording { journal.stop() }
+                else if hasLog { confirm = true }
+                else { start() }
+            } label: { Label(recordTitle,systemImage:recording ? "stop.circle":"record.circle") }
+            if hasLog {
+                Button(action:export) {
+                    Label(tr("Сохранить журнал в Файлы","Save log to Files"),systemImage:"square.and.arrow.up")
+                }
+                if !recording {
+                    Button(tr("Удалить журнал","Delete log"),role:.destructive) { journal.erase() }
+                }
+            }
+            if journal.snapshot.diskError {
+                Text(tr("Хранилище недоступно. Экспортируйте журнал до закрытия приложения.",
+                        "Storage unavailable. Export before closing the app.")).foregroundColor(.orange).font(.footnote)
+            }
+        } header: {
+            Text(tr("Диагностика входа","Sign-in diagnostics"))
+        } footer: {
+            Text(tr("Запустите запись и повторите вход. Чтобы открыть этот экран во время загрузки, удерживайте два пальца 1,5 секунды. Если приложение не отвечает, откройте его заново и повторите жест.",
+                    "Start recording and try signing in. Hold two fingers for 1.5 seconds to open this screen while loading. If the app stops responding, relaunch it and repeat the gesture."))
+        }
+        .confirmationDialog(tr("Заменить предыдущую запись?","Replace the previous recording?"),
+                            isPresented:$confirm,titleVisibility:.visible) {
+            Button(tr("Начать заново","Start over"),role:.destructive) { start() }
+            Button(tr("Отмена","Cancel"),role:.cancel) {}
+        }
+    }
+
+    private func checkRow(_ title: String,_ value: Bool?) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(value.map { $0 ? tr("Да","Yes"):tr("Нет","No") } ?? "—")
+                .foregroundColor(.secondary)
+        }
+    }
+    @ViewBuilder private var config: some View {
+        Section {
+            if let a = audit {
+                HStack {
+                    Text(tr("Входящие схемы","Incoming schemes")); Spacer()
+                    Text("\(a.count) / 49").monospacedDigit().foregroundColor(.secondary)
+                }
+                checkRow(tr("Схема Google","Google callback"),a.google)
+                checkRow(tr("Схема Facebook","Facebook callback"),a.facebook)
+                checkRow(tr("ID совпадает с настройкой Google","ID matches Google configuration"),a.googleBundle)
+                checkRow(tr("Вход с Apple указан в подписи","Apple sign-in declared"),a.apple)
+                checkRow(tr("Подпись относится к этому ID","Signature matches ID"),a.signingID)
+                checkRow(tr("Префикс совпадает","Prefix matches"),a.prefix)
+                checkRow(tr("Общий контейнер указан в подписи","Shared container declared"),a.sharedContainer)
+            } else { ProgressView() }
+        } header: {
+            Text(tr("Конфигурация","Configuration"))
+        } footer: {
+            Text(tr("Прочерк означает, что сведения недоступны. Регистрация схем и наличие разрешения в подписи не гарантируют вход. Если обе копии принимают одну ссылку, iOS может открыть другую копию.",
+                    "A dash means unavailable. Registered callbacks and declared capabilities cannot confirm sign-in. If both copies handle the same link, iOS may open the other app."))
+        }
+        Section {
+            VStack(alignment:.leading,spacing:6) {
+                Text("Bundle ID").font(.footnote).foregroundColor(.secondary)
+                Text(actual ?? "—").font(.body.monospaced()).textSelection(.enabled)
+            }
+            if let requested, actual != requested {
+                VStack(alignment:.leading,spacing:6) {
+                    Text(tr("При подписании ID изменён. В пакете был указан","The signer changed the ID. The package specified"))
+                    Text(requested).font(.footnote.monospaced()).textSelection(.enabled)
+                }
+            }
+        } footer: {
+            Text(tr("Для обновлений сохраняйте тот же Bundle ID и команду разработчика.",
+                    "Keep the same bundle ID and development team for updates."))
+        }
     }
     var body: some View {
         Form {
-            Section {
-                VStack(alignment:.leading,spacing:6) {
-                    Text("Bundle ID").font(.footnote).foregroundColor(.secondary)
-                    Text(actual ?? "—").font(.body.monospaced()).textSelection(.enabled)
-                }
-                if let requested, actual != requested {
-                    VStack(alignment:.leading,spacing:6) {
-                        Text(tr("При подписании ID изменён. В пакете был указан","The signer changed the ID. The package specified"))
-                        Text(requested).font(.footnote.monospaced()).textSelection(.enabled)
+            if quick && canReturn {
+                Section {
+                    Button(tr("Вернуться к выбору способа входа","Back to sign-in methods")) {
+                        if !LoginAccess.shared.returnToChoice() {
+                            error = tr("Экран изменился. Откройте меню заново.","The screen changed. Open this menu again.")
+                        }
                     }
+                } footer: {
+                    Text(tr("Будет закрыт текущий шаг входа. Несохранённый ввод может пропасть.",
+                            "This closes the current sign-in step. Unsaved input may be lost."))
                 }
-            } footer: {
-                Text(tr("Для обновлений сохраняйте тот же Bundle ID и команду разработчика.",
-                        "Keep the same bundle ID and development team for updates."))
             }
+            journalSection
             Section {
                 Button {
                     checking = true
@@ -104,19 +224,34 @@ struct Installation: View {
                 }.disabled(checking)
                 if let result { Text(result.summary).font(.subheadline) }
             } footer: {
-                Text(tr("JerkTok создаёт и удаляет случайную тестовую запись. Проверка не затрагивает пароли или сеансы TikTok и не подтверждает вход.",
-                        "JerkTok creates and removes a random test item. This leaves TikTok passwords and sessions untouched and cannot verify sign-in."))
+                Text(tr("При проверке и записи JerkTok создаёт и удаляет свою случайную запись. Журнал содержит только коды состояний, ошибок и время от старта. Без ввода, ссылок, идентификаторов и токенов. Запись длится до 3 минут.",
+                        "Checks and recordings create and remove one random test item. Only state and error codes and elapsed time are logged for up to 3 minutes. No input, URLs, identifiers or tokens."))
             }
-            Section {
-                Label(tr("Вход в отдельную копию","Signing in to a separate copy"),systemImage:"person.crop.circle")
-                Text(tr("Для первого входа выберите почту или телефон в самом приложении. Если TikTok предлагает код, введите его там же.",
-                        "For the first sign-in, choose email or phone in the app. If TikTok offers a code, enter it there."))
-                Text(schemes == 0
-                    ? tr("Входящие URL-схемы отключены. После входа через другое приложение возврат в эту копию может не работать.",
-                         "Incoming URL schemes are turned off. Sign-in through another app may not return to this copy.")
-                    : tr("Если обе копии принимают одну URL-схему, iOS может открыть другую копию.",
-                         "If both copies register the same URL scheme, iOS may open the other copy."))
-            }.font(.subheadline)
-        }.navigationTitle(tr("Установка и вход","Installation and sign-in"))
+            config
+        }
+        .navigationTitle(tr("Установка и вход","Installation and sign-in"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if quick {
+                ToolbarItem(placement:.cancellationAction) {
+                    Button(tr("Закрыть","Close")) { LoginAccess.shared.close() }
+                }
+            }
+        }
+        .onAppear {
+            journal.restore()
+            DispatchQueue.global(qos:.utility).async {
+                let current = InstallationAudit.read()
+                DispatchQueue.main.async { audit = current }
+            }
+        }
+        .fileExporter(isPresented:$exporting,document:document,contentType:.plainText,
+                      defaultFilename:"JerkTok-4-login") { outcome in
+            if case .failure = outcome { error = tr("Не удалось сохранить файл.","Could not save the file.") }
+        }
+        .alert(tr("Установка и вход","Installation and sign-in"),isPresented:Binding(
+            get:{ error != nil },set:{ if !$0 { error = nil } })) {
+                Button("OK") {}
+        } message: { Text(error ?? "") }
     }
 }

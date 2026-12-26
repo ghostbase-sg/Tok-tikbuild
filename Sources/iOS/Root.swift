@@ -31,7 +31,7 @@ extension Panel {
         case .media: return "аудио фото обложка качество видео audio photo cover quality video"
         case .inbox: return "face id время история удалённые антиудаление date time deleted anti-delete"
         case .discussion: return "поиск прозрачность копировать search opacity copy"
-        case .prefs: return "импорт экспорт сброс язык установка вход авторизация связка ключей import export reset language login sign-in installation bundle id keychain"
+        case .prefs: return "импорт экспорт сброс язык установка вход авторизация связка ключей диагностика журнал import export reset language login sign-in installation bundle id keychain diagnostics log"
         case .player: return "pip скорость картинка в картинке speed"
         case .privacy: return "приватность невидимка онлайн privacy online"
         default: return ""
@@ -160,7 +160,7 @@ struct MainPage: View {
                     link(.links)
                     link(.prefs,value:model.config.language == .auto ? tr("Авто","Auto"):model.config.language.rawValue.uppercased())
                 }
-                Text("JerkTok 1.0.0  ·  " + tr("Сборка 3","Build 3"))
+                Text("JerkTok 1.0.0  ·  " + tr("Сборка 4","Build 4"))
                     .font(.footnote.monospacedDigit()).foregroundColor(.secondary).frame(maxWidth:.infinity)
             } else {
                 let hits = Panel.allCases.filter { panel in

@@ -107,7 +107,16 @@ final class Host: NSObject {
         return vc
     }
     func start() {
+        // The guest sign-in screen can be reached before the settings class loads.
+        // Keep the diagnostic gesture available even if a signer rewrote the version.
+        if Bundle.main.infoDictionary?["JerkTokInstallID"] != nil || Self.supported {
+            LoginAccess.shared.install()
+        }
         guard !running, Self.supported else { return }
+        // Defer a clean install until activation. Existing chat locks must be in
+        // place before their first view appears, including on a deep-link launch.
+        if UIApplication.shared.applicationState != .active,
+           !ChatLock.any, Model.shared.config == Settings() { return }
         running = true
         changed()
         NotificationCenter.default.addObserver(self,selector:#selector(changed),name:.jtChanged,object:nil)

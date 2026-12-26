@@ -90,6 +90,7 @@ BOOL JTPlaybackRate(NSObject *receiver, double rate) {
 
 static NSSet<NSString *> *activeRoles;
 static NSMutableSet<NSValue *> *installed;
+NSUInteger JTBoundCount(void) { return installed.count; }
 
 // The dispatch table is deliberately closed. Never replace an inherited UIKit method.
 static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent update, JTDecision decide) {
