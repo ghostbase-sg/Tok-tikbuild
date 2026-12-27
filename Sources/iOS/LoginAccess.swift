@@ -24,11 +24,53 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
     private let journal = LoginJournal.shared
     var covered: Bool { panel != nil }
     private var autoCheck: DispatchWorkItem?
+    private var automatic = false
+    private var monitoring = false
+    private var trackingFocus = false
+
+    // Keep an idle installation out of text entry and provider notifications.
+    // A manually opened panel only needs to know when to yield focus.
+    func observationChanged() {
+        guard installed else { return }
+        let observe = automatic || journal.snapshot.recording || LoginRecovery.shared.watching
+        if monitoring != observe {
+            monitoring = observe
+            GoogleProfile.shared.setMonitoring(observe)
+        }
+        let needsFocus = observe || panel != nil
+        if trackingFocus != needsFocus {
+            trackingFocus = needsFocus
+            observeEvents([UITextField.textDidBeginEditingNotification,UITextView.textDidBeginEditingNotification],
+                          enabled:needsFocus)
+        }
+        if !automatic || panel != nil || journal.snapshot.recording {
+            autoCheck?.cancel()
+            autoCheck = nil
+        }
+    }
+
+    private func observeEvents(_ events: [Notification.Name], enabled: Bool) {
+        let center = NotificationCenter.default
+        for event in events {
+            if enabled { center.addObserver(self,selector:#selector(changed(_:)),name:event,object:nil) }
+            else { center.removeObserver(self,name:event,object:nil) }
+        }
+    }
+    private func applyPreference() {
+        let enabled = Model.shared.config[.monitorLogin]
+        guard automatic != enabled else { return }
+        automatic = enabled
+        observeEvents([UITextField.textDidEndEditingNotification,UITextView.textDidEndEditingNotification,
+                       UIResponder.keyboardDidHideNotification],enabled:enabled)
+        if !enabled { LoginRecovery.shared.stopAutomaticWatch() }
+        observationChanged()
+        if enabled { detectLogin() }
+    }
     private func detectLogin(remaining: Int = 3) {
-        guard panel == nil, !journal.snapshot.recording else { return }
+        guard automatic, panel == nil, !journal.snapshot.recording else { return }
         autoCheck?.cancel()
         let check = DispatchWorkItem { [weak self] in
-            guard let self, !self.journal.snapshot.recording,
+            guard let self, self.automatic, !self.journal.snapshot.recording,
                   let window = self.currentWindow() else { return }
             // A key window can become active before UIKit finishes returning
             // from web authentication. Never assume that activation means the
@@ -49,37 +91,33 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
     func install() {
         guard !installed else { return }
         installed = true
-        GoogleProfile.shared.install()
-        let center = NotificationCenter.default
-        for event in [UIWindow.didBecomeKeyNotification,UIWindow.didResignKeyNotification,
-                      UIWindow.didBecomeHiddenNotification,UIScene.willDeactivateNotification,
-                      UIScene.didDisconnectNotification,UIApplication.didBecomeActiveNotification,
-                      UIApplication.willResignActiveNotification,UIApplication.didEnterBackgroundNotification,
-                      UITextField.textDidBeginEditingNotification,UITextView.textDidBeginEditingNotification,
-                      UITextField.textDidEndEditingNotification,UITextView.textDidEndEditingNotification,
-                      UIResponder.keyboardDidHideNotification,UIApplication.didReceiveMemoryWarningNotification] {
-            center.addObserver(self,selector:#selector(changed(_:)),name:event,object:nil)
-        }
+        observeEvents([UIWindow.didBecomeKeyNotification,UIWindow.didResignKeyNotification,
+                       UIWindow.didBecomeHiddenNotification,UIScene.willDeactivateNotification,
+                       UIScene.didDisconnectNotification,UIApplication.didBecomeActiveNotification,
+                       UIApplication.willResignActiveNotification,UIApplication.didEnterBackgroundNotification,
+                       UIApplication.didReceiveMemoryWarningNotification,.jtChanged],enabled:true)
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             for window in scene.windows where window.isKeyWindow { attach(to:window) }
         }
         journal.restore()
-        detectLogin()
+        applyPreference()
+        observationChanged()
     }
     @objc private func changed(_ note: Notification) {
         switch note.name {
+        case .jtChanged: applyPreference()
         case UIWindow.didBecomeKeyNotification:
             if let window = note.object as? UIWindow, window.windowLevel == .normal {
                 attach(to:window)
                 detectLogin()
             }
         case UIWindow.didResignKeyNotification,UIWindow.didBecomeHiddenNotification:
-            guard let window = note.object as? UIWindow, !(window is AccessWindow),
+            guard trackingFocus, let window = note.object as? UIWindow, !(window is AccessWindow),
                   window === original || window.gestureRecognizers?.contains(where:{ $0 is AccessPress }) == true
             else { return }
             leave(window,disconnecting:window.isHidden)
         case UIScene.willDeactivateNotification,UIScene.didDisconnectNotification:
-            guard let scene = note.object as? UIWindowScene else { return }
+            guard trackingFocus, let scene = note.object as? UIWindowScene else { return }
             for window in scene.windows where window.windowLevel == .normal {
                 leave(window,disconnecting:note.name == UIScene.didDisconnectNotification)
             }
@@ -104,6 +142,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
             detectLogin()
             if journal.snapshot.recording { journal.event(.active) }
         case UIApplication.willResignActiveNotification:
+            guard trackingFocus else { return }
             autoCheck?.cancel()
             GoogleProfile.shared.leave()
             LoginRecovery.shared.suspend()
@@ -168,6 +207,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         overlay.windowLevel = UIWindow.Level(rawValue:UIWindow.Level.normal.rawValue + 1)
         panel = overlay
         panelAnchor = source
+        observationChanged()
         // A provider or a system sheet may be taking the key window in
         // this very UIKit event. Don't start a second appearance transition
         // until that handoff has settled. A cancelled panel stays hidden.
@@ -203,6 +243,8 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         panelAnchor = nil
         original = nil
         savingControl = nil
+        observationChanged()
+        detectLogin()
         guard !panel.isHidden else { return }
         // Withdraw hit testing immediately. Hide the window outside
         // UIKit's synchronous didResignKey notification.

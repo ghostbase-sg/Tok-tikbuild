@@ -39,6 +39,9 @@ final class LoginRecovery: NSObject {
         // monitoring is re-evaluated only when a login screen is visible again.
         if manual { reset() } else { stop() }
     }
+    func stopAutomaticWatch() {
+        if timer != nil && !manual { stop() }
+    }
     func stop() {
         reset()
         timer?.invalidate()
@@ -47,6 +50,7 @@ final class LoginRecovery: NSObject {
         path = nil
         context = nil
         manual = false
+        LoginAccess.shared.observationChanged()
     }
     func watch(_ window: UIWindow, explicit: Bool) {
         guard !LoginJournal.shared.snapshot.recording, window.isKeyWindow,
@@ -64,6 +68,7 @@ final class LoginRecovery: NSObject {
         clock.tolerance = 0.2
         timer = clock
         RunLoop.main.add(clock,forMode:.common)
+        LoginAccess.shared.observationChanged()
         tick()
     }
     @objc private func tick() {

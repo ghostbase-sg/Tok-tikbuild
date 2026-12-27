@@ -64,6 +64,7 @@ extension Flag {
         case .commentCount: return tr("Количество комментариев","Comment count")
         case .saveCount: return tr("Количество сохранений","Save count")
         case .shareCount: return tr("Количество отправок","Share count")
+        case .monitorLogin: return tr("Автопроверка задержек при входе","Automatically check for sign-in delays")
         }
     }
 }

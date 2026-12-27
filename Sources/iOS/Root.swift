@@ -14,7 +14,7 @@ extension Panel {
         case .look: return [.dock,.glass,.centered,.noTitles,.oled,.hideTako,.hideSearch,.hideLive,.profileStats]
         case .overlays: return [.likes,.comments,.saves,.shares,.author,.description,.music,.likeCount,.commentCount,.saveCount,.shareCount]
         case .links: return [.links,.date,.region]
-        case .prefs: return []
+        case .prefs: return [.monitorLogin]
         }
     }
     var groups: [Group] {

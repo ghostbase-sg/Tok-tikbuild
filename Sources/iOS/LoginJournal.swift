@@ -106,7 +106,11 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
             } catch { state.diskError = true }
         }
         let update = state
-        DispatchQueue.main.async { self.snapshot = update }
+        DispatchQueue.main.async {
+            let changed = self.snapshot.recording != update.recording
+            self.snapshot = update
+            if changed { LoginAccess.shared.observationChanged() }
+        }
     }
 
     func restore() {

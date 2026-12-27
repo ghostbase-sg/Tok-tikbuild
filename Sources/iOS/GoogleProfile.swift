@@ -62,16 +62,21 @@ final class GoogleProfile: NSObject, ObservableObject {
         }
     }
 
-    func install() {
-        guard !installed else { return }
-        installed = true
+    func setMonitoring(_ enabled: Bool) {
+        guard installed != enabled else { return }
+        installed = enabled
         for name in [Self.started,Self.stopped,Self.retry] {
-            NotificationCenter.default.addObserver(self,selector:#selector(changed(_:)),name:name,object:nil)
+            if enabled {
+                NotificationCenter.default.addObserver(self,selector:#selector(changed(_:)),name:name,object:nil)
+            } else {
+                NotificationCenter.default.removeObserver(self,name:name,object:nil)
+            }
         }
+        if !enabled { clear() }
     }
 
     @objc private func changed(_ note: NSNotification) {
-        guard Thread.isMainThread, let sender = note.object as? NSObject else { return }
+        guard Thread.isMainThread, installed, let sender = note.object as? NSObject else { return }
         if note.name == Self.started {
             guard (matches(sender,"GTMSessionFetcher") || matches(sender,"GMSx_GTMSessionFetcher")),
                   string(sender,"comment") == Self.label else { return }
@@ -124,6 +129,10 @@ final class GoogleProfile: NSObject, ObservableObject {
             self.respond(to:code)
         }
     }
+
+    #if targetEnvironment(simulator)
+    var monitoring: Bool { installed }
+    #endif
 
     private func respond(to status: Int) {
         let sourceWindow = context

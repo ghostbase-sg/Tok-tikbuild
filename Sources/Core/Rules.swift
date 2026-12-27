@@ -10,6 +10,7 @@ enum Flag: String, CaseIterable, Codable {
     case dock, glass, centered, noTitles, oled, hideTako, hideSearch, hideLive
     case likes, comments, saves, shares, author, description, music
     case likeCount, commentCount, saveCount, shareCount
+    case monitorLogin
 }
 enum Group: String, CaseIterable {
     case myHandle, words, tags, authors, exceptions, commentWords, blockedImages, topTabs, hiddenTabs, tabOrder

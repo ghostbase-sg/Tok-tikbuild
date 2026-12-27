@@ -88,6 +88,7 @@ struct Installation: View {
     var quick = false
     var canReturn = false
     var canSkipSaving = false
+    @ObservedObject private var model = Model.shared
     @ObservedObject private var journal = LoginJournal.shared
     @ObservedObject private var profile = GoogleProfile.shared
     @State private var checking = false
@@ -173,7 +174,7 @@ struct Installation: View {
             if let a = audit {
                 HStack {
                     Text(tr("Входящие схемы","Incoming schemes")); Spacer()
-                    Text("\(a.count) / 49").monospacedDigit().foregroundColor(.secondary)
+                    Text("\(a.count)").monospacedDigit().foregroundColor(.secondary)
                 }
                 checkRow(tr("Схема Google","Google callback"),a.google)
                 checkRow(tr("Схема Facebook","Facebook callback"),a.facebook)
@@ -260,6 +261,12 @@ struct Installation: View {
                     Text(tr("Если индикатор виден 20 секунд, появится меню. Наблюдение длится 3 минуты. Запись журнала тоже включает эту проверку.",
                             "A menu appears after 20 seconds of continuous loading. Monitoring lasts 3 minutes and is also active while recording."))
                 }
+            }
+            Section {
+                Toggle(Flag.monitorLogin.title,isOn:model.toggle(.monitorLogin))
+            } footer: {
+                Text(tr("По умолчанию JerkTok проверяет задержки только по запросу. Автопроверка следит за индикатором на экране входа и за загрузкой профиля Google. Журнал включается отдельно.",
+                        "By default, JerkTok checks for delays only on request. Automatic checks watch the sign-in indicator and Google profile loading. Recording starts separately."))
             }
             journalSection
             Section {

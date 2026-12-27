@@ -65,6 +65,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
     private func exerciseDiagnostics() {
         guard let window, window.isKeyWindow, LoginAccess.shared.attached(to:window)
         else { fatalError("Pre-login entry unavailable") }
+        precondition(LoginScene.readCount == 0 && !LoginRecovery.shared.watching &&
+                     !GoogleProfile.shared.monitoring, "Idle launch started sign-in monitoring")
         if ProcessInfo.processInfo.arguments.contains("--routing") {
             Task { @MainActor in
                 await self.exerciseWebSession(in:window)
@@ -194,8 +196,32 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         window.rootViewController = nav
         await settle()
         let field = UITextField(frame:CGRect(x:24,y:160,width:180,height:44))
-        field.textContentType = .emailAddress
+        field.textContentType = .telephoneNumber
         form.view.addSubview(field)
+        // A stock form may end editing before sending. With no opt-in there
+        // must be no view walk, provider listener or timer at that point.
+        let beforeEditing = LoginScene.readCount
+        precondition(field.becomeFirstResponder())
+        await settle()
+        precondition(field.resignFirstResponder())
+        await settle()
+        precondition(beforeEditing == LoginScene.readCount && !LoginRecovery.shared.watching &&
+                     !GoogleProfile.shared.monitoring && !access.hasPanel)
+        // Stop an automatic check while it is still pending. Explicit
+        // monitoring belongs to the user and survives a preference change.
+        Model.shared.config[.monitorLogin] = true
+        precondition(GoogleProfile.shared.monitoring)
+        Model.shared.config[.monitorLogin] = false
+        await settle()
+        precondition(beforeEditing == LoginScene.readCount && !GoogleProfile.shared.monitoring)
+        LoginRecovery.shared.watch(window,explicit:true)
+        Model.shared.config[.monitorLogin] = true
+        Model.shared.config[.monitorLogin] = false
+        precondition(LoginRecovery.shared.watching && GoogleProfile.shared.monitoring)
+        LoginRecovery.shared.stop()
+        precondition(!LoginRecovery.shared.watching && !GoogleProfile.shared.monitoring)
+        fputs("UIKit focus: phone field resigned without idle monitoring. Manual monitor detached on stop.\n",stderr)
+        field.textContentType = .emailAddress
         access.present(over:window)
         await settle()
         precondition(access.panelIsVisible(over:window))
@@ -257,6 +283,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
     // Exercise iOS routing only. The simulator app owns both the scheme and
     // the local redirect. This sends no requests to Google or TikTok.
     @MainActor private func exerciseWebSession(in window: UIWindow) async {
+        let before = LoginScene.readCount
+        precondition(!GoogleProfile.shared.monitoring && !LoginRecovery.shared.watching)
         let url = loopback("return")
         let scheme = "sg.ghostbase.jerktokcapture"
         // A path-only callback is different from a URL with an authority.
@@ -330,12 +358,17 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         precondition(responses == 1 && delivered,"AppAuth 1.7.6 did not deliver the expected test denial")
         precondition(hostVisible() && !LoginAccess.shared.hasPanel,"AppAuth did not restore its presenter")
         precondition(returned && completions == 1,"System callback changed route or query")
+        try? await Task.sleep(nanoseconds:750_000_000)
+        precondition(before == LoginScene.readCount && !GoogleProfile.shared.monitoring &&
+                     !LoginRecovery.shared.watching,"Unrequested monitoring during web authentication")
+        fputs("AppAuth fixture: no JerkTok screen reads, timers or Google listeners during handoff\n",stderr)
     }
 
     // Actual GTMSessionFetcher with controlled HTTP statuses, no OAuth or
     // external traffic. Unrelated requests must never produce an event.
     private func exerciseGoogleTransport(in window: UIWindow) {
         let profile = GoogleProfile.shared
+        precondition(profile.monitoring && !LoginRecovery.shared.watching)
         let journal = LoginJournal.shared
         JTCheckGoogleTransport(403,false,false,0) { ignored in
             DispatchQueue.main.asyncAfter(deadline:.now()+1.1) {

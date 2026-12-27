@@ -112,7 +112,13 @@ struct LoginScene {
         }
         return result
     }
+    #if targetEnvironment(simulator)
+    private(set) static var readCount = 0
+    #endif
     static func read(_ window: UIWindow) -> LoginScene? {
+        #if targetEnvironment(simulator)
+        readCount += 1
+        #endif
         guard let root = foreground(in:window) else { return nil }
         let branch = visible(root,window:window)
         guard let top = branch.last, let base = branch.first?.viewIfLoaded else { return nil }
