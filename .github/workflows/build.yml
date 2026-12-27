@@ -12,6 +12,7 @@ on:
           - macos-15
           - macos-26
           - macos-15-intel
+          - macos-26-intel
 permissions:
   contents: read
 concurrency:
@@ -28,7 +29,7 @@ jobs:
       - run: bash Scripts/test.sh
   release:
     runs-on: ${{ inputs.runner || 'macos-15' }}
-    timeout-minutes: ${{ inputs.runner == 'macos-15-intel' && 35 || 18 }}
+    timeout-minutes: ${{ endsWith(inputs.runner, '-intel') && 35 || 18 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,7 +62,7 @@ jobs:
         # A cold Intel simulator can take 13 minutes to build, boot and install
         # both copies. Allow time for the sessions, relaunch and UI captures.
         # The web-session deadline is enforced separately by the simulator app.
-        timeout-minutes: ${{ inputs.runner == 'macos-15-intel' && 27 || 11 }}
+        timeout-minutes: ${{ endsWith(inputs.runner, '-intel') && 27 || 11 }}
         run: bash Scripts/smoke.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

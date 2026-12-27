@@ -316,7 +316,10 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
             try? await Task.sleep(nanoseconds:100_000_000)
         }
         precondition(hostVisible(),"Initiating controller not ready for web authentication")
-        let url = loopback("return")
+        let isPeer = ProcessInfo.processInfo.arguments.contains("--routing")
+        let url = loopback(isPeer ? "return/peer":"return/first")
+        let stamp = directory.appendingPathComponent("redirect-time")
+        precondition(!FileManager.default.fileExists(atPath:stamp.path))
         let scheme = "sg.ghostbase.jerktokcapture"
         // A path-only callback is different from a URL with an authority.
         // Check the components used for routing after iOS parses the URL.
@@ -324,7 +327,9 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         let expected = URL(string:route)!.standardized
         var completions = 0
         var returned = false
+        var receivedAt: TimeInterval?
         let session = ASWebAuthenticationSession(url:url,callbackURLScheme:scheme) { target,error in
+            let arrival = Date().timeIntervalSince1970
             let actual = target?.standardized
             let rawMatches = target?.absoluteString == route + "?test=1"
             let hostMatches = actual?.host == expected.host
@@ -341,21 +346,44 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
             DispatchQueue.main.async {
                 completions += 1
                 returned = success
+                receivedAt = arrival
             }
         }
         session.presentationContextProvider = self
         session.prefersEphemeralWebBrowserSession = true
         precondition(window.isKeyWindow && !LoginAccess.shared.hasPanel)
-        precondition(session.canStart && session.start(),"System web authentication session refused to start")
+        let startedAt = Date().timeIntervalSince1970
         let started = ProcessInfo.processInfo.systemUptime
+        precondition(session.canStart && session.start(),"System web authentication session refused to start")
         fputs("Started local system session\n", stderr)
-        for _ in 0..<120 {
+        // The cold browser service on an Intel VM can spend the entire
+        // callback budget before it even reaches the loopback server. Time
+        // startup and the actual callback separately, using the same Mac clock.
+        #if arch(x86_64)
+        let startupLimit: TimeInterval = 90
+        #else
+        let startupLimit: TimeInterval = 24
+        #endif
+        var servedAt: TimeInterval?
+        while ProcessInfo.processInfo.systemUptime-started < startupLimit + 24 {
             try? await Task.sleep(nanoseconds:200_000_000)
-            if completions > 0 && window.isKeyWindow && window.windowScene?.activationState == .foregroundActive { break }
+            if servedAt == nil, let text = try? String(contentsOf:stamp,encoding:.utf8) {
+                servedAt = TimeInterval(text)
+            }
+            if completions > 0 { break }
+            if let servedAt {
+                if Date().timeIntervalSince1970-servedAt > 24 { break }
+            } else if ProcessInfo.processInfo.systemUptime-started >= startupLimit { break }
         }
         let ms = Int((ProcessInfo.processInfo.systemUptime-started) * 1000)
         fputs("Test URL elapsedMs=\(ms) callbacks=\(completions) key=\(window.isKeyWindow) visible=\(hostVisible())\n",stderr)
-        if completions == 0 { session.cancel(); fatalError("Loopback session did not return") }
+        guard let servedAt else { session.cancel(); fatalError("Browser did not reach the local redirect") }
+        guard let receivedAt else { session.cancel(); fatalError("No callback after loopback redirect") }
+        let startup = servedAt-startedAt
+        let callback = receivedAt-servedAt
+        fputs("Test URL browserStartupMs=\(Int(startup*1000)) deliveryMs=\(Int(callback*1000))\n",stderr)
+        precondition((0...startupLimit).contains(startup) && (0...24).contains(callback),
+                     "Browser startup or callback missed its deadline")
         // The ASWebAuthenticationSession completion can run before the
         // system sheet finishes dismissing, even when the window is key.
         // Wait for UIKit itself, without dismissing or overriding anything.

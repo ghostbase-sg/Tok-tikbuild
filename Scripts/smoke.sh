@@ -99,12 +99,23 @@ root="$(xcrun simctl get_app_container "$udid" "$id" data)/Documents"
 echo "Starting the local web-session return endpoint"
 port_file="$PWD/build/loopback.port"
 : > "$port_file"
-python3 - "$port_file" <<'PY' &
+python3 - "$port_file" "$peer_root" "$root" <<'PY' &
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingTCPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
+from time import time
 import sys
+
+# Only the two test containers installed in this job. The marker contains
+# a timestamp, never a URL, query or authorization result.
+targets = {'/return/peer':Path(sys.argv[2]), '/return/first':Path(sys.argv[3])}
+for directory in targets.values():
+    if directory.name != 'Documents' or not directory.parent.is_dir():
+        raise RuntimeError('Missing simulator data container')
+    directory.mkdir(exist_ok=True)
+    if (directory / 'redirect-time').exists():
+        raise RuntimeError('Expected a fresh simulator data container')
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 5
@@ -114,7 +125,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         body = b''
-        if self.path == '/return':
+        if self.path in targets:
             self.send_response(302)
             # Match the path-only form used by Google Sign-In 7.1.0.
             # The scheme and the one constant query field belong to this test.
@@ -141,11 +152,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Connection', 'close')
         self.send_header('Content-Length', str(len(body)))
+        if self.path in targets:
+            with (targets[self.path] / 'redirect-time').open('x') as stamp:
+                stamp.write(str(time()))
         self.end_headers()
         if body:
             self.wfile.write(body)
             print('Local Safari page served', flush=True)
-        if self.path == '/return':
+        if self.path in targets:
             print("Local test redirect served", flush=True)
 
 # WebKit can open a speculative idle connection first. It must not block
@@ -171,7 +185,7 @@ test "$peer_root" != "$root"
 xcrun simctl launch --stdout="$PWD/build/peer.out" --stderr="$PWD/build/peer.err" "$udid" "$peer_id" --routing --port "$(cat "$port_file")"
 # Let a cold simulator reach its first active scene. The app still has
 # a separate 24-second deadline for receiving the actual callback.
-for n in {1..165}; do
+for n in {1..240}; do
   if test -f "$peer_root/returned.txt" || grep -qE 'Fatal error:|Precondition failed|Assertion failed' build/peer.err; then break; fi
   sleep 1
 done
@@ -187,7 +201,7 @@ echo "Starting the full tests in the first-installed copy"
 # Wait for scene activation before testing a stalled main queue. Keep only the
 # test process's own console output, with no simulator-wide log collection.
 xcrun simctl launch --stdout="$PWD/build/record.out" --stderr="$PWD/build/record.err" "$udid" "$id" --record --port "$(cat "$port_file")"
-for n in {1..195}; do
+for n in {1..300}; do
   if test -f "$root/recorded.txt" || grep -qE 'Fatal error:|Precondition failed|Assertion failed' build/record.err; then break; fi
   sleep 1
 done
