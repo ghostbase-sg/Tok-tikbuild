@@ -177,9 +177,61 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
             access.close()
             await settle()
             precondition(failures.isEmpty,"Same-window handoff: " + failures.joined(separator:", "))
+            await self.exerciseEntryHandoff(in:window)
             await self.exerciseWebSession(in:window)
             completion()
         }
+    }
+
+    // Let UIKit actually move focus without typing, supplying or simulating a code.
+    // Exercise both an in-place form change and a reused navigation controller.
+    @MainActor private func exerciseEntryHandoff(in window: UIWindow) async {
+        guard let original = window.rootViewController else { fatalError("Missing presenter") }
+        let access = LoginAccess.shared
+        let form = UIViewController()
+        let nav = UINavigationController(rootViewController:form)
+        func settle() async { try? await Task.sleep(nanoseconds:750_000_000) }
+        window.rootViewController = nav
+        await settle()
+        let field = UITextField(frame:CGRect(x:24,y:160,width:180,height:44))
+        field.textContentType = .emailAddress
+        form.view.addSubview(field)
+        access.present(over:window)
+        await settle()
+        precondition(access.panelIsVisible(over:window))
+        precondition(field.becomeFirstResponder())
+        await settle()
+        precondition(field.isFirstResponder && window.isKeyWindow && !access.hasPanel)
+        access.present(over:window)
+        precondition(!access.hasPanel && field.isFirstResponder)
+        precondition(field.resignFirstResponder())
+        await settle()
+        access.present(over:window)
+        await settle()
+        precondition(access.panelIsVisible(over:window))
+        field.textContentType = .oneTimeCode
+        await settle()
+        precondition(LoginScene.read(window)?.screen == .screenVerification)
+        precondition(!access.hasPanel && !access.canReturn(in:window))
+        access.present(over:window)
+        precondition(!access.hasPanel && field.becomeFirstResponder())
+        await settle()
+        precondition(field.isFirstResponder && window.isKeyWindow && !access.hasPanel)
+        precondition(field.resignFirstResponder())
+        field.removeFromSuperview()
+        await settle()
+
+        access.present(over:window)
+        await settle()
+        precondition(access.panelIsVisible(over:window))
+        let next = UIViewController()
+        nav.pushViewController(next,animated:false)
+        await settle()
+        precondition(!access.hasPanel && nav.visibleViewController === next && window.isKeyWindow)
+        window.rootViewController = original
+        await settle()
+        precondition(LoginScene.read(window)?.allowsPanel == true)
+        fputs("UIKit focus and code entry preserved across menu and navigation changes\n",stderr)
     }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {

@@ -12,8 +12,7 @@ final class LoginRecovery: NSObject {
     private var manual = false
     private weak var context: UIWindow?
     private weak var observed: UIView?
-    private weak var page: UIViewController?
-    private var phase: LoginJournal.Signal?
+    private var page: LoginScene.Anchor?
     private var wait = SignInWait()
     private var banner: LoginNotice?
     private var last: TimeInterval?
@@ -30,7 +29,6 @@ final class LoginRecovery: NSObject {
         page = nil
         last = nil
         wait.reset()
-        phase = nil
     }
     func lostFocus(in window: UIWindow) {
         guard window === context || observed?.window === window || banner?.window === window else { return }
@@ -82,27 +80,26 @@ final class LoginRecovery: NSObject {
     // instead of running a second periodic hierarchy scan.
     func observe(_ scene: LoginScene, offline: Bool) -> Bool {
         let stamp = now
-        guard let wheel = scene.wheel else { reset(); return false }
-        let root = scene.controller ?? scene.top
-        let same = wheel === observed && root === page && phase == scene.screen &&
+        guard scene.allowsPanel, !scene.limited, let wheel = scene.wheel else { reset(); return false }
+        let same = wheel === observed && page?.matches(scene) == true &&
             last.map { stamp >= $0 && stamp - $0 <= 5 } == true
-        if !same { reset() }
-        page = root
-        phase = scene.screen
+        if !same {
+            reset()
+            page = LoginScene.Anchor(scene)
+        }
         observed = wheel
         last = stamp
         if let result = wait.observe(now:stamp,sameIndicator:same,loading:true,offline:offline),
-           !GoogleProfile.shared.hasNotice {
+           !GoogleProfile.shared.hasNotice, let anchor = page {
             let access = LoginAccess.shared
             let window = scene.window
             let canGoBack = scene.known && access.canReturn(in:window)
             let notice = LoginNotice(offline:result == .offline,known:scene.known,canReturn:canGoBack,
-                action:{ [weak self,weak window,weak wheel,weak root] in
-                    guard let self, let window, let wheel, let root,
+                action:{ [weak self,weak window,weak wheel] in
+                    guard let self, let window, let wheel, self.page === anchor,
                           window.isKeyWindow, window.windowScene?.activationState == .foregroundActive,
                           let current = LoginScene.read(window), current.wheel === wheel,
-                          (current.controller ?? current.top) === root,
-                          current.screen == self.phase else { self?.reset(); return }
+                          !current.limited, anchor.matches(current) else { self?.reset(); return }
                     self.reset()
                     if canGoBack && access.returnToChoice(in:window) { return }
                     access.present(over:window)

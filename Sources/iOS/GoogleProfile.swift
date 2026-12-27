@@ -14,7 +14,7 @@ final class GoogleProfile: NSObject, ObservableObject {
     private weak var current: NSObject?
     private var installed = false
     private weak var context: UIWindow?
-    private weak var origin: UIViewController?
+    private var origin: LoginScene.Anchor?
     private var version = 0
     private var generation = 0
     private var inRetryDelay = false
@@ -84,7 +84,7 @@ final class GoogleProfile: NSObject, ObservableObject {
                       scene?.known == true else { return }
                 clear()
                 context = window
-                if let scene, scene.known, !scene.limited { origin = scene.controller ?? scene.top }
+                if let scene, scene.known, scene.allowsPanel, !scene.limited { origin = LoginScene.Anchor(scene) }
                 current = sender
                 LoginJournal.shared.event(.googleProfileStarted)
                 let sequence = generation
@@ -196,7 +196,7 @@ final class GoogleProfile: NSObject, ObservableObject {
     private func showIfVisible() {
         guard let step, let source = origin, let window = LoginAccess.shared.currentWindow(),
               window === context, let scene = LoginScene.read(window), scene.known, !scene.limited,
-              (scene.controller ?? scene.top) === source else { hide(); return }
+              source.matches(scene) else { hide(); return }
         let access = LoginAccess.shared
         let canReturn = !step.waiting && access.canReturn(in:window)
         hide()
@@ -206,7 +206,7 @@ final class GoogleProfile: NSObject, ObservableObject {
                 guard let self, let source, let window, window.isKeyWindow,
                       window.windowScene?.activationState == .foregroundActive,
                       let fresh = LoginScene.read(window), fresh.known, !fresh.limited,
-                      (fresh.controller ?? fresh.top) === source else { self?.hide(); return }
+                      source.matches(fresh) else { self?.hide(); return }
                 self.hide()
                 if canReturn && access.returnToChoice(in:window) { return }
                 access.present(over:window)
@@ -216,12 +216,12 @@ final class GoogleProfile: NSObject, ObservableObject {
         watchVisibility(card,source:source)
     }
 
-    private func watchVisibility(_ card: LoginNotice,source: UIViewController) {
+    private func watchVisibility(_ card: LoginNotice,source: LoginScene.Anchor) {
         DispatchQueue.main.asyncAfter(deadline:.now()+1) { [weak self,weak card,weak source] in
             guard let self, let card, self.notice === card else { return }
             guard let source, let window = card.window, window.isKeyWindow,
                   let scene = LoginScene.read(window), scene.known, !scene.limited,
-                  (scene.controller ?? scene.top) === source else { self.hide(); return }
+                  source.matches(scene) else { self.hide(); return }
             self.watchVisibility(card,source:source)
         }
     }

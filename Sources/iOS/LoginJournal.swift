@@ -14,7 +14,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
         case signedWildcard, signedMalformed, defaultGroupWildcard
         case profileMatchesPrefix, profileAllowsBundle, profileAllowsDeclaration
         case observedGroupIsSignedApp, observedGroupIsDeclaredDefault
-        case screenUnavailable, screenWeb, screenLoginView, screenUnifiedLogin, screenScanLimit
+        case screenUnavailable, screenWeb, screenLoginView, screenUnifiedLogin, screenScanLimit, screenVerification
         case spinnerReplaced, spinnerInterrupted, waitProlonged, waitOffline, waitDismissed
         case bindings, active, inactive, background, memoryWarning
         case urlSchemes, outboundQueries, intendedBundle, signedBundle, prefixMatches
@@ -327,7 +327,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
             }
         } else if spinner != nil {
             switch screen {
-            case .screenUnavailable,.screenAlert,.screenWeb: append(.spinnerInterrupted)
+            case .screenUnavailable,.screenAlert,.screenWeb,.screenVerification: append(.spinnerInterrupted)
             default: append(limited ? .spinnerInterrupted:.spinnerGone)
             }
             spinner = nil

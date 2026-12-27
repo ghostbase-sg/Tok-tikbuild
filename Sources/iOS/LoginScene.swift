@@ -12,6 +12,30 @@ struct LoginScene {
     let wheel: UIView?
     let form: UIView?
     let limited: Bool
+    let editing: Bool
+    var allowsPanel: Bool {
+        !editing && screen != .screenAlert && screen != .screenWeb && screen != .screenVerification
+    }
+    // A navigation stack can stay alive across different login steps. The
+    // screen can also replace its form without changing its controller.
+    // Keep only weak references while a panel or response is pending.
+    @MainActor
+    final class Anchor {
+        private weak var leaf: UIViewController?
+        private weak var form: UIView?
+        private let hadForm: Bool
+        private let screen: Signal
+        init(_ scene: LoginScene) {
+            leaf = scene.top
+            form = scene.form
+            hadForm = scene.form != nil
+            screen = scene.screen
+        }
+        func matches(_ scene: LoginScene) -> Bool {
+            scene.allowsPanel && leaf === scene.top && screen == scene.screen &&
+                (!hadForm || form != nil) && form === scene.form
+        }
+    }
     var known: Bool {
         switch screen {
         case .screenEmail,.screenLogin,.screenAccountChoice,.screenUnifiedLogin,.screenLoginView: return true
@@ -88,9 +112,9 @@ struct LoginScene {
     static func read(_ window: UIWindow) -> LoginScene? {
         guard let root = foreground(in:window) else { return nil }
         let branch = visible(root,window:window)
-        guard let top = branch.first, let base = top.viewIfLoaded else { return nil }
+        guard let top = branch.last, let base = branch.first?.viewIfLoaded else { return nil }
         func blocked(_ state: Signal) -> LoginScene {
-            LoginScene(window:window,top:top,controller:nil,screen:state,wheel:nil,form:nil,limited:false)
+            LoginScene(window:window,top:top,controller:nil,screen:state,wheel:nil,form:nil,limited:false,editing:false)
         }
         if let signal = boundary(top) { return blocked(signal) }
         if branch.contains(where:{ $0.isBeingPresented || $0.transitionCoordinator != nil }) { return nil }
@@ -107,15 +131,24 @@ struct LoginScene {
         var wheel: UIView?
         var form: UIView?
         var ambiguous = false
+        var editing = false
         var budget = 360
         var truncated = false
         let browser: AnyClass? = NSClassFromString("WKWebView")
         while budget > 0, let v = pending.popLast() {
             budget -= 1
-            if v.isHidden || v.alpha < 0.02 || v is UITextInput || v is UISearchBar || v is JTDecoration
+            if v.isHidden || v.alpha < 0.02 || v is UISearchBar || v is JTDecoration
                 || v is UILabel || v is UIImageView || v is UISwitch { continue }
             if let browser, v.isKind(of:browser) {
                 if v.displayed { return blocked(.screenWeb) }
+                continue
+            }
+            if v is UITextInput {
+                // Only UIKit traits. Never inspect input, selections or the
+                // keyboard. A code form can appear before it requests focus.
+                if let field = v as? UITextField, field.textContentType == .oneTimeCode,
+                   field.displayed { return blocked(.screenVerification) }
+                if v.isFirstResponder { editing = true }
                 continue
             }
             if let indicator = v as? UIActivityIndicatorView {
@@ -143,7 +176,7 @@ struct LoginScene {
             pending.append(contentsOf:v.subviews.suffix(40))
         }
         let limited = truncated || !pending.isEmpty
-        return LoginScene(window:window,top:top,controller:single,screen:state,wheel:wheel,
-                          form:ambiguous || limited ? nil:form,limited:limited)
+        return LoginScene(window:window,top:top,controller:single,screen:state,wheel:editing ? nil:wheel,
+                          form:ambiguous || limited ? nil:form,limited:limited,editing:editing)
     }
 }

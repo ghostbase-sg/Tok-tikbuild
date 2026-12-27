@@ -196,7 +196,7 @@ if grep -q 'Unbalanced calls to begin/end appearance transitions' build/record.e
   exit 1
 fi
 echo "PASS: iOS returned the path-only callback to the first-installed copy with both installed. The menu yielded to alerts, Safari and late WebKit content."
-grep -E '^(Test URL|AppAuth fixture)' build/record.err || true
+grep -E '^(Test URL|AppAuth fixture|UIKit focus)' build/record.err || true
 echo "PASS: GTMSessionFetcher 3.3.2 offline transport, UIKit, watchdog and recorder"
 xcrun simctl terminate "$udid" "$id"
 xcrun simctl launch --stdout="$PWD/build/recover.out" --stderr="$PWD/build/recover.err" "$udid" "$id" --recover
