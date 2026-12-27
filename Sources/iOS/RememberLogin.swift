@@ -53,9 +53,9 @@ enum RememberLogin {
         }
         return identified(control)
     }
-    static func find(in window: UIWindow) -> UIControl? {
-        guard let scene = LoginScene.read(window), scene.known, scene.allowsPanel,
-              !scene.limited, scene.wheel == nil else { return nil }
+    static func find(in scene: LoginScene) -> UIControl? {
+        guard scene.known, scene.allowsFormActions else { return nil }
+        let window = scene.window
         if let root = scene.form, root.window === window {
             return findControl(in:root,window:window)
         }

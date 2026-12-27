@@ -19,6 +19,11 @@ struct LoginScene {
     // After editing ends, allow an explicit request to export the log even
     // when the app keeps its code field on screen. Never navigate from it.
     var canObserveWait: Bool { allowsPanel && !limited && screen != .screenVerification }
+    // A long wait does not mean the host has finished. Leave dismissal and
+    // form actions to the host while it is showing progress.
+    var allowsFormActions: Bool {
+        canObserveWait && wheel == nil && !GoogleProfile.shared.isWaiting(in:self)
+    }
     // A navigation stack can stay alive across different login steps. The
     // screen can also replace its form without changing its controller.
     // Keep only weak references while a panel or response is pending.
@@ -27,16 +32,25 @@ struct LoginScene {
         private weak var leaf: UIViewController?
         private weak var form: UIView?
         private let hadForm: Bool
+        private weak var indicator: UIView?
+        private let hadIndicator: Bool
         private let screen: Signal
         init(_ scene: LoginScene) {
             leaf = scene.top
             form = scene.form
             hadForm = scene.form != nil
+            indicator = scene.wheel
+            hadIndicator = scene.wheel != nil
             screen = scene.screen
         }
         func matches(_ scene: LoginScene) -> Bool {
             scene.allowsPanel && leaf === scene.top && screen == scene.screen &&
                 (!hadForm || form != nil) && form === scene.form
+        }
+        // The same controller and form can host loading, an error and a new
+        // attempt. A deallocated indicator must not match a newly idle form.
+        func matchesPresentation(_ scene: LoginScene) -> Bool {
+            matches(scene) && (!hadIndicator || indicator != nil) && indicator === scene.wheel
         }
     }
     var known: Bool {
@@ -185,9 +199,9 @@ struct LoginScene {
             if v.subviews.count > 40 { truncated = true }
             pending.append(contentsOf:v.subviews.suffix(40))
         }
-        let limited = truncated || !pending.isEmpty
+        let limited = truncated || !pending.isEmpty || ambiguous
         if verification { return blocked(.screenVerification,editing:editing,limited:limited) }
         return LoginScene(window:window,top:top,controller:single,screen:state,wheel:editing ? nil:wheel,
-                          form:ambiguous || limited ? nil:form,limited:limited,editing:editing)
+                          form:limited ? nil:form,limited:limited,editing:editing)
     }
 }

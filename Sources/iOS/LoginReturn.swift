@@ -8,9 +8,11 @@ enum LoginReturn {
     case back(UINavigationController,UIViewController)
     case sheet(UIViewController)
 
-    static func resolve(from top: UIViewController, in window: UIWindow,
+    static func resolve(from top: UIViewController, in scene: LoginScene,
                         allowed: (UIViewController,UIViewController) -> Bool) -> Self? {
-        guard top.viewIfLoaded?.window === window, top.viewIfLoaded?.displayed == true,
+        let window = scene.window
+        guard scene.allowsFormActions, scene.top === top,
+              top.viewIfLoaded?.window === window, top.viewIfLoaded?.displayed == true,
               top.children.isEmpty, top.presentedViewController == nil,
               !top.isModalInPresentation, top.transitionCoordinator == nil,
               !top.isBeingDismissed, !top.isBeingPresented, !top.isMovingFromParent else { return nil }

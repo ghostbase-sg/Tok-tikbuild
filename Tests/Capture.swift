@@ -239,6 +239,38 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         LoginRecovery.shared.stop()
         precondition(!LoginRecovery.shared.watching && !GoogleProfile.shared.monitoring)
         fputs("UIKit focus: phone field resigned without idle monitoring. Manual monitor detached on stop.\n",stderr)
+
+        // A result can arrive on the current form, with no controller or
+        // key-window change. Keep UIKit in control across all three edges.
+        let spinner = UIActivityIndicatorView(style:.large)
+        spinner.frame = CGRect(x:24,y:240,width:44,height:44)
+        spinner.hidesWhenStopped = false
+        form.view.addSubview(spinner)
+        access.present(over:window)
+        spinner.startAnimating()
+        await settle()
+        precondition(!access.hasPanel && window.isKeyWindow)
+        access.present(over:window)
+        await settle()
+        precondition(access.panelIsVisible(over:window))
+        spinner.stopAnimating()
+        await settle()
+        precondition(!access.hasPanel && nav.visibleViewController === form && window.isKeyWindow,
+                     "Panel covered a result on the same form")
+        spinner.startAnimating()
+        access.present(over:window)
+        await settle()
+        precondition(access.panelIsVisible(over:window))
+        let nextIndicator = UIActivityIndicatorView(style:.large)
+        nextIndicator.frame = spinner.frame
+        form.view.addSubview(nextIndicator)
+        nextIndicator.startAnimating()
+        spinner.removeFromSuperview()
+        await settle()
+        precondition(!access.hasPanel && nav.visibleViewController === form && nextIndicator.isAnimating)
+        nextIndicator.removeFromSuperview()
+        precondition(!LoginRecovery.shared.watching && !GoogleProfile.shared.monitoring)
+        fputs("UIKit: panel yielded to progress start, completion and replacement on the same form.\n",stderr)
         field.textContentType = .emailAddress
         access.present(over:window)
         await settle()
@@ -518,8 +550,18 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         nav.pushViewController(child,animated:false)
         DispatchQueue.main.asyncAfter(deadline:.now()+0.6) {
             @MainActor func route(_ from: UIViewController,_ to: UIViewController) -> LoginReturn? {
-                LoginReturn.resolve(from:from,in:window) { $0 === from && $1 === to }
+                guard let scene = LoginScene.read(window) else { return nil }
+                return LoginReturn.resolve(from:from,in:scene) { $0 === from && $1 === to }
             }
+            let wheel = UIActivityIndicatorView(style:.large)
+            wheel.frame = CGRect(x:40,y:240,width:44,height:44)
+            window.addSubview(wheel)
+            wheel.startAnimating()
+            precondition(LoginScene.read(window)?.wheel === wheel)
+            precondition(route(child,start) == nil && nav.visibleViewController === child,
+                         "Navigation offered during a visible wait")
+            wheel.stopAnimating()
+            wheel.removeFromSuperview()
             precondition(!LoginAccess.shared.canReturn(in:window))
             precondition(route(child,child) == nil)
             child.navigationItem.hidesBackButton = true
@@ -535,6 +577,12 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
                         sheet.isModalInPresentation = true
                         precondition(route(sheet,start) == nil)
                         sheet.isModalInPresentation = false
+                        window.addSubview(wheel)
+                        wheel.startAnimating()
+                        precondition(LoginScene.read(window)?.wheel === wheel)
+                        precondition(route(sheet,start) == nil && start.presentedViewController === sheet)
+                        wheel.stopAnimating()
+                        wheel.removeFromSuperview()
                         precondition(route(sheet,child) == nil)
                         precondition(route(sheet,start)?.perform() == true)
                         DispatchQueue.main.asyncAfter(deadline:.now()+1.2) {
@@ -587,6 +635,9 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
                 }
                 try! image.pngData()!.write(to:self.directory.appendingPathComponent("waiting.png"),options:.atomic)
                 wheel.stopAnimating()
+                try? await Task.sleep(nanoseconds:500_000_000)
+                precondition(!LoginRecovery.shared.visible && window.isKeyWindow,
+                             "Wait card covered an in-place result")
                 self.awaitSignals([.spinnerReplaced,.spinnerOver15s,.waitProlonged,.spinnerGone],
                                   remaining:12,after:baseline) {
                     precondition(!LoginRecovery.shared.visible)

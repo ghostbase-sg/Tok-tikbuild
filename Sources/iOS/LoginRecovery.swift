@@ -98,15 +98,13 @@ final class LoginRecovery: NSObject {
            !GoogleProfile.shared.hasNotice, let anchor = page {
             let access = LoginAccess.shared
             let window = scene.window
-            let canGoBack = scene.known && access.canReturn(in:window)
-            let notice = LoginNotice(offline:result == .offline,known:scene.known,canReturn:canGoBack,
+            let notice = LoginNotice(offline:result == .offline,known:scene.known,canReturn:false,
                 action:{ [weak self,weak window,weak wheel] in
                     guard let self, let window, let wheel, self.page === anchor,
                           window.isKeyWindow, window.windowScene?.activationState == .foregroundActive,
                           let current = LoginScene.read(window), current.wheel === wheel,
-                          !current.limited, anchor.matches(current) else { self?.reset(); return }
+                          !current.limited, anchor.matchesPresentation(current) else { self?.reset(); return }
                     self.reset()
-                    if canGoBack && access.returnToChoice(in:window) { return }
                     access.present(over:window)
                 }, dismiss:{ [weak self] in
                     self?.banner?.removeFromSuperview()
@@ -115,9 +113,26 @@ final class LoginRecovery: NSObject {
                 })
             banner = notice
             notice.show(in:window)
+            trackIndicator(wheel,notice:notice)
             LoginJournal.shared.event(result == .offline ? .waitOffline:.waitProlonged)
         }
         return same
+    }
+
+    // The host can replace a spinner with a short message on the same form.
+    // While the card is visible check only the existing view, without doing
+    // a hierarchy scan or waiting for the next two-second journal sample.
+    private func trackIndicator(_ wheel: UIView,notice: LoginNotice) {
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.2) { [weak self,weak wheel,weak notice] in
+            guard let self, let notice, self.banner === notice else { return }
+            guard let wheel, let window = notice.window, window.isKeyWindow,
+                  wheel === self.observed, wheel.window === window, wheel.displayed,
+                  (wheel as? UIActivityIndicatorView)?.isAnimating != false else {
+                self.hideNotice()
+                return
+            }
+            self.trackIndicator(wheel,notice:notice)
+        }
     }
 
     #if targetEnvironment(simulator)
@@ -155,12 +170,9 @@ final class LoginNotice: UIView, JTDecoration {
         if let profile {
             detail.text = profile.detail + (canReturn ? tr(" При возврате можно потерять введённые данные.",
                                                            " Going back may discard unsaved input."):"")
-        } else if canReturn {
-            detail.text = tr("Можно вернуться к выбору способа входа. Введённые данные могут пропасть.",
-                             "You can go back to sign-in methods. Unsaved input may be lost.")
         } else if offline {
-            detail.text = tr("Проверьте Wi-Fi или сотовую связь. Повторный запрос не отправлялся.",
-                             "Check Wi-Fi or cellular data. No retry was sent.")
+            detail.text = tr("Проверьте Wi-Fi или сотовую связь. Дождитесь ответа перед новой попыткой.",
+                             "Check Wi-Fi or cellular data. Wait for a response before trying again.")
         } else {
             detail.text = tr("Ответ ещё может прийти. Дождитесь результата перед новой попыткой.",
                              "A response may still arrive. Wait for the result before trying again.")

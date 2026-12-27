@@ -25,6 +25,10 @@ final class GoogleProfile: NSObject, ObservableObject {
     var hasNotice: Bool { notice != nil }
     @Published private(set) var step: Step?
 
+    func isWaiting(in scene: LoginScene) -> Bool {
+        step?.waiting == true && scene.window === context && origin?.matches(scene) == true
+    }
+
     enum Step: Equatable {
         case loading, retrying, slow, denied(Int), limited, timedOut, server, rejected
         var waiting: Bool {
@@ -205,7 +209,7 @@ final class GoogleProfile: NSObject, ObservableObject {
     private func showIfVisible() {
         guard let step, let source = origin, let window = LoginAccess.shared.currentWindow(),
               window === context, let scene = LoginScene.read(window), scene.known, !scene.limited,
-              source.matches(scene) else { hide(); return }
+              source.matchesPresentation(scene) else { hide(); return }
         let access = LoginAccess.shared
         let canReturn = !step.waiting && access.canReturn(in:window)
         hide()
@@ -215,7 +219,7 @@ final class GoogleProfile: NSObject, ObservableObject {
                 guard let self, let source, let window, window.isKeyWindow,
                       window.windowScene?.activationState == .foregroundActive,
                       let fresh = LoginScene.read(window), fresh.known, !fresh.limited,
-                      source.matches(fresh) else { self?.hide(); return }
+                      source.matchesPresentation(fresh) else { self?.hide(); return }
                 self.hide()
                 if canReturn && access.returnToChoice(in:window) { return }
                 access.present(over:window)
@@ -230,7 +234,7 @@ final class GoogleProfile: NSObject, ObservableObject {
             guard let self, let card, self.notice === card else { return }
             guard let source, let window = card.window, window.isKeyWindow,
                   let scene = LoginScene.read(window), scene.known, !scene.limited,
-                  source.matches(scene) else { self.hide(); return }
+                  source.matchesPresentation(scene) else { self.hide(); return }
             self.watchVisibility(card,source:source)
         }
     }

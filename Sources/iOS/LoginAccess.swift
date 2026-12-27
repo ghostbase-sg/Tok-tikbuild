@@ -214,9 +214,9 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         DispatchQueue.main.async { [weak self,weak window,weak overlay] in
             guard let self, let overlay, self.panel === overlay else { return }
             guard let window, window === self.original, window.windowScene === overlay.windowScene,
-                  let current = self.anchor(in:window), source.matches(current)
+                  let current = self.anchor(in:window), source.matchesPresentation(current)
             else { self.close(); return }
-            self.savingControl = RememberLogin.find(in:window)
+            self.savingControl = RememberLogin.find(in:current)
             let content = Installation(quick:true,canReturn:self.target(in:window) != nil,
                                        canSkipSaving:self.savingControl != nil)
             overlay.rootViewController = UIHostingController(rootView:NavigationView { content }.navigationViewStyle(.stack))
@@ -232,7 +232,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
             guard let self, let overlay, self.panel === overlay else { return }
             guard let window = self.original, !window.isHidden,
                   window.windowScene === overlay.windowScene,
-                  let current = self.panelSource(in:window), source.matches(current)
+                  let current = self.panelSource(in:window), source.matchesPresentation(current)
             else { self.close(); return }
             self.trackPresentation(overlay,source:source)
         }
@@ -254,11 +254,12 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         DispatchQueue.main.async { panel.isHidden = true }
     }
     func skipSaving() -> Bool {
-        guard let window = original, let expected = savingControl,
-              RememberLogin.find(in:window) === expected else { return false }
+        guard let window = original, let expected = savingControl, let source = panelAnchor,
+              let scene = anchor(in:window), source.matchesPresentation(scene),
+              RememberLogin.find(in:scene) === expected else { return false }
         close()
-        guard window.isKeyWindow,
-              RememberLogin.find(in:window) === expected else { return false }
+        guard let current = anchor(in:window), source.matchesPresentation(current),
+              RememberLogin.find(in:current) === expected else { return false }
         RememberLogin.deselect(expected)
         journal.event(.saveOptionTapped)
         DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { [weak expected,weak window] in
@@ -277,10 +278,10 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
     // Only public UIKit navigation, and only between known sign-in screens on
     // one stack or a standard sheet. Never dismiss a provider or a challenge.
     private func target(in window: UIWindow) -> LoginReturn? {
-        guard let scene = LoginScene.read(window), !scene.limited, scene.allowsPanel,
+        guard let scene = LoginScene.read(window),
               let top = scene.controller else { return nil }
-        if let panelAnchor, !panelAnchor.matches(scene) { return nil }
-        return LoginReturn.resolve(from:top,in:window) {
+        if let panelAnchor, !panelAnchor.matchesPresentation(scene) { return nil }
+        return LoginReturn.resolve(from:top,in:scene) {
             Self.canReturn(from:LoginScene.name($0),to:LoginScene.name($1))
         }
     }
