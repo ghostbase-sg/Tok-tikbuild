@@ -16,8 +16,14 @@ final class Capture: UIResponder, UIApplicationDelegate {
         return config
     }
 }
-final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresentationContextProviding {
+final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresentationContextProviding,
+                   SFSafariViewControllerDelegate {
     var window: UIWindow?
+    private var initialPageLoaded: Bool?
+    func safariViewController(_ controller:SFSafariViewController, didCompleteInitialLoad success: Bool) {
+        initialPageLoaded = success
+        fputs("System Safari initial load finished, success=\(success)\n",stderr)
+    }
     private var directory: URL { FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0] }
     private var pages: [(String,Panel?,UIUserInterfaceStyle,LocaleChoice)] = [
         ("light",nil,.light,.ru), ("dark",nil,.dark,.en),
@@ -142,6 +148,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
 
             // Loopback only. No account, external provider or remote page.
             let safari = SFSafariViewController(url:self.loopback("page"))
+            self.initialPageLoaded = nil
+            safari.delegate = self
             access.present(over:window)
             root.present(safari,animated:false,completion:nil)
             await settle()
@@ -152,8 +160,18 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
             await settle()
             check("new panel covered Safari")
             precondition(root.presentedViewController === safari)
-            safari.dismiss(animated:false,completion:nil)
+            // A presentable controller does not mean Safari finished starting.
+            // Never abort the initial load and race another browser session.
+            for _ in 0..<300 {
+                if self.initialPageLoaded != nil { break }
+                try? await Task.sleep(nanoseconds:150_000_000)
+            }
+            precondition(self.initialPageLoaded == true,"Safari did not load the loopback page")
+            await withCheckedContinuation { (done: CheckedContinuation<Void,Never>) in
+                safari.dismiss(animated:false) { done.resume() }
+            }
             await settle()
+            precondition(root.presentedViewController == nil && window.isKeyWindow)
 
             let page = EmbeddedPage(frame:root.view.bounds,configuration:WKWebViewConfiguration())
             // A provider can unhide an existing WKWebView without presenting
@@ -269,6 +287,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         guard let window else { fatalError("Missing web authentication anchor") }
+        fputs("System presentation anchor requested, key=\(window.isKeyWindow)\n",stderr)
         return window
     }
 
@@ -285,6 +304,18 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
     @MainActor private func exerciseWebSession(in window: UIWindow) async {
         let before = LoginScene.readCount
         precondition(!GoogleProfile.shared.monitoring && !LoginRecovery.shared.watching)
+        guard let root = window.rootViewController else { fatalError("Lost application root") }
+        @MainActor func hostVisible() -> Bool {
+            window.isKeyWindow && window.windowScene?.activationState == .foregroundActive &&
+                window.rootViewController === root && root.presentedViewController == nil &&
+                root.transitionCoordinator == nil && root.viewIfLoaded?.window === window &&
+                root.viewIfLoaded?.displayed == true
+        }
+        for _ in 0..<100 {
+            if hostVisible() { break }
+            try? await Task.sleep(nanoseconds:100_000_000)
+        }
+        precondition(hostVisible(),"Initiating controller not ready for web authentication")
         let url = loopback("return")
         let scheme = "sg.ghostbase.jerktokcapture"
         // A path-only callback is different from a URL with an authority.
@@ -315,23 +346,19 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         session.presentationContextProvider = self
         session.prefersEphemeralWebBrowserSession = true
         precondition(window.isKeyWindow && !LoginAccess.shared.hasPanel)
-        precondition(session.start(),"System web authentication session refused to start")
+        precondition(session.canStart && session.start(),"System web authentication session refused to start")
+        let started = ProcessInfo.processInfo.systemUptime
         fputs("Started local system session\n", stderr)
         for _ in 0..<120 {
             try? await Task.sleep(nanoseconds:200_000_000)
             if completions > 0 && window.isKeyWindow && window.windowScene?.activationState == .foregroundActive { break }
         }
+        let ms = Int((ProcessInfo.processInfo.systemUptime-started) * 1000)
+        fputs("Test URL elapsedMs=\(ms) callbacks=\(completions) key=\(window.isKeyWindow) visible=\(hostVisible())\n",stderr)
         if completions == 0 { session.cancel(); fatalError("Loopback session did not return") }
         // The ASWebAuthenticationSession completion can run before the
         // system sheet finishes dismissing, even when the window is key.
         // Wait for UIKit itself, without dismissing or overriding anything.
-        guard let root = window.rootViewController else { fatalError("Lost application root") }
-        @MainActor func hostVisible() -> Bool {
-            window.isKeyWindow && window.windowScene?.activationState == .foregroundActive &&
-                window.rootViewController === root && root.presentedViewController == nil &&
-                root.transitionCoordinator == nil && root.viewIfLoaded?.window === window &&
-                root.viewIfLoaded?.displayed == true
-        }
         for _ in 0..<100 {
             if hostVisible() {
                 try? await Task.sleep(nanoseconds:100_000_000)

@@ -113,6 +113,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        body = b''
         if self.path == '/return':
             self.send_response(302)
             # Match the path-only form used by Google Sign-In 7.1.0.
@@ -134,12 +135,16 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == '/page':
             self.send_response(200)
             self.send_header('Content-Type', 'text/html')
+            body = b'<!doctype html><title>Local test</title>'
         else:
             self.send_response(404)
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Connection', 'close')
-        self.send_header('Content-Length', '0')
+        self.send_header('Content-Length', str(len(body)))
         self.end_headers()
+        if body:
+            self.wfile.write(body)
+            print('Local Safari page served', flush=True)
         if self.path == '/return':
             print("Local test redirect served", flush=True)
 
@@ -176,7 +181,7 @@ if ! test -s "$peer_root/returned.txt" || ! grep -q '^PASS' "$peer_root/returned
   exit 1
 fi
 echo "PASS: iOS returned the path-only callback to the second-installed copy with its path and query intact"
-grep -E '^(Test URL|AppAuth fixture)' build/peer.err || true
+grep -E '^(Test URL|AppAuth fixture|System presentation)' build/peer.err || true
 xcrun simctl terminate "$udid" "$peer_id"
 echo "Starting the full tests in the first-installed copy"
 # Wait for scene activation before testing a stalled main queue. Keep only the
@@ -186,7 +191,7 @@ for n in {1..195}; do
   if test -f "$root/recorded.txt" || grep -qE 'Fatal error:|Precondition failed|Assertion failed' build/record.err; then break; fi
   sleep 1
 done
-if ! grep -q '^PASS' "$root/recorded.txt"; then
+if ! test -s "$root/recorded.txt" || ! grep -q '^PASS' "$root/recorded.txt"; then
   tail -65 build/record.err
   exit 1
 fi
@@ -196,7 +201,7 @@ if grep -q 'Unbalanced calls to begin/end appearance transitions' build/record.e
   exit 1
 fi
 echo "PASS: iOS returned the path-only callback to the first-installed copy with both installed. The menu yielded to alerts, Safari and late WebKit content."
-grep -E '^(Test URL|AppAuth fixture|UIKit focus)' build/record.err || true
+grep -E '^(Test URL|AppAuth fixture|UIKit focus|System Safari|System presentation)' build/record.err || true
 echo "PASS: GTMSessionFetcher 3.3.2 offline transport, UIKit, watchdog and recorder"
 xcrun simctl terminate "$udid" "$id"
 xcrun simctl launch --stdout="$PWD/build/recover.out" --stderr="$PWD/build/recover.err" "$udid" "$id" --recover
