@@ -213,10 +213,17 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         await settle()
         precondition(LoginScene.read(window)?.screen == .screenVerification)
         precondition(!access.hasPanel && !access.canReturn(in:window))
+        precondition(access.sample(offline:false)?.loading == nil)
+        // An intentional export is possible after editing stops, even if a
+        // code field is still visible. Focus must immediately remove it.
         access.present(over:window)
-        precondition(!access.hasPanel && field.becomeFirstResponder())
+        await settle()
+        precondition(access.panelIsVisible(over:window))
+        precondition(field.becomeFirstResponder())
         await settle()
         precondition(field.isFirstResponder && window.isKeyWindow && !access.hasPanel)
+        access.present(over:window)
+        precondition(!access.hasPanel && field.isFirstResponder)
         precondition(field.resignFirstResponder())
         field.removeFromSuperview()
         await settle()

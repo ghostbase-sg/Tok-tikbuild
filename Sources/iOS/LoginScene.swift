@@ -14,8 +14,11 @@ struct LoginScene {
     let limited: Bool
     let editing: Bool
     var allowsPanel: Bool {
-        !editing && screen != .screenAlert && screen != .screenWeb && screen != .screenVerification
+        !editing && screen != .screenAlert && screen != .screenWeb
     }
+    // After editing ends, allow an explicit request to export the log even
+    // when the app keeps its code field on screen. Never navigate from it.
+    var canObserveWait: Bool { allowsPanel && !limited && screen != .screenVerification }
     // A navigation stack can stay alive across different login steps. The
     // screen can also replace its form without changing its controller.
     // Keep only weak references while a panel or response is pending.
@@ -113,8 +116,8 @@ struct LoginScene {
         guard let root = foreground(in:window) else { return nil }
         let branch = visible(root,window:window)
         guard let top = branch.last, let base = branch.first?.viewIfLoaded else { return nil }
-        func blocked(_ state: Signal) -> LoginScene {
-            LoginScene(window:window,top:top,controller:nil,screen:state,wheel:nil,form:nil,limited:false,editing:false)
+        func blocked(_ state: Signal, editing: Bool = false, limited: Bool = false) -> LoginScene {
+            LoginScene(window:window,top:top,controller:nil,screen:state,wheel:nil,form:nil,limited:limited,editing:editing)
         }
         if let signal = boundary(top) { return blocked(signal) }
         if branch.contains(where:{ $0.isBeingPresented || $0.transitionCoordinator != nil }) { return nil }
@@ -132,6 +135,7 @@ struct LoginScene {
         var form: UIView?
         var ambiguous = false
         var editing = false
+        var verification = false
         var budget = 360
         var truncated = false
         let browser: AnyClass? = NSClassFromString("WKWebView")
@@ -147,7 +151,7 @@ struct LoginScene {
                 // Only UIKit traits. Never inspect input, selections or the
                 // keyboard. A code form can appear before it requests focus.
                 if let field = v as? UITextField, field.textContentType == .oneTimeCode,
-                   field.displayed { return blocked(.screenVerification) }
+                   field.displayed { verification = true }
                 if v.isFirstResponder { editing = true }
                 continue
             }
@@ -176,6 +180,7 @@ struct LoginScene {
             pending.append(contentsOf:v.subviews.suffix(40))
         }
         let limited = truncated || !pending.isEmpty
+        if verification { return blocked(.screenVerification,editing:editing,limited:limited) }
         return LoginScene(window:window,top:top,controller:single,screen:state,wheel:editing ? nil:wheel,
                           form:ambiguous || limited ? nil:form,limited:limited,editing:editing)
     }

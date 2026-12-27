@@ -80,7 +80,7 @@ final class LoginRecovery: NSObject {
     // instead of running a second periodic hierarchy scan.
     func observe(_ scene: LoginScene, offline: Bool) -> Bool {
         let stamp = now
-        guard scene.allowsPanel, !scene.limited, let wheel = scene.wheel else { reset(); return false }
+        guard scene.canObserveWait, let wheel = scene.wheel else { reset(); return false }
         let same = wheel === observed && page?.matches(scene) == true &&
             last.map { stamp >= $0 && stamp - $0 <= 5 } == true
         if !same {

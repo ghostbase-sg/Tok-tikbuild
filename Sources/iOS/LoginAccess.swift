@@ -39,7 +39,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
                 if remaining > 0 { self.detectLogin(remaining:remaining-1) }
                 return
             }
-            guard let scene = LoginScene.read(window), scene.known, scene.allowsPanel, !scene.limited else { return }
+            guard let scene = LoginScene.read(window), scene.known, scene.canObserveWait else { return }
             LoginRecovery.shared.watch(window,explicit:false)
         }
         autoCheck = check
@@ -56,6 +56,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
                       UIScene.didDisconnectNotification,UIApplication.didBecomeActiveNotification,
                       UIApplication.willResignActiveNotification,UIApplication.didEnterBackgroundNotification,
                       UITextField.textDidBeginEditingNotification,UITextView.textDidBeginEditingNotification,
+                      UITextField.textDidEndEditingNotification,UITextView.textDidEndEditingNotification,
                       UIResponder.keyboardDidHideNotification,UIApplication.didReceiveMemoryWarningNotification] {
             center.addObserver(self,selector:#selector(changed(_:)),name:event,object:nil)
         }
@@ -91,6 +92,10 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
             GoogleProfile.shared.leave(window)
             LoginRecovery.shared.lostFocus(in:window)
             if window === original { close() }
+        case UITextField.textDidEndEditingNotification,UITextView.textDidEndEditingNotification:
+            guard let window = (note.object as? UIView)?.window, window.isKeyWindow,
+                  window.windowLevel == .normal, !(window is AccessWindow) else { return }
+            detectLogin()
         case UIResponder.keyboardDidHideNotification:
             detectLogin()
         case UIApplication.didBecomeActiveNotification:
@@ -277,7 +282,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
             return nil
         }
         let same = LoginRecovery.shared.observe(scene,offline:offline)
-        return LoginJournal.Sample(screen:scene.screen,loading:scene.wheel != nil,
+        return LoginJournal.Sample(screen:scene.screen,loading:scene.canObserveWait ? (scene.wheel != nil) : nil,
                                    sameIndicator:same,limited:scene.limited)
     }
     #if targetEnvironment(simulator)

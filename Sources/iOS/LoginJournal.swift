@@ -33,7 +33,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
 
     struct Sample {
         let screen: Signal
-        let loading: Bool
+        let loading: Bool? // nil if this observation was interrupted
         let sameIndicator: Bool
         let limited: Bool
     }
@@ -316,7 +316,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
         if screen != lastScreen { lastScreen = screen; append(screen) }
         if sample?.limited == true && !limited { append(.screenScanLimit) }
         limited = sample?.limited == true
-        if let sample, sample.loading {
+        if let sample, sample.loading == true {
             if spinner == nil || !sample.sameIndicator {
                 append(spinner == nil ? .spinnerVisible:.spinnerReplaced)
                 spinner = elapsed
@@ -326,10 +326,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
                 spinnerReported = true; append(.spinnerOver15s)
             }
         } else if spinner != nil {
-            switch screen {
-            case .screenUnavailable,.screenAlert,.screenWeb,.screenVerification: append(.spinnerInterrupted)
-            default: append(limited ? .spinnerInterrupted:.spinnerGone)
-            }
+            append(sample?.loading == false ? .spinnerGone:.spinnerInterrupted)
             spinner = nil
             spinnerReported = false
         }
