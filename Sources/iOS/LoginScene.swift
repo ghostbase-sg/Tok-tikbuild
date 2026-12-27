@@ -14,7 +14,7 @@ struct LoginScene {
     let limited: Bool
     let editing: Bool
     var allowsPanel: Bool {
-        !editing && screen != .screenAlert && screen != .screenWeb
+        !editing && screen != .screenAlert && screen != .screenWeb && screen != .screenMessage
     }
     // After editing ends, allow an explicit request to export the log even
     // when the app keeps its code field on screen. Never navigate from it.
@@ -180,6 +180,16 @@ struct LoginScene {
                 continue
             }
             let type = name(v)
+            // A transient host message can be shown *inside* the current
+            // window while the spinner or login form remains in place. Yield
+            // without reading any label or inferring the outcome of sign-in.
+            switch type {
+            case "TUXToast","TUXCenterToast","TUXBottomToast","TUXSwift.TUXCenterToastCore",
+                 "AWEToastTipBubbleView":
+                if v.displayed { return blocked(.screenMessage) }
+                continue
+            default: break
+            }
             if (type == "TTKUnifiedLoginView" || type == "TTKSaveAutoLoginView") && v.displayed {
                 if let form {
                     if !v.isDescendant(of:form) { ambiguous = true }

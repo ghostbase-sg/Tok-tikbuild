@@ -211,7 +211,7 @@ final class GoogleProfile: NSObject, ObservableObject {
               window === context, let scene = LoginScene.read(window), scene.known, !scene.limited,
               source.matchesPresentation(scene) else { hide(); return }
         let access = LoginAccess.shared
-        let canReturn = !step.waiting && access.canReturn(in:window)
+        let canReturn = !step.waiting && access.canReturn(in:scene)
         hide()
         LoginRecovery.shared.hideNotice()
         let card = LoginNotice(offline:false,known:true,canReturn:canReturn,profile:step,

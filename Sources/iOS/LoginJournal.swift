@@ -23,7 +23,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
         case keychainAddFailed, keychainReadFailed, keychainDeleteFailed, keychainVerifyFailed
         case pathAvailable, pathUnavailable, pathNeedsConnection, pathUnknown
         case mainResponding, mainDelayed, mainRecovered
-        case screenUnknown, screenLogin, screenAccountChoice, screenEmail, screenAlert
+        case screenUnknown, screenLogin, screenAccountChoice, screenEmail, screenAlert, screenMessage
         case spinnerVisible, spinnerGone, spinnerOver15s, returnedToChoice, returnUnavailable
         case saveOptionTapped, saveOptionOff
         case googleProfileStarted, googleProfileRetry, googleProfileHTTP2xx

@@ -217,7 +217,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
                   let current = self.anchor(in:window), source.matchesPresentation(current)
             else { self.close(); return }
             self.savingControl = RememberLogin.find(in:current)
-            let content = Installation(quick:true,canReturn:self.target(in:window) != nil,
+            let content = Installation(quick:true,canReturn:self.target(in:current) != nil,
                                        canSkipSaving:self.savingControl != nil)
             overlay.rootViewController = UIHostingController(rootView:NavigationView { content }.navigationViewStyle(.stack))
             overlay.isHidden = false
@@ -231,9 +231,13 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         DispatchQueue.main.asyncAfter(deadline:.now()+0.35) { [weak self,weak overlay] in
             guard let self, let overlay, self.panel === overlay else { return }
             guard let window = self.original, !window.isHidden,
-                  window.windowScene === overlay.windowScene,
-                  let current = self.panelSource(in:window), source.matchesPresentation(current)
-            else { self.close(); return }
+                  window.windowScene === overlay.windowScene else { self.close(); return }
+            // Do not tear down the system Files picker in the middle of
+            // an explicit export. Recheck the underlying form on return.
+            if !(overlay.rootViewController?.presentedViewController is UIDocumentPickerViewController) {
+                guard let current = self.panelSource(in:window), source.matchesPresentation(current)
+                else { self.close(); return }
+            }
             self.trackPresentation(overlay,source:source)
         }
     }
@@ -274,12 +278,15 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
         close()
         LoginRecovery.shared.watch(window,explicit:true)
     }
-    func canReturn(in window: UIWindow) -> Bool { target(in:window) != nil }
+    func canReturn(in window: UIWindow) -> Bool {
+        guard let scene = LoginScene.read(window) else { return false }
+        return canReturn(in:scene)
+    }
+    func canReturn(in scene: LoginScene) -> Bool { target(in:scene) != nil }
     // Only public UIKit navigation, and only between known sign-in screens on
     // one stack or a standard sheet. Never dismiss a provider or a challenge.
-    private func target(in window: UIWindow) -> LoginReturn? {
-        guard let scene = LoginScene.read(window),
-              let top = scene.controller else { return nil }
+    private func target(in scene: LoginScene) -> LoginReturn? {
+        guard let top = scene.controller else { return nil }
         if let panelAnchor, !panelAnchor.matchesPresentation(scene) { return nil }
         return LoginReturn.resolve(from:top,in:scene) {
             Self.canReturn(from:LoginScene.name($0),to:LoginScene.name($1))
@@ -294,7 +301,7 @@ final class LoginAccess: NSObject, UIGestureRecognizerDelegate {
     }
     func returnToChoice(in window: UIWindow) -> Bool {
         guard window.isKeyWindow, window.windowScene?.activationState == .foregroundActive,
-              let step = target(in:window) else {
+              let scene = LoginScene.read(window), let step = target(in:scene) else {
             journal.event(.returnUnavailable)
             return false
         }

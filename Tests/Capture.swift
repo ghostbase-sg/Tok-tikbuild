@@ -6,6 +6,9 @@ import WebKit
 import AuthenticationServices
 
 private final class EmbeddedPage: WKWebView {}
+// An empty UIKit view exercises the runtime name boundary in the test
+// process. No implementation, content or resources from the host are used.
+@objc(TUXCenterToast) private final class MessageBoundary: UIView {}
 
 @main
 final class Capture: UIResponder, UIApplicationDelegate {
@@ -271,6 +274,20 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         nextIndicator.removeFromSuperview()
         precondition(!LoginRecovery.shared.watching && !GoogleProfile.shared.monitoring)
         fputs("UIKit: panel yielded to progress start, completion and replacement on the same form.\n",stderr)
+        // Some responses appear in place without any change to the spinner.
+        let feedback = MessageBoundary(frame:CGRect(x:24,y:240,width:180,height:44))
+        feedback.isHidden = true
+        window.addSubview(feedback)
+        access.present(over:window)
+        await settle()
+        precondition(access.panelIsVisible(over:window))
+        feedback.isHidden = false
+        await settle()
+        precondition(LoginScene.read(window)?.screen == .screenMessage && !access.hasPanel)
+        access.present(over:window)
+        precondition(!access.hasPanel && feedback.displayed && window.isKeyWindow)
+        feedback.removeFromSuperview()
+        fputs("UIKit: visible message took priority with no form or indicator change.\n",stderr)
         field.textContentType = .emailAddress
         access.present(over:window)
         await settle()
