@@ -13,11 +13,13 @@ Sources/**
 !Sources/iOS/*.swift
 !Sources/iOS/*.m
 !Sources/iOS/*.h
-!Sources/iOS/*.h
 Tests/**
 !Tests/*.swift
 Scripts/**
 !Scripts/*.sh
+!Scripts/arch.py
+!Scripts/package.py
+!Scripts/Framework.plist
 .github/**
 !.github/workflows/
 !.github/workflows/*.yml

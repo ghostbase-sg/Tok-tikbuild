@@ -15,21 +15,7 @@ SDKROOT="$sdk" xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -O
 xcrun strip -S -x -o dist/JerkTok.dylib build/JerkTok.dylib
 cp dist/JerkTok.dylib dist/JerkTok.framework/JerkTok
 xcrun install_name_tool -id @rpath/JerkTok.framework/JerkTok dist/JerkTok.framework/JerkTok
-cat > dist/JerkTok.framework/Info.plist <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>JerkTok</string>
-<key>CFBundleName</key><string>JerkTok</string>
-<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-<key>CFBundlePackageType</key><string>FMWK</string>
-<key>CFBundleIdentifier</key><string>sg.ghostbase.JerkTok</string>
-<key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>CFBundleVersion</key><string>5</string>
-<key>MinimumOSVersion</key><string>15.0</string>
-<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
-</dict></plist>
-PLIST
+cp Scripts/Framework.plist dist/JerkTok.framework/Info.plist
 mkdir -p dist/JerkTok.framework/Headers dist/JerkTok.framework/Modules
 cp Sources/iOS/JerkTok.h dist/JerkTok.framework/Headers/
 echo 'framework module JerkTok { umbrella header "JerkTok.h" export * }' > dist/JerkTok.framework/Modules/module.modulemap

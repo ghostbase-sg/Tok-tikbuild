@@ -1,6 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-mkdir -p build
-swiftc -swift-version 5 Sources/Core/*.swift Tests/main.swift -o build/jt-tests
-build/jt-tests
+out="${JT_TEST_OUT:-build}"
+mkdir -p "$out"
+snapshot="$out/core-snapshot"
+mkdir -p "$snapshot"
+sources=()
+for file in Sources/Core/*.swift Tests/main.swift; do
+    path="$snapshot/$(basename "$file")"
+    cp "$file" "$path"
+    sources+=("$path")
+done
+swiftc -swift-version 5 "${sources[@]}" -o "$out/jt-tests"
+"$out/jt-tests"
