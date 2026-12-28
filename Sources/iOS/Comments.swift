@@ -1,212 +1,356 @@
 import UIKit
+import SwiftUI
 
 @MainActor
-final class Discussion: NSObject, UISearchBarDelegate {
-    private static let opened = NSHashTable<NSObject>.weakObjects()
-    static func expand(_ footer: UIView) {
-        guard matches(footer,"AWESubCommentFooterView"), yes(footer,"shouldExpandWhenTapped"),
-              !yes(footer,"isLoading"), let item = obj(footer,"subCommentInfo"), !opened.contains(item),
+enum Discussion {
+    // Limit automatic expansion to one tap on each visible thread, leaving
+    // further pages and any user-initiated collapse alone.
+    private static let opened = NSHashTable<NSObject>(options:[.weakMemory,.objectPointerPersonality])
+    private static var nextAttempt: TimeInterval = 0
+
+    static func expand(_ footer: UIView) { expand(footer,retries:6) }
+    private static func expand(_ footer: UIView,retries: Int) {
+        guard Model.shared.config[.expand], matches(footer,"AWESubCommentFooterView"),
+              let info = obj(footer,"subCommentInfo"), !opened.contains(info), footer.displayed,
+              yes(footer,"shouldExpandWhenTapped"), !yes(footer,"isLoading"),
+              !yes(info,"isLoading"), !yes(info,"hasLoadedMore"),
               let button = obj(footer,"expandView") as? UIView, button.displayed else { return }
-        opened.add(item)
-        _ = footer.accessibilityActivate()
-    }
-    weak var owner: NSObject?
-    weak var container: UIView?
-    private var last = ""
-    private var index = -1
-    let field = UISearchBar()
-    let tools = PanelView()
-    func attach(_ root: UIView, to state: Effect) {
-        owner = state.owner
-        container = root
-        let header = obj(owner,"listHeaderView") as? UIView
-        let parent = header ?? root
-        let button = Control(type:.system)
-        button.tintColor = .label
-        button.setImage(UIImage(systemName:"magnifyingglass"),for:.normal)
-        button.accessibilityLabel = tr("Поиск по загруженным комментариям","Search loaded comments")
-        button.frame = CGRect(x:8,y:header == nil ? root.safeAreaInsets.top+4:2,width:40,height:40)
-        button.addAction(UIAction { [weak self] _ in self?.show() },for:.touchUpInside)
-        state.install(button,in:parent)
-        tools.backgroundColor = .systemBackground
-        tools.autoresizingMask = .flexibleWidth
-        tools.frame = CGRect(x:0,y:header == nil ? root.safeAreaInsets.top:0,width:parent.bounds.width,height:48)
-        field.searchBarStyle = .minimal
-        field.showsCancelButton = true
-        field.frame = tools.bounds
-        field.placeholder = tr("По загруженным комментариям","Search loaded comments")
-        field.autoresizingMask = [.flexibleWidth,.flexibleHeight]
-        field.delegate = self
-        tools.addSubview(field)
-        tools.isHidden = true
-        state.install(tools,in:parent)
-    }
-    func show() {
-        tools.isHidden = false
-        tools.superview?.bringSubviewToFront(tools)
-        field.becomeFirstResponder()
-    }
-    func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
-        searchBar.resignFirstResponder()
-        tools.isHidden = true
-    }
-    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
-        let q = normal(searchBar.text ?? "")
-        guard let list = obj(owner,"listTableView") as? UITableView, !q.isEmpty else { return }
-        var paths: [IndexPath] = []
-        if let manager = obj(owner,"listManager"), let data = obj(manager,"dataList") as? [NSObject] {
-            for entry in data.prefix(1200) where matches(entry,"AWECommentModel") {
-                let rows = [entry] + (obj(entry,"replyComments") as? [NSObject] ?? [])
-                for row in rows where normal(string(row,"content") ?? "").contains(q) {
-                    if let path = JTCommentIndex(manager,row), path.count == 2, path.section >= 0,
-                       path.section < list.numberOfSections, path.row >= 0, path.row < list.numberOfRows(inSection:path.section) {
-                        paths.append(path)
-                    }
-                }
+        let now = ProcessInfo.processInfo.systemUptime
+        let when = max(now+(retries == 6 ? 0.18:0.32),nextAttempt)
+        guard when-now < 3 else { return }
+        nextAttempt = when+0.38
+        opened.add(info)
+        DispatchQueue.main.asyncAfter(deadline:.now()+when-now) { [weak footer,weak info] in
+            guard let info else { return }
+            guard Model.shared.config[.expand], UIApplication.shared.applicationState == .active,
+                  let footer, footer.displayed, obj(footer,"subCommentInfo") === info,
+                  !yes(info,"isLoading"), !yes(info,"hasLoadedMore"),
+                  let list = footer.ancestor(UITableView.self), let button = obj(footer,"expandView") as? UIView,
+                  button.displayed else {
+                opened.remove(info)
+                return
             }
+            if list.isTracking || list.isDecelerating || list.hasUncommittedUpdates || yes(info,"isPreLoading") {
+                opened.remove(info)
+                // A footer usually appears during deceleration. Waiting for the
+                // list to settle avoids both a lost expansion and a row update
+                // in the middle of the user's scroll gesture.
+                if retries > 0 { expand(footer,retries:retries-1) }
+                return
+            }
+            if !JTExpandReplies(footer) { opened.remove(info) }
         }
-        if paths.isEmpty {
-            for cell in list.visibleCells {
-                guard let text = string(obj(cell,"commentModel"),"content"), normal(text).contains(q),
-                      let path = list.indexPath(for:cell) else { continue }
-                paths.append(path)
-            }
-        }
-        if q != last { last = q; index = -1 }
-        let count = UILabel()
-        count.font = .preferredFont(forTextStyle:.caption1)
-        count.textColor = .secondaryLabel
-        if !paths.isEmpty {
-            index = (index+1) % paths.count
-            let path = paths[index]
-            list.scrollToRow(at:path,at:.middle,animated:false)
-            list.layoutIfNeeded()
-            if let cell = list.cellForRow(at:path) {
-                let highlight = PanelView(frame:cell.bounds)
-                highlight.isUserInteractionEnabled = false
-                highlight.backgroundColor = UIColor(Model.shared.config.accent.color).withAlphaComponent(0.20)
-                cell.addSubview(highlight)
-                UIView.animate(withDuration:1.2,animations:{ highlight.alpha = 0 }) { _ in highlight.removeFromSuperview() }
-            }
-            count.text = "\(index+1)/\(paths.count)  "
-        } else { count.text = "0  " }
-        count.sizeToFit()
-        searchBar.searchTextField.rightView = count
-        searchBar.searchTextField.rightViewMode = .always
     }
+
+    static func timeText(_ date: Date) -> String { clock.string(from:date) }
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier:"en_US_POSIX")
+        f.timeZone = .autoupdatingCurrent
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
 }
 
-private final class CommentMenu: NSObject, UIContextMenuInteractionDelegate {
+/// A menu target fitted to the footer line or author row. Do not steal the
+/// native long press, scrolling, likes, translation or reply gestures.
+@MainActor
+private final class CommentAccessory: UIView, JTDecoration {
     weak var cell: UIView?
-    var actions: (() -> [UIMenuElement])?
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,configurationForMenuAtLocation location:CGPoint) -> UIContextMenuConfiguration? {
-        guard let options = actions?(), !options.isEmpty else { return nil }
-        return UIContextMenuConfiguration(identifier:nil,previewProvider:nil) { _ in UIMenu(children:options) }
+    let button = Control(type:.custom)
+    let stamp: String?
+    let hasCommands: Bool
+    private var anchors: [UIView] = []
+    private var blockers: [UIView] = []
+    private weak var nativeTime: UIView?
+    private static let glyph = UIImage(systemName:"ellipsis",withConfiguration:
+        UIImage.SymbolConfiguration(pointSize:13,weight:.semibold))
+
+    init(cell: UIView,stamp: String?,hasCommands: Bool) {
+        self.cell = cell
+        self.stamp = stamp
+        self.hasCommands = hasCommands
+        super.init(frame:cell.bounds)
+        autoresizingMask = [.flexibleWidth,.flexibleHeight]
+        backgroundColor = .clear
+        isAccessibilityElement = false
+        nativeTime = obj(cell,"timeLabel") as? UIView
+        var seen = Set<ObjectIdentifier>()
+        for key in ["currentReplyLineLastView","replyLabel","timeLabel","currentTopAreaLastLabel","nameLabel",
+                    "translateButton","translateNewLineButton","likedByCreatorButton","likeButton","dislikeButton","shareButton",
+                    "authorTagLabel","collabTagLabel","relationTagLabel","followTextView","replyUserLabel","likesLabel","commentLabel"] {
+            guard let view = obj(cell,key) as? UIView, view.isDescendant(of:cell),
+                  seen.insert(ObjectIdentifier(view)).inserted else { continue }
+            if ["currentReplyLineLastView","replyLabel","timeLabel","currentTopAreaLastLabel","nameLabel"].contains(key) {
+                anchors.append(view)
+            }
+            blockers.append(view)
+        }
+        button.titleLabel?.font = .monospacedDigitSystemFont(ofSize:11,weight:.medium)
+        button.tintColor = .secondaryLabel
+        button.setTitleColor(.secondaryLabel,for:.normal)
+        button.setTitleColor(.label,for:.highlighted)
+        button.semanticContentAttribute = .forceRightToLeft
+        button.showsMenuAsPrimaryAction = true
+        button.accessibilityLabel = tr("Действия с комментарием","Comment actions")
+        addSubview(button)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func point(inside point: CGPoint,with event: UIEvent?) -> Bool {
+        !button.isHidden && button.frame.contains(point)
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let cell, !bounds.isEmpty else { return }
+        let areas = blockers.compactMap { view -> CGRect? in
+            guard !view.isHidden, view.alpha > 0.01, !view.bounds.isEmpty, view.isDescendant(of:cell) else { return nil }
+            return view.convert(view.bounds,to:self)
+        }
+        let guides = anchors.compactMap { view -> CGRect? in
+            guard !view.isHidden, view.alpha > 0.01, !view.bounds.isEmpty, view.isDescendant(of:cell) else { return nil }
+            return view.convert(view.bounds,to:self)
+        }
+        func available(width: CGFloat) -> CGRect? {
+            for guide in guides {
+                let x = guide.maxX+3
+                let y = guide.midY
+                for origin in [x,bounds.width-width-8,bounds.width-width-70] where origin >= 8 && origin+width <= bounds.width-2 {
+                    let visual = CGRect(x:origin,y:y-8,width:width,height:16)
+                    guard visual.minY >= -1, visual.maxY <= bounds.height+1,
+                          !areas.contains(where:{ $0.intersects(visual) }) else { continue }
+                    // Grow the hit target only into vacant space.
+                    var hit = visual
+                    for margin in [CGFloat(12),8,4] {
+                        let candidate = visual.insetBy(dx:0,dy:-margin).intersection(bounds)
+                        if !areas.contains(where:{ $0.intersects(candidate) }) { hit = candidate; break }
+                    }
+                    return hit.integral
+                }
+            }
+            return nil
+        }
+        var title: String?
+        var image: UIImage?
+        if let stamp, let frame = available(width:hasCommands ? 86:62) {
+            title = stamp+(hasCommands ? "  ":"")
+            image = hasCommands ? Self.glyph:nil
+            button.frame = frame
+        } else if let frame = available(width:36) ?? available(width:26) {
+            image = Self.glyph
+            button.frame = frame
+        } else if let time = nativeTime, !time.isHidden, !time.bounds.isEmpty {
+            // In dense layouts the existing timestamp remains readable. Only
+            // this small non-button label receives the additional menu target.
+            let rect = time.convert(time.bounds,to:self)
+            button.frame = CGRect(x:max(0,rect.minX-3),y:max(0,rect.midY-11),
+                                  width:min(bounds.width,max(24,rect.width+6)),height:22).intersection(bounds)
+        } else {
+            button.frame = .zero
+        }
+        if button.title(for:.normal) != title { button.setTitle(title,for:.normal) }
+        if button.image(for:.normal) !== image { button.setImage(image,for:.normal) }
+        button.isHidden = button.frame.isEmpty
     }
 }
 
 extension Effect {
     func discussion(_ vc:NSObject,_ view:UIView) {
         let c = Model.shared.config
+        let table = DisplayComment.table(vc,view)
         if c[.searchComments] {
-            let search = Discussion()
+            let search = DiscussionSearch()
             retained = search
             search.attach(view,to:self)
         }
-        if c.opacity < 1 {
-            let table = obj(vc,"listTableView") as? UIView
-            for case let v? in [Optional(view),table,table?.superview] {
-                guard let color = v.backgroundColor, color.cgColor.alpha > 0 else { continue }
-                v.backgroundColor = color.withAlphaComponent(c.opacity)
-                rollback.append { [weak v] in v?.backgroundColor = color }
+        if c.opacity < 1 { discussionBackground(view,table:table,alpha:CGFloat(c.opacity)) }
+        if c[.noShift] { keepVideoPosition(whileShowing:vc) }
+        if let table {
+            for cell in table.visibleCells where matches(cell,"AWECommentPanelBaseCell") {
+                Host.instance.receive(cell,"commentCell")
             }
-        }
-        if c[.noShift], let area = Host.instance.post?.viewIfLoaded {
-            for v in [area] + Visible.nodes(area,budget:100).filter({ matches($0,"TTKFeedInteractionPlayerOverlayView") }) {
-                let t = v.transform
-                guard t.b == 0, t.c == 0, t.a > 0.3, t.a < 1, abs(t.a-t.d) < 0.02 else { continue }
-                v.transform = .identity
-                rollback.append { [weak v] in if v?.transform == .identity { v?.transform = t } }
-            }
-        }
-        if let list = obj(vc,"listTableView") as? UITableView {
-            for cell in list.visibleCells where matches(cell,"AWECommentPanelBaseCell") { Host.instance.receive(cell,"commentCell") }
-        }
-    }
-    private func pictures(_ cell: UIView) -> [(UIView,UIImage)] {
-        var result: [(UIView,UIImage)] = []
-        for field in ["stickerPreview","photoPreview"] {
-            guard let box = obj(cell,field) as? UIView, box.displayed else { continue }
-            let candidates = Visible.nodes(box,budget:36).compactMap { $0 as? UIImageView }.filter {
-                $0.bounds.width >= 32 && $0.bounds.height >= 32 && $0.image != nil
-            }
-            if let image = candidates.max(by:{$0.bounds.width < $1.bounds.width})?.image { result.append((box,image)) }
-        }
-        return result
-    }
-    private func filterMedia(_ cell: UIView) {
-        let blocked = Set(Model.shared.config[.blockedImages])
-        for (box,image) in pictures(cell) {
-            if let key = Visible.imageID(image), blocked.contains(key) {
-                _ = Visible.imageID(image,remember:true)
-                hide(box)
+            if c[.expand] {
+                for section in Set((table.indexPathsForVisibleRows ?? []).map(\.section)) {
+                    if let footer = table.footerView(forSection:section) { Discussion.expand(footer) }
+                }
             }
         }
     }
-    func comment(_ cell:UIView) {
-        guard let model = obj(cell,"commentModel"), matches(model,"AWECommentModel") else { return }
+    private func discussionBackground(_ root: UIView,table: UITableView?,alpha: CGFloat) {
+        var surfaces: [UIView] = []
+        if let table {
+            var next: UIView? = table
+            while let surface = next, surface !== root, surface.isDescendant(of:root) {
+                surfaces.append(surface)
+                next = surface.superview
+            }
+            if let bg = table.backgroundView { surfaces.insert(bg,at:0) }
+        }
+        surfaces.append(root)
+        var painted = false
+        // Stacking multiple translucent backgrounds made the old control almost
+        // opaque. Keep exactly one backdrop and leave controls and text alone.
+        for surface in surfaces.reversed() {
+            guard let old = surface.backgroundColor, old.resolvedColor(with:surface.traitCollection).cgColor.alpha > 0 else { continue }
+            let color = painted ? UIColor.clear:old.withAlphaComponent(alpha)
+            painted = true
+            surface.backgroundColor = color
+            rollback.append { [weak surface] in
+                if surface?.backgroundColor == color { surface?.backgroundColor = old }
+            }
+        }
+    }
+    private func keepVideoPosition(whileShowing vc: NSObject) {
+        // The native shouldShrinkInComment decision runs before presentation.
+        // Also handle a visible panel when the user has just enabled the option.
+        guard let controller = Host.instance.post, let area = controller.viewIfLoaded, area.displayed,
+              let post = obj(controller,"model"), !yes(post,"isLive") else { return }
+        var views = [area]
+        if let player = obj(controller,"videoController"), Playback.belongs(player,to:post,in:area),
+           let surface = obj(player,"view") as? UIView {
+            var candidate: UIView? = surface
+            while let current = candidate, current !== area, current.isDescendant(of:area) {
+                if current.bounds.width >= area.bounds.width*0.8 { views.append(current) }
+                candidate = current.superview
+            }
+        }
+        for v in views {
+            let transform = v.transform
+            guard abs(transform.b) < 0.001, abs(transform.c) < 0.001, transform.a > 0.3, transform.a < 0.995,
+                  abs(transform.a-transform.d) < 0.015, transform.ty <= 0 else { continue }
+            v.transform = .identity
+            rollback.append { [weak v,weak vc,weak controller,weak post] in
+                guard !Model.shared.config[.noShift], (vc as? UIViewController)?.viewIfLoaded?.displayed == true,
+                      let post, obj(controller,"model") === post, v?.transform == .identity else { return }
+                v?.transform = transform
+            }
+            break
+        }
+    }
+    func comment(_ cell:UIView,revealed: Bool = false) {
         let c = Model.shared.config
-        let text = string(model,"content") ?? ""
-        if !c[.commentWords].isEmpty && Model.shared.rules.rejectComment(text) {
-            let reveal = Control(type:.system)
-            reveal.frame = cell.bounds
-            reveal.autoresizingMask = [.flexibleWidth,.flexibleHeight]
-            reveal.backgroundColor = .systemBackground
-            reveal.setTitle(tr("Скрытый комментарий · Показать","Hidden comment · Show"),for:.normal)
-            reveal.tintColor = .secondaryLabel
-            reveal.addAction(UIAction { [weak reveal] _ in reveal?.removeFromSuperview() },for:.touchUpInside)
-            install(reveal,in:cell)
+        let filtering = !c[.commentWords].isEmpty || !c[.mutedCommenters].isEmpty
+        guard filtering || c.opacity < 1 || !c.enabled.isDisjoint(with:[.copyText,.commentTime,.commentAuthors,.blockMedia,.saveImages]),
+              let item = obj(cell,"commentModel"), matches(item,"AWECommentModel"), !yes(item,"isVideoTitle") else { return }
+        let text = filtering || c[.copyText] ? (string(item,"content") ?? ""):""
+        let author = c[.commentAuthors] || !c[.mutedCommenters].isEmpty ? DisplayComment.handle(item):nil
+        if !revealed && filtering && Model.shared.rules.rejectComment(text,author:author) {
+            coverComment(in:cell,item:item,muted:author.map { Model.shared.rules.muted.contains(account($0)) } == true)
             return
         }
         if c.opacity < 1 {
-            let old = cell.backgroundColor
-            cell.backgroundColor = .clear
-            rollback.append { [weak cell] in cell?.backgroundColor = old }
-        }
-        if c[.blockMedia], !c[.blockedImages].isEmpty {
-            filterMedia(cell)
-            later(0.65) { effect,row in
-                if let cell = row as? UIView, cell.displayed, obj(cell,"commentModel") === model { effect.filterMedia(cell) }
+            var surfaces = [cell]
+            if let row = cell as? UITableViewCell { surfaces.append(row.contentView) }
+            for surface in surfaces {
+                guard let old = surface.backgroundColor, old != .clear else { continue }
+                surface.backgroundColor = .clear
+                rollback.append { [weak surface] in if surface?.backgroundColor == .clear { surface?.backgroundColor = old } }
             }
         }
-        guard c[.copyText] || c[.blockMedia] || c[.saveImages] else { return }
-        let menu = CommentMenu()
-        menu.actions = { [weak cell, weak self, weak model] in
-            guard let cell, let self, let model, obj(cell,"commentModel") === model else { return [] }
+        guard !yes(item,"commentFolded") else { return }
+        let hasMedia = (c[.blockMedia] || c[.saveImages]) &&
+            (yes(item,"hasImage") || yes(item,"hasSticker") || (number(item,"imageCount")?.intValue ?? 0) > 0 ||
+             obj(item,"stickerData") != nil || (obj(item,"imageList") as? NSArray)?.count ?? 0 > 0)
+        if hasMedia, c[.blockMedia], !c[.blockedImages].isEmpty {
+            filterCommentArt(cell,item)
+            later(0.65) { [weak item] effect,row in
+                guard let cell = row as? UIView, let item, cell.displayed, obj(cell,"commentModel") === item else { return }
+                effect.filterCommentArt(cell,item)
+            }
+        }
+        let canCopy = c[.copyText] && !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+        let canMute = c[.commentAuthors] && author != nil && (TabLayout.me == nil || string(obj(item,"author"),"userID") != TabLayout.me)
+        let commands = canCopy || canMute || (hasMedia && (c[.blockMedia] || (c[.saveImages] && yes(item,"allowDownloadPhoto"))))
+        let date = c[.commentTime] ? DisplayComment.time(item):nil
+        guard commands || date != nil else { return }
+        let stamp = date.map(Discussion.timeText)
+        let full = date.map { PostDate.format($0.timeIntervalSince1970) }
+        let accessory = CommentAccessory(cell:cell,stamp:stamp,hasCommands:commands)
+        accessory.button.accessibilityValue = full
+        let version = revision
+        let resolve: () -> (NSObject,UIView)? = { [weak cell,weak self,weak item] in
+            guard self?.revision == version, let cell, cell.displayed, let item, obj(cell,"commentModel") === item else { return nil }
+            return (item,cell)
+        }
+        let make: Media.Action = { name,icon,body in
+            UIAction(title:name,image:UIImage(systemName:icon)) { _ in
+                guard let (item,cell) = resolve() else { return }
+                body(item,cell)
+            }
+        }
+        let content = UIDeferredMenuElement.uncached { done in
+            guard let (item,cell) = resolve() else { done([]); return }
             var options: [UIMenuElement] = []
-            if c[.copyText], !text.isEmpty {
-                options.append(UIAction(title:tr("Копировать текст","Copy text"),image:UIImage(systemName:"doc.on.doc")) { _ in
-                    UIPasteboard.general.string = text
+            if canCopy {
+                options.append(make(tr("Скопировать текст","Copy text"),"doc.on.doc") { current,cell in
+                    guard let body = string(current,"content"), !body.isEmpty else { return }
+                    UIPasteboard.general.string = body
+                    Notice.show(tr("Текст скопирован","Text copied"),in:cell)
                 })
             }
-            for (_,image) in self.pictures(cell) {
-                if c[.blockMedia] {
-                    options.append(UIAction(title:tr("Скрывать это изображение","Block this image"),image:UIImage(systemName:"eye.slash")) { _ in
-                        guard let key = Visible.imageID(image,remember:true) else { return }
-                        Model.shared.config[.blockedImages].append(key)
-                    })
-                }
-                if c[.saveImages], yes(model,"allowDownloadPhoto") {
-                    options.append(UIAction(title:tr("Сохранить изображение","Save image"),image:UIImage(systemName:"square.and.arrow.down")) { [weak cell] _ in
-                        if let cell { Media.share([image],from:cell) }
-                    })
-                }
+            if let full {
+                options.append(make(full,"clock") { _,cell in
+                    UIPasteboard.general.string = full
+                    Notice.show(tr("Дата и время скопированы","Date and time copied"),in:cell)
+                })
             }
-            return options
+            if hasMedia {
+                let permitted = yes(item,"allowDownloadPhoto")
+                let count = options.count
+                for picture in DiscussionAttachment.attachments(in:cell,comment:item,forMenu:true) {
+                    picture.addOptions(&options,allowSave:permitted,action:make)
+                }
+                if options.count == count { options.append(Media.disabled(tr("Изображение ещё не загружено","Image not loaded yet"),icon:"photo")) }
+            }
+            if canMute, let author {
+                let muted = Model.shared.rules.muted.contains(account(author))
+                let title = muted ? tr("Показывать \(author)","Unmute \(author)"):tr("Скрыть \(author)","Mute \(author)")
+                options.append(make(title,muted ? "eye":"eye.slash") { item,cell in
+                    guard DisplayComment.handle(item) == author else { return }
+                    if muted {
+                        Model.shared.config[.mutedCommenters].removeAll { account($0) == account(author) }
+                        Notice.show(tr("Комментарии автора снова видны","Creator unmuted"),in:cell)
+                    } else {
+                        guard Model.shared.config[.mutedCommenters].count < 500 else {
+                            Notice.show(tr("В списке уже 500 авторов","This list already has 500 creators"),in:cell)
+                            return
+                        }
+                        Model.shared.config[.mutedCommenters].append(author)
+                        Notice.show(tr("Комментарии автора скрыты","Creator’s comments hidden"),in:cell)
+                    }
+                })
+            }
+            done(options)
         }
-        retained = menu
-        let interaction = UIContextMenuInteraction(delegate:menu)
-        cell.addInteraction(interaction)
-        rollback.append { [weak cell] in cell?.removeInteraction(interaction) }
+        accessory.button.menu = UIMenu(children:[content])
+        install(accessory,in:cell)
+        accessory.setNeedsLayout()
+    }
+
+    private func coverComment(in cell: UIView,item: NSObject,muted: Bool) {
+        let cover = Control(type:.system)
+        cover.frame = cell.bounds
+        cover.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+        cover.backgroundColor = .systemBackground
+        cover.tintColor = .secondaryLabel
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName:"eye.slash")
+        config.imagePadding = 7
+        config.title = muted ? tr("Автор скрыт","Muted creator"):tr("Скрытый комментарий","Hidden comment")
+        config.subtitle = tr("Коснитесь, чтобы показать","Tap to show")
+        config.titleAlignment = .leading
+        config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize:16)
+        cover.configuration = config
+        if let content = (cell as? UITableViewCell)?.contentView {
+            let previous = content.accessibilityElementsHidden
+            content.accessibilityElementsHidden = true
+            rollback.append { [weak content] in content?.accessibilityElementsHidden = previous }
+        }
+        let version = revision
+        cover.addAction(UIAction { [weak self,weak item,weak cell] _ in
+            guard let self, self.revision == version, let item, let cell, obj(cell,"commentModel") === item else { return }
+            self.undo()
+            self.comment(cell,revealed:true)
+        },for:.touchUpInside)
+        install(cover,in:cell)
     }
 }

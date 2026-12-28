@@ -1,0 +1,200 @@
+import SwiftUI
+
+struct SearchEntry: Identifiable {
+    let section: Panel
+    let label: BilingualLabel
+    let key: String?
+    let terms: String
+    let flag: Flag?
+    let group: Group?
+    var id: String { section.rawValue + "/" + (key ?? "all") }
+    private let title: String
+    private let context: String
+
+    init(_ section:Panel,_ key:String?,_ label:BilingualLabel,_ terms:String = "",flag:Flag? = nil,group:Group? = nil) {
+        self.section = section
+        self.label = label
+        self.key = key
+        self.terms = terms
+        self.flag = flag
+        self.group = group
+        self.title = Self.words(label.both)
+        self.context = Self.words(label.both + " " + terms + " " + section.label.both)
+    }
+
+    private static func words(_ input:String) -> String {
+        let cleaned = normal(input).replacingOccurrences(of:"ё",with:"е")
+        return cleaned.components(separatedBy:CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator:" ")
+    }
+    private static let catalog: [SearchEntry] = {
+        var list = [SearchEntry]()
+        for panel in Panel.allCases {
+            list.append(SearchEntry(panel,nil,panel.label))
+            for f in panel.flags { list.append(SearchEntry(panel,f.rawValue,f.label,f.terms,flag:f)) }
+            for g in panel.groups {
+                let more: String
+                switch g {
+                case .authors: more = "пользователь скрыть заблокировать username creator mute author"
+                case .alwaysShow: more = "белый список исключения авторов allowlist whitelist"
+                case .words,.commentWords: more = "словарь фильтр ключевые слова phrases filter keywords"
+                case .blockedImages: more = "черный список фото стикеров sticker blacklist photos"
+                case .topTabs: more = "скрыть для вас подписки друзья hiding for you following friends"
+                case .hiddenTabs,.tabOrder: more = "изменить порядок переместить нижние вкладки reorder dock bar"
+                case .tags: more = "хэштег hashtags keywords"
+                case .exceptions: more = "разрешить исключения friends reposts exceptions"
+                default: more = ""
+                }
+                list.append(SearchEntry(panel,g.rawValue,g.label,more,group:g))
+            }
+        }
+        func add(_ p: Panel,_ id: String,_ ru: String,_ en: String,_ more: String = "") {
+            list.append(SearchEntry(p,id,BilingualLabel(ru,en),more))
+        }
+        add(.look,"theme","Темы","Themes","стиль дизайн цвет оформление presets accent palette")
+        add(.look,"accent","Цвет акцента","Accent color","палитра свой выбрать custom rgb hex picker")
+        add(.look,"shape","Форма аватаров","Avatar shape","скругление квадрат круг печенье радиус обводка cookie avatar radius stories live rings")
+        add(.look,"tabScale","Масштаб значков","Icon size","размер нижние кнопки scale buttons")
+        add(.look,"tabSpacing","Расстояние между вкладками","Tab spacing","отступы панель gap")
+        add(.feed,"duration","Длительность видео","Video length","продолжительность короткие длинные секунды duration short long seconds")
+        add(.discussion,"opacity","Прозрачность комментариев","Comment opacity","прозрачные прозрачность сдвиг transparency")
+        add(.media,"videoCopy","Копия без водяного знака","Watermark-free copy","вотермарка скачать без водяного знака no watermark")
+        add(.media,"videoQuality","Качество видео","Video quality","разрешение размер скачать исходник 720p 1080p resolution original quality")
+        add(.media,"saveTo","Место сохранения","Save destination","фото файлы поделиться photos files share downloads")
+        add(.media,"videoButton","Кнопка на видео","Post button","позиция отступ высота слева справа position height")
+        add(.player,"speed","Скорость воспроизведения","Playback speed","ускорение замедлить 3x 3х")
+        add(.player,"progressWidth","Толщина шкалы времени","Seek bar thickness","толщина полосы progress width")
+        add(.prefs,"language","Язык приложения","App language","настройки русский английский russian english auto ru en")
+        add(.prefs,"installation","Установка и вход","Installation and sign-in","диагностика журнал подпись связка ключей login keychain diagnostic log bundle")
+        add(.prefs,"transfer","Импорт и экспорт","Import and export","перенос сохранить настройки восстановить json backup")
+        add(.prefs,"reset","Сброс настроек","Reset settings","сбросить restore defaults")
+        add(.inbox,"eraseMessages","Очистка истории","Clear message history","очистить кеш удалить текст erase clear text cache")
+        return list
+    }()
+    static func find(_ text: String) -> [SearchEntry] {
+        let word = words(String(text.prefix(100)))
+        let parts = word.split(separator:" ").map(String.init)
+        guard !parts.isEmpty else { return [] }
+        var values = [(entry:SearchEntry,score:Int)]()
+        for item in catalog {
+            guard parts.allSatisfy({ item.context.contains($0) }) else { continue }
+            let quality = item.title == word ? 100:(item.title.hasPrefix(word) ? 80:(item.title.contains(word) ? 70:20))
+            let score = quality + parts.filter { item.title.contains($0) }.count * 4 + (item.key == nil ? 1:0)
+            values.append((item,score))
+        }
+        return values.sorted { $0.score > $1.score }.map(\.entry)
+    }
+    func target(_ c: Settings) -> String? {
+        guard let key else { return nil }
+        switch section {
+        case .privacy: return c[.ghost] ? key:Flag.ghost.rawValue
+        case .feed: return group == .exceptions && !c[.reposts] ? Flag.reposts.rawValue:key
+        case .discussion: return group == .blockedImages && !c[.blockMedia] && c[.blockedImages].isEmpty ? Flag.blockMedia.rawValue:key
+        case .media:
+            if key == "videoButton" || flag == .toolsOnLeft { return c.hasPostMenu ? key:Flag.saveMedia.rawValue }
+            if key == "saveTo", !c.hasMedia { return Flag.saveMedia.rawValue }
+            if key == "videoQuality", !c[.saveMedia] { return Flag.saveMedia.rawValue }
+            if (key == "videoCopy" || flag == .quickSave) && !c[.saveMedia] && !c[.saveImages] { return Flag.saveMedia.rawValue }
+            return key
+        case .look:
+            let needsBar = ["tabScale","tabSpacing","hiddenTabs","tabOrder","glass","centered","noTitles","tabIndicator","tabHaptics"]
+            return !c[.dock] && needsBar.contains(key) ? Flag.dock.rawValue:key
+        case .player: return key == "progressWidth" && !c[.progress] ? Flag.progress.rawValue:key
+        default: return key
+        }
+    }
+}
+
+struct SearchResults: View {
+    @ObservedObject var model = Model.shared
+    let query: String
+    var body: some View {
+        let results = SearchEntry.find(query)
+        if results.isEmpty {
+            VStack(spacing:10) {
+                Image(systemName:"magnifyingglass").font(.title2).foregroundColor(.secondary)
+                Text(tr("Ничего не найдено","No matching settings")).font(.headline)
+                Text(tr("Попробуйте «скорость», PiP или «водяной знак».","Try “speed”, PiP or “watermark”."))
+                    .font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.center)
+            }.frame(maxWidth:.infinity).padding(.top,40)
+        } else {
+            Card {
+                LazyVStack(alignment:.leading,spacing:0) {
+                    ForEach(results) { hit in
+                        if hit.id != results.first?.id { Divider().padding(.leading,35) }
+                        NavigationLink { PanelScreen(panel:hit.section,target:hit.target(model.config)) } label: {
+                            HStack(spacing:12) {
+                                Image(systemName:hit.section.icon).frame(width:22).accessibilityHidden(true)
+                                VStack(alignment:.leading,spacing:4) {
+                                    Text(hit.label.text).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+                                    if hit.key != nil {
+                                        Text(hit.section.title).font(.footnote).foregroundColor(.secondary)
+                                    }
+                                }
+                                Spacer(minLength:0)
+                                if let key = hit.flag, model.config[key] {
+                                    Image(systemName:"checkmark").font(.footnote.bold()).foregroundColor(model.config.readableTint)
+                                        .accessibilityLabel(tr("Включено","On"))
+                                }
+                                NextArrow()
+                            }.foregroundColor(.primary).padding(.vertical,12).frame(minHeight:53).contentShape(Rectangle())
+                        }.buttonStyle(RowPress())
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct PinSettings: View {
+    @ObservedObject var model = Model.shared
+    @State private var query = ""
+    var body: some View {
+        let pinned = model.config.pinned?.filter(\.canPin) ?? []
+        let matches = Set(SearchEntry.find(query).compactMap(\.flag))
+        SettingsPage {
+            SearchLine(placeholder:tr("Найти переключатель","Find a switch"),text:$query)
+            if normal(query).isEmpty {
+                Card {
+                    HStack {
+                        Text(tr("Закреплено","Pinned")).font(.headline)
+                        Spacer()
+                        Text("\(pinned.count) / 5").foregroundColor(.secondary).monospacedDigit()
+                    }.frame(minHeight:52)
+                    if pinned.isEmpty {
+                        Note(tr("Выберите до пяти переключателей. Они появятся на главной странице JerkTok.",
+                                "Choose up to five switches for the JerkTok home screen.")).padding(.bottom,14)
+                    } else {
+                        ForEach(pinned,id:\.self) { flag in
+                            Divider()
+                            choice(flag,pinned:pinned)
+                        }
+                    }
+                }
+            } else if !matches.contains(where:\.canPin) { Note(tr("Ничего не найдено","No matching switches")) }
+            ForEach(Panel.allCases,id:\.self) { panel in
+                let options = panel.flags.filter { $0.canPin && (normal(query).isEmpty ? !pinned.contains($0):matches.contains($0)) }
+                if !options.isEmpty {
+                    Card(panel.title) {
+                        ForEach(options,id:\.self) { flag in
+                            if flag != options.first { Divider() }
+                            choice(flag,pinned:pinned)
+                        }
+                    }
+                }
+            }
+        }.navigationTitle(tr("Быстрый доступ","Quick access")).navigationBarTitleDisplayMode(.inline)
+    }
+    private func choice(_ option:Flag,pinned:[Flag]) -> some View {
+        let selected = pinned.contains(option)
+        let full = !selected && pinned.count >= 5
+        return Button { model.setPinned(option,!selected) } label: {
+            HStack(spacing:10) {
+                Image(systemName:selected ? "minus.circle.fill":"plus.circle")
+                    .foregroundColor(selected ? .red:model.config.readableTint).font(.system(size:19))
+                Text(option.quickLabel).foregroundColor(.primary).multilineTextAlignment(.leading)
+                Spacer(minLength:4)
+            }.padding(.vertical,10).frame(minHeight:50).contentShape(Rectangle())
+        }.disabled(full).opacity(full ? 0.45:1).buttonStyle(RowPress())
+            .accessibilityValue(selected ? tr("Закреплено","Pinned"):tr("Не закреплено","Unpinned"))
+    }
+}

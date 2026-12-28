@@ -21,6 +21,13 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         ("confirmations",.confirm,.light,.ru), ("comments",.discussion,.dark,.en),
         ("downloads",.media,.light,.ru), ("downloadsEN",.media,.dark,.en),
         ("overlays",.overlays,.dark,.ru), ("player",.player,.light,.en),
+        ("playerRU",.player,.dark,.ru), ("commentsRU",.discussion,.light,.ru),
+        ("feedRU",.feed,.dark,.ru), ("links",.links,.light,.ru),
+        ("messagesEN",.inbox,.light,.en), ("privacyEN",.privacy,.light,.en),
+        ("confirmation",.confirm,.dark,.ru), ("confirmationEN",.confirm,.light,.en),
+        ("avatars",.look,.light,.ru), ("tabs",.look,.dark,.ru),
+        ("toolPosition",.media,.dark,.ru), ("pinned",nil,.dark,.ru),
+        ("appearanceEN",.look,.dark,.en),
         ("preferences",.prefs,.light,.ru), ("installation",.prefs,.light,.ru),
         ("installationEN",.prefs,.dark,.en)
     ]
@@ -86,7 +93,10 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                       export.contains("keychainReadback"), !export.contains(Bundle.main.bundleIdentifier!),
                       !export.contains("SIMULATOR0"), !export.contains("://"), !export.contains("@")
                 else { fatalError("Recovery or private export failed") }
-                self.next()
+                Task { @MainActor in
+                    await NativeChecks.settings(window)
+                    self.next()
+                }
             }
         }
     }
@@ -105,14 +115,19 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         guard let window else { return }
         guard !pages.isEmpty else {
             let path = directory.appendingPathComponent("result.txt")
-            DispatchQueue.global(qos:.userInitiated).async {
+            Task.detached(priority:.userInitiated) {
                 let result = LocalKeychain.check()
                 let status: String
-                switch result {
-                case .success(privateGroup:true,prefixChanged:false): status = "PASS"
-                default: status = "FAIL"
+                do {
+                    try await ExportChecks.media()
+                    guard case .success(privateGroup:true,prefixChanged:false) = result else { throw JTError.unavailable }
+                    status = "PASS"
+                } catch {
+                    let fail = "FAIL · media or simulator checks failed · \(error)"
+                    try? fail.write(to:path,atomically:true,encoding:.utf8)
+                    return
                 }
-                let report = "\(status) · production settings rendered, stall recorded, log recovered after relaunch and exported\nSimulator Keychain · \(result)"
+                let report = "\(status) · settings row opened and dismissed, RU/EN search, pinned switches, log recovery, portrait and landscape exports, no upscaling, missing audio and M4A\nSimulator Keychain · \(result)"
                 try? report.write(to:path,atomically:true,encoding:.utf8)
             }
             return
@@ -120,24 +135,38 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         let (file,page,theme,language) = pages.removeFirst()
         var config = Settings()
         config.language = language
-        if page == .look { config.mine = .cookie; config.others = .soft; config[.dock] = true; config[.glass] = true }
-        if page == .privacy { config[.ghost] = true; config[.active] = true; config[.profiles] = true }
+        if page == .look {
+            config.mine = .cookie; config.others = .soft; config[.dock] = true; config[.glass] = true
+            config[.tabIndicator] = true; config[.tabHaptics] = true
+        }
+        if page == .privacy { config[.ghost] = true; config[.active] = true; config[.profiles] = true; config[.posts] = true }
         if page == .feed { config[.reposts] = true; config[.ads] = true }
+        if page == .inbox { config[.keepText] = true; config[.exactTime] = true }
+        if page == .links { config[.date] = true; config[.links] = true; config[.copyCaption] = true }
+        if page == .overlays { config[.likeCount] = true; config[.hideLocation] = true }
+        if file == "pinned" {
+            config.pinned = [.ads,.focusMode,.likeVideo]
+            config[.ads] = true; config[.saveMedia] = true; config[.focusMode] = true
+        }
         if page == .confirm { config[.likeVideo] = true; config[.follow] = true; config[.comment] = true }
         if page == .discussion { config[.blockMedia] = true; config[.copyText] = true }
         if page == .media { config[.saveMedia] = true; config[.saveAudio] = true; config[.saveImages] = true; config[.quickSave] = true }
         if page == .player { config.speed = 1.25; config[.speedMenu] = true; config[.progress] = true }
         Model.shared.config = config
         window.overrideUserInterfaceStyle = theme
-        if file.hasPrefix("installation") {
+        let target = ["avatars":"shape","tabs":"tabOrder","toolPosition":"videoButton"][file]
+        if file == "confirmation" || file == "confirmationEN" {
+            window.rootViewController = UIHostingController(rootView:
+                Root(page:.confirm).overlay(ConfirmationPanel(flag:.follow,creator:nil,decide:{ _ in })))
+        } else if file.hasPrefix("installation") {
             window.rootViewController = UIHostingController(rootView:NavigationView {
                 Installation().navigationBarTitleDisplayMode(.inline)
             }.navigationViewStyle(.stack))
         } else {
-            window.rootViewController = UIHostingController(rootView:Root(page:page))
+            window.rootViewController = UIHostingController(rootView:Root(page:page).environment(\.settingsTarget,target))
         }
         window.makeKeyAndVisible()
-        DispatchQueue.main.asyncAfter(deadline:.now()+1.25) {
+        DispatchQueue.main.asyncAfter(deadline:.now()+(target != nil ? 2.8:1.10)) {
             window.layoutIfNeeded()
             var rendered = false
             let image = UIGraphicsImageRenderer(bounds:window.bounds).image { _ in

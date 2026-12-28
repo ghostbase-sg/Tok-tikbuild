@@ -1,0 +1,159 @@
+// Only linked by the Simulator workflow. Exercise the shipping UIKit control,
+// SwiftUI settings, media validators and AVFoundation exporter with local inputs.
+import UIKit
+import AVFoundation
+
+@MainActor
+enum NativeChecks {
+    static func settings(_ window: UIWindow) async {
+        let vc = UIViewController()
+        let list = UICollectionView(frame:window.bounds,collectionViewLayout:UICollectionViewFlowLayout())
+        list.contentInsetAdjustmentBehavior = .never
+        list.contentInset.top = 8
+        vc.view = list
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        SettingsRow.install(in:list,owner:vc)
+        let inset = list.contentInset.top
+        precondition(inset > 52)
+        SettingsRow.install(in:list,owner:vc)
+        let items = list.subviews.compactMap { $0 as? SettingsRow }
+        precondition(items.count == 1 && list.contentInset.top == inset)
+        list.contentInset.top = 8
+        list.setContentOffset(CGPoint(x:0,y:-8),animated:false)
+        SettingsRow.install(in:list,owner:vc)
+        window.layoutIfNeeded()
+        let row = items[0]
+        precondition(abs(list.contentInset.top-inset) < 0.1 && row.displayed)
+        let center = CGPoint(x:row.frame.midX,y:row.frame.midY)
+        precondition(list.hitTest(center,with:nil) === row)
+        row.sendActions(for:.touchUpInside)
+        for _ in 0..<80 {
+            if vc.presentedViewController?.viewIfLoaded?.window === window, vc.transitionCoordinator == nil { break }
+            try? await Task.sleep(nanoseconds:100_000_000)
+        }
+        guard let presented = vc.presentedViewController, Host.instance.presented === presented,
+              presented.viewIfLoaded?.window === window else { fatalError("Settings didn't open from their row") }
+        await withCheckedContinuation { (done: CheckedContinuation<Void,Never>) in
+            presented.dismiss(animated:false) { done.resume() }
+        }
+        precondition(vc.presentedViewController == nil)
+        for locale in [LocaleChoice.ru,.en] {
+            var c = Settings()
+            c.language = locale
+            Model.shared.config = c
+            Model.shared.setPinned(.saveMedia,true)
+            Model.shared.setPinned(.saveMedia,true)
+            precondition(Model.shared.config.pinned == [.saveMedia])
+            Model.shared.toggle(.saveMedia).wrappedValue = true
+            precondition(Model.shared.config.hasPostMenu)
+            Model.shared.toggle(.saveMedia).wrappedValue = false
+            precondition(!Model.shared.config.changesFeed)
+            for query in ["без водяного знака","no watermark"] {
+                let hits = SearchEntry.find(query)
+                precondition(hits.contains { $0.section == .media && $0.target(c) == Flag.saveMedia.rawValue })
+            }
+            precondition(SearchEntry.find("faceid").contains { $0.flag == .lockChats })
+            precondition(SearchEntry.find("cookie").contains { $0.section == .look })
+            let flags = Set(Panel.allCases.flatMap(\.flags))
+            precondition(flags == Set(Flag.allCases), "A switch cannot be found in settings")
+            precondition(Set(Panel.confirm.flags).count == 8)
+            precondition(Panel.confirm.flags.allSatisfy { !$0.confirmText.verb.isEmpty && !$0.confirmText.question.isEmpty })
+        }
+        Model.shared.config = Settings()
+    }
+}
+
+enum ExportChecks {
+    private static func movie(at url: URL,width: Int,height: Int) async throws {
+        let writer = try AVAssetWriter(outputURL:url,fileType:.mp4)
+        let input = AVAssetWriterInput(mediaType:.video,outputSettings:[
+            AVVideoCodecKey:AVVideoCodecType.h264,AVVideoWidthKey:width,AVVideoHeightKey:height
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput:input,sourcePixelBufferAttributes:nil)
+        guard writer.canAdd(input) else { throw JTError.unavailable }
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? JTError.unavailable }
+        writer.startSession(atSourceTime:.zero)
+        for frame in 0..<4 {
+            var buffer: CVPixelBuffer?
+            guard CVPixelBufferCreate(kCFAllocatorDefault,width,height,kCVPixelFormatType_32BGRA,nil,&buffer) == kCVReturnSuccess,
+                  let buffer else { throw JTError.invalid }
+            CVPixelBufferLockBaseAddress(buffer,[])
+            if let base = CVPixelBufferGetBaseAddress(buffer) {
+                memset(base,Int32(50+frame*45),CVPixelBufferGetBytesPerRow(buffer)*height)
+            }
+            CVPixelBufferUnlockBaseAddress(buffer,[])
+            for _ in 0..<150 {
+                if input.isReadyForMoreMediaData { break }
+                try await Task.sleep(nanoseconds:20_000_000)
+            }
+            guard input.isReadyForMoreMediaData,
+                  adaptor.append(buffer,withPresentationTime:CMTime(value:Int64(frame),timescale:4)) else {
+                writer.cancelWriting()
+                throw JTError.unavailable
+            }
+        }
+        writer.endSession(atSourceTime:CMTime(value:1,timescale:1))
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw writer.error ?? JTError.invalid }
+    }
+    private static func silence(at file: URL) throws {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate:44100,channels:1),
+              let samples = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:44100),
+              let data = samples.floatChannelData else { throw JTError.invalid }
+        samples.frameLength = 44100
+        data[0].update(repeating:0,count:44100)
+        let writer = try AVAudioFile(forWriting:file,settings:format.settings)
+        try writer.write(from:samples)
+    }
+    static func media() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let bytes = await MainActor.run {
+            UIGraphicsImageRenderer(size:CGSize(width:32,height:32)).pngData { ctx in
+                UIColor.systemTeal.setFill()
+                ctx.fill(CGRect(x:0,y:0,width:32,height:32))
+            }
+        }
+        let image = try await MediaFiles.storeImage(bytes,into:root)
+        let copy = try Data(contentsOf:image)
+        precondition(copy == bytes)
+        do {
+            _ = try MediaFiles.inspect(image,kind:.video,limit:10_000_000)
+            throw JTError.invalid
+        } catch TransferError.unsupported {}
+        for (w,h) in [(900,1600),(1600,900)] {
+            let folder = root.appendingPathComponent(String(w),isDirectory:true)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            let file = folder.appendingPathComponent("clip.mp4")
+            try await movie(at:file,width:w,height:h)
+            _ = try MediaFiles.inspect(file,kind:.video,limit:10_000_000)
+            let original = try await MediaFiles.render(file,size:.source,audio:false) { _ in }
+            let smaller = try await MediaFiles.render(file,size:.hd720,audio:false) { _ in }
+            let noUpscale = try await MediaFiles.render(file,size:.hd1080,audio:false) { _ in }
+            guard original == file, smaller != file, noUpscale == file else { throw JTError.invalid }
+            let asset = AVURLAsset(url:smaller)
+            guard let video = try await asset.loadTracks(withMediaType:.video).first else { throw JTError.missing }
+            let dimensions = try await video.load(.naturalSize)
+            let transform = try await video.load(.preferredTransform)
+            let size = dimensions.applying(transform)
+            let width = abs(size.width), height = abs(size.height)
+            guard width > 0, height > 0, min(width,height) <= 720, max(width,height) <= 1280,
+                  (width < height) == (w < h) else { throw JTError.invalid }
+            do {
+                _ = try await MediaFiles.render(file,size:.source,audio:true) { _ in }
+                throw JTError.invalid
+            } catch TransferError.missingTrack {}
+        }
+        let source = root.appendingPathComponent("silence.caf")
+        try silence(at:source)
+        let audio = try await MediaFiles.render(source,size:.source,audio:true) { _ in }
+        let clip = AVURLAsset(url:audio)
+        guard audio.pathExtension == "m4a", try await !clip.loadTracks(withMediaType:.audio).isEmpty,
+              try await clip.loadTracks(withMediaType:.video).isEmpty else { throw JTError.invalid }
+    }
+}

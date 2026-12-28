@@ -12,7 +12,7 @@ enum PrivacyControl: String, CaseIterable {
         }
     }
     func requested(in c: Settings) -> Bool { c[.ghost] && required.allSatisfy { c[$0] } }
-    private static let marks = Set<Character>("„“”«»\"‘’")
+    private static let marks = Set<Character>("„“”«»\"‘’\u{200B}\u{200E}\u{200F}")
     static func label(_ raw: String) -> String {
         String(normal(String(raw.prefix(180))).filter { !marks.contains($0) })
             .split(whereSeparator:\.isWhitespace).joined(separator:" ")
@@ -24,24 +24,29 @@ enum PrivacyControl: String, CaseIterable {
         case "статус активности","activity status","сетевой статус","статус в сети": return .active
         case "статус прочитано","статус прочтения","прочитано","read status","read receipts","отчеты о прочтении",
              "отчёты о прочтении","статус прочтения сообщений","статус прочитано в сообщениях": return .read
-        case "viewer history": return .viewers
+        case "viewer history","profile and post view history","история просмотров профиля и публикаций": return .viewers
         case "история просмотров":
             // This wording also appears in the watch-history settings.
             let section = label(page ?? "")
             let hint = normal(subtitle ?? "")
-            if ["зрители","просмотры","viewers","история зрителей"].contains(section) ||
+            if ["зрители","просмотры","viewers","viewer history","история зрителей"].contains(section) ||
                 (hint.contains("профил") && hint.contains("публикац")) { return .viewers }
-            if ["просмотры профиля","история просмотра профиля"].contains(section) { return .profiles }
-            if ["просмотры публикаций","история просмотров публикаций"].contains(section) { return .posts }
+            if ["просмотры профиля","история просмотра профиля","история просмотров профиля","profile views"].contains(section) { return .profiles }
+            if ["просмотры публикаций","история просмотров публикаций","история просмотра публикаций","post views"].contains(section) { return .posts }
             return nil
         default: return nil
         }
     }
-    var sections: Set<String> {
+    // Earlier settings layouts use two destinations. Prefer the selected one
+    // before falling back to the combined viewer page.
+    var sections: [String] {
+        let shared = ["зрители","просмотры","viewers","viewer history"]
         switch self {
-        case .profiles,.posts,.viewers: return ["зрители","просмотры","viewers","viewer history","история просмотров профиля","profile views","post views","просмотры профиля","просмотры публикаций"]
-        case .read: return ["личные сообщения","direct messages","message settings"]
-        case .active: return ["конфиденциальность","privacy","статус активности","activity status"]
+        case .profiles: return ["просмотры профиля","profile views","история просмотров профиля","profile view history"] + shared
+        case .posts: return ["просмотры публикаций","post views","история просмотров публикаций","post view history"] + shared
+        case .viewers: return shared
+        case .read: return ["личные сообщения","direct messages","message settings","настройки сообщений"]
+        case .active: return ["конфиденциальность","privacy","статус активности","activity status","сетевой статус","статус в сети"]
         }
     }
 }

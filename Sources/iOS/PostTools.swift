@@ -3,7 +3,7 @@ import UIKit
 @MainActor
 enum PostTools {
     static var focus = false
-    static var speeds: [Double] { [0.25,0.5,0.75,1,1.25,1.5,1.75,2,2.5,3] }
+    static var speeds: [Double] { (1...12).map { Double($0)/4 } }
     static func speedTitle(_ rate: Double) -> String {
         rate.formatted(.number.locale(Locale(identifier:Model.shared.ru ? "ru":"en")).precision(.fractionLength(0...2))) + "×"
     }
@@ -62,7 +62,8 @@ extension Effect {
         let button = Control(type:.custom)
         let version = revision
         let postID = identity
-        let quick = c[.quickSave] && (c[.saveMedia] || c[.saveImages])
+        let quickTitle = Media.quickTitle(post)
+        let quick = quickTitle != nil
         func icon(_ name: String) -> UIImage? {
             UIImage(systemName:name,withConfiguration:UIImage.SymbolConfiguration(pointSize:19,weight:.semibold))
         }
@@ -74,7 +75,7 @@ extension Effect {
         let focused = c[.focusMode] && PostTools.focus
         button.setImage(icon(focused ? "eye":(c.hasMedia ? "arrow.down.to.line":"ellipsis")),for:.normal)
         button.accessibilityLabel = focused ? tr("Показать интерфейс","Show controls"):
-            (quick ? tr("Сохранить публикацию","Save post"):tr("Действия JerkTok","JerkTok actions"))
+            (quickTitle ?? tr("Действия JerkTok","JerkTok actions"))
         if quick || focused { button.accessibilityHint = tr("Удерживайте для меню","Touch and hold for more actions") }
         let left = c[.toolsOnLeft]
         let top = view.safeAreaInsets.top+55
@@ -100,11 +101,12 @@ extension Effect {
             PostTools.focus.toggle()
             Host.instance.receive(owner,"post")
         }
-        let content = UIDeferredMenuElement.uncached { done in
+        let content = UIDeferredMenuElement.uncached { [weak self] done in
             guard let (post,_) = resolve() else { done([]); return }
             let config = Model.shared.config
-            var items = Media.actions(post,make)
-            if config[.speedMenu], !yes(post,"isLive"), obj(post,"video") != nil {
+            var items = Media.actions(post,owner:self?.owner,make)
+            if config[.speedMenu], !yes(post,"isLive"), !yes(post,"isAds"),
+               obj(post,"photoAlbum") == nil, obj(post,"video") != nil {
                 let rates = PostTools.speeds.map { rate in
                     let action = make(PostTools.speedTitle(rate),"speedometer") { _,area in
                         Model.shared.config.speed = rate

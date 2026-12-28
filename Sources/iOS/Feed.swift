@@ -1,41 +1,19 @@
 import UIKit
-import AVKit
-
-@MainActor
-private enum Scroll {
-    static var skipped = 0
-    static var last = Date.distantPast
-    static func next(_ root: UIView) -> Bool {
-        guard let cell = Visible.cell(root), let list = cell.ancestor(UIScrollView.self),
-              !list.isTracking, !list.isDragging, !list.isDecelerating,
-              list.bounds.height > 300, cell.bounds.height > 0.7*list.bounds.height,
-              abs(cell.convert(cell.bounds,to:list).midY-list.bounds.midY) < list.bounds.height*0.26 else { return false }
-        if Date().timeIntervalSince(last) > 2 { skipped = 0 }
-        guard skipped < 12 else { return false }
-        if let cv = list as? UICollectionView, let row = cell as? UICollectionViewCell,
-           let path = cv.indexPath(for:row), path.item+1 < cv.numberOfItems(inSection:path.section) {
-            cv.scrollToItem(at:IndexPath(item:path.item+1,section:path.section),at:.centeredVertically,animated:false)
-        } else if let table = list as? UITableView, let row = cell as? UITableViewCell,
-                  let path = table.indexPath(for:row), path.row+1 < table.numberOfRows(inSection:path.section) {
-            table.scrollToRow(at:IndexPath(row:path.row+1,section:path.section),at:.middle,animated:false)
-        } else { return false }
-        skipped += 1
-        last = Date()
-        return true
-    }
-}
 
 extension Effect {
     static let buttonFields = ["likes":"i18nTitleButton","comments":"commentButton","shares":"shareButton","saves":"favoriteButton"]
     func rightButton(_ button: UIView) {
         let c = Model.shared.config
         guard let flag = Flag(rawValue:role), let count = Recognition.counter(for:flag) else { return }
-        let label = obj(button,"label") as? UIView
+        let label = (obj(button,"label") as? UIView) ?? button.subviews.compactMap { $0 as? UILabel }
+            .first(where:{ Recognition.numeric($0.text ?? "") })
         if c[flag], c[count] { hide(button); return }
         if c[count], let label { hide(label) }
         if c[flag] {
-            let icons = ["buttonImageView","aweImageView"].compactMap { obj(button,$0) as? UIView }
-            for icon in icons where icon !== button && icon !== label { hide(icon) }
+            let icons = ["containerView","buttonImageView","aweImageView","dmIcon","badgeImageView"]
+                .compactMap { obj(button,$0) as? UIView }
+                .filter { $0 !== button && $0 !== label && $0.isDescendant(of:button) && label?.isDescendant(of:$0) != true }
+            for icon in icons { hide(icon) }
             if !icons.isEmpty && button.isUserInteractionEnabled {
                 button.isUserInteractionEnabled = false
                 rollback.append { [weak button] in button?.isUserInteractionEnabled = true }
@@ -43,73 +21,34 @@ extension Effect {
         }
     }
     func feed(_ owner: NSObject,_ view: UIView,revealed: Bool = false) {
-        guard let post = obj(owner,"model"), matches(post,"AWEAwemeModel"), let id = string(post,"itemID") else { return }
-        identity = id
+        let model = obj(owner,"model")
+        let post = matches(model,"AWEAwemeModel") ? model:nil
+        guard post != nil || FeedSignals.supportedCard(owner) else { return }
+        identity = string(post,"itemID")
         let config = Model.shared.config
         let focus = config[.focusMode] && PostTools.focus
-        let checksContent = !config.enabled.isDisjoint(with:[.ads,.live,.reposts,.ai,.shop,.accounts])
-        let scans = checksContent || config.wantsOverlays || focus || config[.noDouble]
-        let nodes = scans ? Visible.nodes(view,budget:550):[]
-        if config.filtersFeed && !revealed {
-            let labels = checksContent ? nodes.filter { $0 is UIButton || $0.isAccessibilityElement || $0 is UILabel }
-                .map { String(Visible.title($0).prefix(120)) }:[]
-            var entry = Recognition.feed(labels)
-            entry.labels = [string(post,"descriptionString") ?? ""]
-            entry.author = PostTools.author(post) ?? entry.author
-            let video = obj(post,"video")
-            if obj(post,"photoAlbum") == nil, !yes(post,"isStory") {
-                entry.duration = number(video,"durationS")?.doubleValue
-            }
-            if yes(post,"isAds") { entry.kinds.insert(.ads) }
-            if yes(post,"isLive") { entry.kinds.insert(.live) }
-            if yes(post,"isRepost") { entry.kinds.insert(.reposts) }
-            if let uid = string(post,"repostFeedRecallUserID"), uid != "0" { entry.reposterID = uid }
-            if obj(post,"productData") != nil { entry.kinds.insert(.shop) }
-            if yes(obj(post,"aigcInfoModel"),"createByAI") || (number(obj(post,"aigcInfoModel"),"aigcLabelType")?.intValue ?? 0) > 0 {
-                entry.kinds.insert(.ai)
-            }
-            if yes(post,"isUserRecommendBigCard") || yes(post,"isRecommendUserCard") || yes(post,"isRecommendFriend") {
-                entry.kinds.insert(.accounts)
-            }
-            if let reason = Model.shared.rules.reason(entry) {
-                let name = Flag(rawValue:reason)?.title ?? Group(rawValue:reason)?.title ??
-                    (reason == "minSeconds" ? tr("Короткое видео","Short video"):tr("Длинное видео","Long video"))
-                if !config[.holdFiltered], Scroll.next(view) { return }
-                let reveal = Control(type:.custom)
-                reveal.frame = view.bounds
-                reveal.autoresizingMask = [.flexibleWidth,.flexibleHeight]
-                reveal.backgroundColor = UIColor(white:0.065,alpha:1)
-                reveal.titleLabel?.font = TypeScale.text(16,weight:600)
-                reveal.setImage(UIImage(systemName:"eye.slash.circle",withConfiguration:
-                    UIImage.SymbolConfiguration(pointSize:32,weight:.medium)),for:.normal)
-                reveal.tintColor = .white
-                reveal.semanticContentAttribute = .forceLeftToRight
-                reveal.titleLabel?.numberOfLines = 2
-                reveal.titleLabel?.textAlignment = .center
-                reveal.setTitle("   "+name + "\n   " + tr("Показать публикацию","Show post"),for:.normal)
-                reveal.addAction(UIAction { [weak self,weak reveal,weak view,weak post] _ in
-                    guard let self, let view, let owner = self.owner, let post,
-                          obj(owner,"model") === post, reveal?.superview === view else { return }
-                    self.undo()
-                    self.feed(owner,view,revealed:true)
-                },for:.touchUpInside)
-                install(reveal,in:view)
-                guard !config[.holdFiltered] else { return }
-                later(0.35) { [weak view,weak reveal] _,controller in
-                    guard let view, reveal?.superview === view, obj(controller,"model") === post else { return }
-                    if Scroll.next(view) { reveal?.removeFromSuperview() }
-                }
-                return
-            }
+        var nodes: [UIView]?
+        func visible() -> [UIView] {
+            if let nodes { return nodes }
+            let result = Visible.nodes(view,budget:config.wantsOverlays || focus ? 550:320)
+            nodes = result
+            return result
         }
-        if config[.noDouble] || config[.noRefresh] || config.wantsOverlays || focus { applyOverlays(nodes,view,focus:focus) }
+        if !revealed, config.filtersFeed, let reason = FeedSignals.reason(owner,post:post,views:visible) {
+            filterPost(view,reason:reason)
+            return
+        }
+        if config[.noRefresh] || config.wantsOverlays || focus {
+            applyOverlays(config.wantsOverlays || focus ? visible():[],view,focus:focus)
+        }
+        guard let post, identity != nil else { return }
         if config.customHeader { header(view) }
-        if !focus && (config[.date] || config[.region]) {
+        if !focus && (config[.date] || config[.region]), !yes(post,"isLive") {
             var parts: [String] = []
-            if config[.date], let value = number(post,"createTime")?.doubleValue, value > 0 {
+            if config[.date], let value = number(post,"createTime")?.doubleValue, value.isFinite, value > 0 {
                 parts.append(PostDate.format(value))
             }
-            if config[.region], let region = string(post,"region"), region.count == 2 {
+            if config[.region], let region = string(post,"region"), region.count == 2, region.allSatisfy(\.isLetter) {
                 let locale = Locale(identifier:Model.shared.ru ? "ru":"en")
                 if let title = locale.localizedString(forRegionCode:region.uppercased()) { parts.append(title) }
             }
@@ -117,7 +56,7 @@ extension Effect {
                 let label = stamp(parts.joined(separator:" · "),in:view)
                 let offset = config.hasPostMenu && config[.toolsOnLeft] ? 62.0:14.0
                 label.frame.origin = CGPoint(x:offset,y:view.safeAreaInsets.top+66)
-                label.frame.size.width = min(label.frame.width,max(1,view.bounds.width-92))
+                label.frame.size.width = min(label.frame.width,max(1,view.bounds.width-offset-54))
             }
         }
         postTools(view,post:post)
@@ -132,11 +71,12 @@ extension Effect {
         let label = Badge()
         label.text = "  " + text + "  "
         label.font = .monospacedDigitSystemFont(ofSize:11,weight:.semibold)
-        label.backgroundColor = UIColor.black.withAlphaComponent(0.54)
+        label.backgroundColor = UIColor.black.withAlphaComponent(0.60)
         label.textColor = .white
         label.adjustsFontSizeToFitWidth = true
         label.minimumScaleFactor = 0.7
         label.layer.cornerRadius = 6
+        label.layer.cornerCurve = .continuous
         label.clipsToBounds = true
         label.sizeToFit()
         label.frame.size = CGSize(width:min(label.bounds.width,max(0,root.bounds.width-12)),height:21)
@@ -154,7 +94,11 @@ extension Effect {
         case "TTKRepostButtonView": return .hideRepost
         case "TTKFeedBottomPOIView","TTKFeedBottomPOINewRefactorView","TTKFeedBottomPOIRefactorView",
              "TTKFeedPOIBannerView": return .hideLocation
-        default: return Recognition.overlay(Visible.title(view))
+        default:
+            guard view is UIControl || view.isAccessibilityElement else { return nil }
+            let title = Visible.title(view)
+            guard !title.isEmpty, title.utf8.count < 300 else { return nil }
+            return Recognition.overlay(title)
         }
     }
     private func applyOverlays(_ views:[UIView],_ cell: UIView,focus: Bool) {
@@ -165,22 +109,23 @@ extension Effect {
             rollback.append { [weak refresh] in refresh?.isEnabled = true }
         }
         for view in views {
-            if config[.noDouble], view.bounds.width >= cell.bounds.width * 0.75 {
-                for case let tap as UITapGestureRecognizer in view.gestureRecognizers ?? []
-                    where tap.numberOfTapsRequired == 2 && tap.numberOfTouchesRequired == 1 && tap.isEnabled {
-                    tap.isEnabled = false
-                    rollback.append { [weak tap] in tap?.isEnabled = true }
-                }
-            }
-            guard (config.wantsOverlays || focus), view !== cell, view.bounds.height < cell.bounds.height * 0.5 else { continue }
+            guard view !== cell, view.bounds.height < cell.bounds.height * 0.5 else { continue }
             if focus && matches(view,"AWEFeedVideoButton") { hide(view); continue }
-            if config[.hideFollow] && matches(view,"AWEPlayInteractionUserAvatarView") {
-                for key in ["followIconView","followCompleteIconView","followAnimationView","followPromptView"] {
-                    if let child = obj(view,key) as? UIView, child.isDescendant(of:view) { hide(child) }
+            if matches(view,"AWEPlayInteractionUserAvatarView") {
+                if focus || (config[.hideAvatar] && config[.hideFollow]) { hide(view); continue }
+                let follow = ["followIconView","followCompleteIconView","followAnimationView","followPromptView"]
+                    .compactMap { obj(view,$0) as? UIView }.filter { $0.isDescendant(of:view) }
+                if config[.hideFollow] { for child in follow { hide(child) } }
+                if config[.hideAvatar] {
+                    for key in ["userAvatarView","liveMarkView","userAvatarLinkIcon","friendLabel"] {
+                        guard let child = obj(view,key) as? UIView, child.isDescendant(of:view),
+                              !follow.contains(where:{ $0.isDescendant(of:child) }) else { continue }
+                        hide(child)
+                    }
                 }
+                continue
             }
-            guard
-                  let role = overlayRole(view) else { continue }
+            guard let role = overlayRole(view) else { continue }
             if focus { hide(view); continue }
             if matches(view,"AWEFeedVideoButton") { continue }
             if let count = Recognition.counter(for:role) {
@@ -200,18 +145,41 @@ extension Effect {
         }
     }
     func cover(_ cell: UIView) {
-        guard let stat = obj(obj(cell,"model"),"statistics") else { return }
-        func count(_ key:String) -> String? {
-            guard let value = number(stat,key)?.int64Value, value >= 0 else { return nil }
-            return value.formatted(.number.notation(.compactName))
+        guard let model = obj(cell,"model"), let stat = obj(model,"statistics"),
+              cell.bounds.width > 54, cell.bounds.height > 60 else { return }
+        let locale = Locale(identifier:Model.shared.ru ? "ru":"en")
+        let fields = [("diggCount","heart.fill",tr("Лайки","Likes")),
+                      ("commentCount","bubble.right.fill",tr("Комментарии","Comments")),
+                      ("shareCount","arrowshape.turn.up.right.fill",tr("Отправки","Shares"))]
+        let text = NSMutableAttributedString(string:"  ")
+        var spoken: [String] = []
+        for (key,symbol,title) in fields {
+            guard let count = number(stat,key)?.int64Value, count >= 0,
+                  let image = UIImage(systemName:symbol,withConfiguration:UIImage.SymbolConfiguration(pointSize:9,weight:.medium))
+            else { continue }
+            let icon = NSTextAttachment()
+            icon.image = image.withTintColor(.white,renderingMode:.alwaysOriginal)
+            icon.bounds = CGRect(x:0,y:-1,width:10,height:9)
+            text.append(NSAttributedString(attachment:icon))
+            let value = count.formatted(.number.locale(locale).notation(.compactName).precision(.fractionLength(0...1)))
+            text.append(NSAttributedString(string:" \(value)  "))
+            spoken.append("\(title) \(count.formatted(.number.locale(locale)))")
         }
-        var fields: [String] = []
-        if let n = count("diggCount") { fields.append("♥ \(n)") }
-        if let n = count("commentCount") { fields.append("◌ \(n)") }
-        if let n = count("shareCount") { fields.append("↗ \(n)") }
-        if !fields.isEmpty {
-            let label = stamp(fields.joined(separator:"  "),in:cell)
-            label.frame.origin = CGPoint(x:6,y:6)
+        guard !spoken.isEmpty else { return }
+        // Keep the host's pinned, private, sponsored and subscriber badges visible.
+        var top: CGFloat = 5
+        for key in ["topLabel","collabTag","privacyIconImageView","adsOnlyTag","subOnlyVideoTag","recentFollowingNewTag"] {
+            guard let badge = obj(cell,key) as? UIView, badge.isDescendant(of:cell), badge.displayed else { continue }
+            let frame = badge.convert(badge.bounds,to:cell)
+            if frame.minY < 34 { top = max(top,frame.maxY+4) }
         }
+        guard top + 23 < cell.bounds.height - 26 else { return }
+        let label = stamp("",in:cell)
+        label.font = .monospacedDigitSystemFont(ofSize:10,weight:.semibold)
+        label.attributedText = text
+        label.accessibilityLabel = spoken.joined(separator:", ")
+        label.isAccessibilityElement = true
+        label.sizeToFit()
+        label.frame = CGRect(x:5,y:top,width:min(label.bounds.width,cell.bounds.width-10),height:21)
     }
 }

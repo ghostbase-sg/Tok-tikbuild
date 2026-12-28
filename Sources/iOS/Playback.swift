@@ -7,16 +7,20 @@ enum Playback {
     static weak var pipComponent: NSObject?
     private static var original: Double?
     private static var applied: Double?
+    private static var adjusting = false
 
     static func belongs(_ candidate: NSObject?,to post: NSObject,in root: UIView) -> Bool {
         guard let candidate, matches(candidate,"TTKMediaVideoPlayerController") || matches(candidate,"AWEVideoPlayerController") else { return false }
         if let model = obj(candidate,"model"), model !== post { return false }
-        guard let view = (obj(candidate,"playerView") as? UIView) ?? (obj(candidate,"view") as? UIView) else { return false }
-        return view === root || view.isDescendant(of:root)
+        for field in ["playerView","view"] {
+            if let view = obj(candidate,field) as? UIView, view === root || view.isDescendant(of:root) { return true }
+        }
+        return false
     }
     static func didPlay(_ player: NSObject) {
-        guard Model.shared.config.wantsPlayer, let owner = Host.instance.post, let root = owner.viewIfLoaded, root.window != nil,
-              let post = obj(owner,"model"), !yes(post,"isLive"), belongs(player,to:post,in:root) else { return }
+        guard !adjusting, Model.shared.config.wantsPlayer, let owner = Host.instance.post, let root = owner.viewIfLoaded, root.displayed,
+              let post = obj(owner,"model"), !yes(post,"isLive"), !yes(post,"isAds"),
+              obj(post,"photoAlbum") == nil, belongs(player,to:post,in:root) else { return }
         apply(player)
     }
     static func apply(_ player: NSObject) {
@@ -25,6 +29,8 @@ enum Playback {
         if c.speed == 1 { resetRate(); return }
         guard let value = number(player,"playbackRate")?.doubleValue, value.isFinite,
               value > 0, abs(value-c.speed) > 0.0001 else { return }
+        adjusting = true
+        defer { adjusting = false }
         if JTPlaybackRate(player,c.speed) {
             if original == nil { original = value }
             applied = c.speed
@@ -34,128 +40,206 @@ enum Playback {
         defer { original = nil; applied = nil }
         guard let current, let original, let applied,
               let rate = number(current,"playbackRate")?.doubleValue, abs(rate-applied) < 0.0001 else { return }
+        adjusting = true
+        defer { adjusting = false }
         _ = JTPlaybackRate(current,original)
     }
     static func restore() { resetRate(); current = nil }
 }
 
-private final class ProgressSlider: UISlider, JTDecoration {
-    var thickness: CGFloat = 2
+/// One lightweight timeline, connected only to the post's existing player.
+/// Scrubbing previews a position locally and commits a single seek on release.
+private final class ProgressSlider: UIControl, JTDecoration {
+    private let thickness = CGFloat(Model.shared.config.progressWidth ?? 2)
+    private let rail = UIView()
+    private let fill = UIView()
+    private let thumb = UIView()
     private let time = Badge()
-    weak var native: NSObject?
-    weak var player: AVPlayer?
-    weak var post: NSObject?
-    weak var owner: NSObject?
+    private weak var native: NSObject?
+    private weak var player: AVPlayer?
+    private weak var playerItem: AVPlayerItem?
+    private weak var post: NSObject?
+    private weak var owner: NSObject?
     private var observer: Any?
     private var timer: Timer?
-    private var currentDuration: Double = 0
+    private var duration: Double = 0
+    private var position: Double = 0
+    private var target: Double?
+    private var startPoint: CGPoint = .zero
 
     init(player: AVPlayer?,native: NSObject?,owner: NSObject,post: NSObject,allowDrag: Bool) {
         super.init(frame:.zero)
         self.player = player
+        self.playerItem = player?.currentItem
         self.native = native
         self.owner = owner
         self.post = post
-        isContinuous = false
+        isHidden = true
         isUserInteractionEnabled = allowDrag
+        isAccessibilityElement = true
         accessibilityLabel = tr("Позиция видео","Video position")
         accessibilityTraits = allowDrag ? .adjustable:.staticText
-        maximumTrackTintColor = UIColor.white.withAlphaComponent(0.35)
-        minimumTrackTintColor = UIColor(Model.shared.config.accent.color)
-        thickness = CGFloat(Model.shared.config.progressWidth ?? 2)
-        let size: CGFloat = allowDrag ? 9:1
-        let circle = UIGraphicsImageRenderer(size:CGSize(width:size,height:size)).image { ctx in
-            if allowDrag {
-                UIColor.white.setFill()
-                ctx.cgContext.fillEllipse(in:CGRect(x:0,y:0,width:size,height:size))
-            }
-        }
-        setThumbImage(circle,for:.normal)
+        rail.backgroundColor = UIColor.white.withAlphaComponent(0.35)
+        fill.backgroundColor = UIColor(Model.shared.config.tint)
+        thumb.backgroundColor = .white
+        thumb.isHidden = !allowDrag
         time.textColor = .white
         time.font = UIFont.monospacedDigitSystemFont(ofSize:13,weight:.semibold)
-        time.backgroundColor = UIColor.black.withAlphaComponent(0.72)
+        time.backgroundColor = UIColor.black.withAlphaComponent(0.80)
         time.textAlignment = .center
         time.isHidden = true
         time.clipsToBounds = true
         time.layer.cornerRadius = 9
-        addSubview(time)
-        addTarget(self,action:#selector(seek),for:.valueChanged)
-        addTarget(self,action:#selector(endScrub),for:[.touchUpInside,.touchUpOutside,.touchCancel])
-        if let player {
+        for part in [rail,fill,thumb,time] {
+            part.isUserInteractionEnabled = false
+            addSubview(part)
+        }
+    }
+    required init?(coder:NSCoder) { nil }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        stop()
+        guard window != nil else { return }
+        let nc = NotificationCenter.default
+        nc.addObserver(self,selector:#selector(observeTime),name:UIApplication.didBecomeActiveNotification,object:nil)
+        nc.addObserver(self,selector:#selector(suspend),name:UIApplication.willResignActiveNotification,object:nil)
+        observeTime()
+    }
+
+    @objc private func observeTime() {
+        guard timer == nil, observer == nil, window != nil, UIApplication.shared.applicationState == .active else { return }
+        if let player, let playerItem, player.currentItem === playerItem {
             observer = player.addPeriodicTimeObserver(forInterval:CMTime(value:1,timescale:4),queue:.main) { [weak self] value in
-                guard let self, let duration = self.player?.currentItem?.duration.seconds else { return }
-                self.display(value.seconds,duration:duration)
+                guard let self, let item = self.playerItem, self.player?.currentItem === item else { return }
+                self.display(value.seconds,duration:item.duration.seconds)
             }
-        } else {
-            let clock = Timer(timeInterval:0.33,repeats:true) { [weak self] timer in
-                guard let self else { timer.invalidate(); return }
+            display(player.currentTime().seconds,duration:playerItem.duration.seconds)
+        } else if native != nil {
+            let clock = Timer(timeInterval:0.25,repeats:true) { [weak self] timer in
+                guard let self, self.window != nil, self.native != nil else { timer.invalidate(); return }
                 self.tick()
             }
-            clock.tolerance = 0.08
+            clock.tolerance = 0.06
             timer = clock
+            // Passive update work does not run while a scroll view is tracking.
             RunLoop.main.add(clock,forMode:.default)
             tick()
         }
     }
-    required init?(coder:NSCoder) { nil }
-    override func trackRect(forBounds bounds: CGRect) -> CGRect {
-        let height = isTracking ? max(5,thickness):thickness
-        return CGRect(x:0,y:bounds.midY-height/2,width:bounds.width,height:height)
-    }
-    override func beginTracking(_ touch: UITouch,with event: UIEvent?) -> Bool {
-        guard currentDuration > 0 else { return false }
-        let started = super.beginTracking(touch,with:event)
-        if started { showPosition() }
-        return started
-    }
-    override func continueTracking(_ touch: UITouch,with event: UIEvent?) -> Bool {
-        let keep = super.continueTracking(touch,with:event)
-        showPosition()
-        return keep
-    }
-    private func showPosition() {
-        let label = stamp(Double(value)*currentDuration) + " / " + stamp(currentDuration)
-        time.text = "  " + label + "  "
-        time.sizeToFit()
-        time.frame.size.height = 31
-        time.center = CGPoint(x:min(max(time.bounds.midX,CGFloat(value)*bounds.width),bounds.width-time.bounds.midX),y:-13)
-        time.isHidden = false
-    }
-    @objc private func endScrub() { time.isHidden = true }
-    private func stamp(_ value: Double) -> String {
-        let seconds = Int(min(604800,max(0,value)))
-        return seconds >= 3600 ? String(format:"%d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60):
-            String(format:"%d:%02d",seconds/60,seconds%60)
-    }
-    private func tick() {
-        guard window != nil, UIApplication.shared.applicationState == .active, !isTracking, !isHidden || currentDuration <= 0 else { return }
-        guard let native, let position = number(native,"currentPlaybackTime")?.doubleValue,
-              let duration = number(native,"duration")?.doubleValue else { return }
-        display(position,duration:duration)
-    }
-    private func display(_ position: Double,duration: Double) {
-        guard !isTracking, window != nil, UIApplication.shared.applicationState == .active,
-              let post, obj(owner,"model") === post, duration.isFinite, duration > 0, position.isFinite else { return }
-        currentDuration = duration
-        value = Float(min(max(position/duration,0),1))
-        if UIAccessibility.isVoiceOverRunning { accessibilityValue = stamp(position) + " / " + stamp(duration) }
-    }
-    @objc private func seek() {
-        endScrub()
-        guard let post, obj(owner,"model") === post, currentDuration > 0, yes(post,"progressBarDraggable") else { return }
-        let target = Double(value) * currentDuration
-        if let native, JTSeek(native,target) { return }
-        player?.seek(to:CMTime(seconds:target,preferredTimescale:600))
-    }
-    func stop() {
+    @objc private func suspend() {
         if let observer { player?.removeTimeObserver(observer) }
         observer = nil
         timer?.invalidate()
         timer = nil
+        target = nil
+        time.isHidden = true
     }
+    func stop() { suspend(); NotificationCenter.default.removeObserver(self) }
     deinit {
         if let observer { player?.removeTimeObserver(observer) }
         timer?.invalidate()
+    }
+
+    private func tick() {
+        guard target == nil, let native,
+              let seconds = number(native,"currentPlaybackTime")?.doubleValue,
+              let length = number(native,"duration")?.doubleValue else { return }
+        if abs(seconds-position) < 0.001 && duration == length && !yes(native,"isPlaying") {
+            timer?.fireDate = Date(timeIntervalSinceNow:0.75)
+            return
+        }
+        display(seconds,duration:length)
+    }
+    private func display(_ seconds: Double,duration: Double) {
+        guard target == nil, window != nil, UIApplication.shared.applicationState == .active else { return }
+        guard let post, obj(owner,"model") === post,
+              duration.isFinite, duration > 0, seconds.isFinite else { isHidden = true; return }
+        self.duration = duration
+        position = min(max(seconds,0),duration)
+        isHidden = false
+        if UIAccessibility.isVoiceOverRunning { accessibilityValue = text(position) }
+        setNeedsLayout()
+    }
+    private func text(_ seconds: Double) -> String {
+        func stamp(_ value: Double) -> String {
+            let n = Int(min(604800,max(0,value)))
+            return n >= 3600 ? String(format:"%d:%02d:%02d",n/3600,n/60%60,n%60):String(format:"%d:%02d",n/60,n%60)
+        }
+        return stamp(seconds) + " / " + stamp(duration)
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard duration > 0 else { return }
+        let height = target == nil ? thickness:max(5,thickness)
+        let x = bounds.width*CGFloat((target ?? position)/duration)
+        rail.frame = CGRect(x:0,y:bounds.midY-height/2,width:bounds.width,height:height)
+        fill.frame = CGRect(x:0,y:rail.frame.minY,width:x,height:height)
+        rail.layer.cornerRadius = height/2
+        fill.layer.cornerRadius = height/2
+        let radius: CGFloat = target == nil ? 4.5:7
+        thumb.frame = CGRect(x:x-radius,y:bounds.midY-radius,width:radius*2,height:radius*2)
+        thumb.layer.cornerRadius = radius
+        if let target {
+            let caption = "  " + text(target) + "  "
+            if time.text != caption {
+                time.text = caption
+                time.sizeToFit()
+                time.frame.size.height = 31
+            }
+            time.center = CGPoint(x:min(max(time.bounds.midX,x),bounds.width-time.bounds.midX),y:-13)
+        }
+        time.isHidden = target == nil
+    }
+    override func point(inside p: CGPoint,with event: UIEvent?) -> Bool {
+        guard isUserInteractionEnabled, duration > 0 else { return false }
+        let nearThumb = abs(thumb.center.x-p.x) <= 22
+        return abs(p.y-bounds.midY) <= (nearThumb ? 22:12) && p.x >= -6 && p.x <= bounds.width+6
+    }
+    override func beginTracking(_ touch: UITouch,with event: UIEvent?) -> Bool {
+        guard duration > 0, let post, yes(post,"progressBarDraggable"), obj(owner,"model") === post else { return false }
+        startPoint = touch.location(in:self)
+        preview(startPoint)
+        return true
+    }
+    override func continueTracking(_ touch: UITouch,with event: UIEvent?) -> Bool {
+        let p = touch.location(in:self)
+        if abs(p.y-startPoint.y) > 42 && abs(p.x-startPoint.x) < 14 {
+            cancelTracking(with:event)
+            return false
+        }
+        preview(p)
+        return true
+    }
+    private func preview(_ point: CGPoint) {
+        target = duration*min(1,max(0,Double(point.x/max(1,bounds.width))))
+        setNeedsLayout()
+    }
+    override func cancelTracking(with event: UIEvent?) {
+        super.cancelTracking(with:event)
+        target = nil
+        setNeedsLayout()
+    }
+    override func endTracking(_ touch: UITouch?,with event: UIEvent?) {
+        super.endTracking(touch,with:event)
+        if let target { seek(to:target) }
+        target = nil
+        setNeedsLayout()
+    }
+    override func accessibilityIncrement() { seek(to:position+min(5,duration/10)) }
+    override func accessibilityDecrement() { seek(to:position-min(5,duration/10)) }
+    private func seek(to seconds: Double) {
+        guard isUserInteractionEnabled, let post, obj(owner,"model") === post, duration > 0,
+              yes(post,"progressBarDraggable"), seconds.isFinite else { return }
+        let target = min(duration,max(0,seconds))
+        if let native {
+            guard JTSeek(native,target) else { return }
+        } else if let player, let playerItem, player.currentItem === playerItem {
+            player.seek(to:CMTime(seconds:target,preferredTimescale:600))
+        } else { return }
+        position = target
+        accessibilityValue = text(target)
+        setNeedsLayout()
     }
 }
 
@@ -163,8 +247,20 @@ private final class ProgressSlider: UISlider, JTDecoration {
 private final class BackgroundWatch: NSObject {
     weak var player: NSObject?
     weak var root: UIView?
+    weak var post: NSObject?
+    private var wasPlaying = false
+
+    @objc func leaving() {
+        wasPlaying = false
+        guard let player, let root, root.displayed, let post, obj(player,"model") === post,
+              obj(Host.instance.post,"model") === post, yes(player,"isBackgroundPlayEnabled") else { return }
+        wasPlaying = yes(player,"isPlaying")
+    }
     @objc func background() {
-        guard let player, root?.window != nil, yes(player,"isPlaying") else { return }
+        defer { wasPlaying = false }
+        guard wasPlaying, let player, root?.window != nil, Model.shared.config[.background],
+              let post, obj(player,"model") === post, obj(Host.instance.post,"model") === post,
+              yes(player,"isBackgroundPlayEnabled") else { return }
         JTBackground(player)
     }
 }
@@ -177,8 +273,7 @@ extension Effect {
         let native = [obj(owner,"videoController"),Playback.current].compactMap { $0 }
             .first { Playback.belongs($0,to:post,in:root) }
         let focus = c[.focusMode] && PostTools.focus
-        let needsLayer = native == nil || (c[.pip] && !focus)
-        let av = needsLayer ? Visible.player(Visible.nodes(root,budget:390)):nil
+        let av = native == nil ? Visible.player(Visible.nodes(root,budget:390)):nil
         if native == nil && av == nil {
             if attempt < 2 {
                 later(attempt == 0 ? 0.3:0.65) { [weak root,weak post] state,_ in
@@ -190,24 +285,29 @@ extension Effect {
         if let native {
             Playback.apply(native)
             rollback.append { [weak native] in if Playback.current === native { Playback.restore() } }
-            if c[.background], yes(native,"isBackgroundPlayEnabled") {
+            if c[.background], matches(native,"TTKMediaVideoPlayerController") {
                 let watch = BackgroundWatch()
                 watch.player = native
                 watch.root = root
+                watch.post = post
+                NotificationCenter.default.addObserver(watch,selector:#selector(BackgroundWatch.leaving),
+                    name:UIApplication.willResignActiveNotification,object:nil)
                 NotificationCenter.default.addObserver(watch,selector:#selector(BackgroundWatch.background),
                     name:UIApplication.didEnterBackgroundNotification,object:nil)
                 rollback.append { NotificationCenter.default.removeObserver(watch) }
             }
-        } else if let (_,player) = av {
-            let old = player.rate
-            if old > 0 && c.speed != 1 {
-                player.rate = Float(c.speed)
-                rollback.append { [weak player] in if player?.rate == Float(c.speed) { player?.rate = old } }
-            }
+        } else if let (_,player) = av, let item = player.currentItem {
+            if c.speed != 1 { configureRate(Float(c.speed),player:player,item:item) }
             if c[.background], (Bundle.main.object(forInfoDictionaryKey:"UIBackgroundModes") as? [String])?.contains("audio") == true {
                 let previous = player.audiovisualBackgroundPlaybackPolicy
-                player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
-                rollback.append { [weak player] in player?.audiovisualBackgroundPlaybackPolicy = previous }
+                if previous == .automatic {
+                    player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+                    rollback.append { [weak player] in
+                        if player?.audiovisualBackgroundPlaybackPolicy == .continuesIfPossible {
+                            player?.audiovisualBackgroundPlaybackPolicy = previous
+                        }
+                    }
+                }
             }
         }
         guard !focus else { return }
@@ -215,8 +315,12 @@ extension Effect {
             let avPlayer = native == nil ? av?.1:nil
             let canDrag = yes(post,"progressBarDraggable") && (matches(native,"TTKMediaVideoPlayerController") || avPlayer != nil)
             let bar = ProgressSlider(player:avPlayer,native:native,owner:owner,post:post,allowDrag:canDrag)
-            bar.frame = CGRect(x:14,y:root.bounds.height-root.safeAreaInsets.bottom-38,
-                               width:max(1,root.bounds.width-28),height:32)
+            var bottom = root.bounds.height-root.safeAreaInsets.bottom
+            if let tabs = Host.instance.tabs, tabs.window === root.window, tabs.displayed {
+                let frame = tabs.convert(tabs.bounds,to:root)
+                if frame.width > root.bounds.width/2 && frame.minY > bottom-130 { bottom = min(bottom,frame.minY) }
+            }
+            bar.frame = CGRect(x:14,y:max(0,bottom-40),width:max(1,root.bounds.width-28),height:40)
             bar.autoresizingMask = [.flexibleWidth,.flexibleTopMargin]
             install(bar,in:root)
             rollback.append { [weak bar] in bar?.stop() }
@@ -233,6 +337,35 @@ extension Effect {
                     effect.systemPiP(component,in:root,post:post)
                 }
             }
+        }
+    }
+    private func configureRate(_ rate: Float,player: AVPlayer,item: AVPlayerItem) {
+        let old = player.rate
+        var fallback: Float = old > 0 ? old:1
+        // defaultRate survives play/pause on iOS 16+. On iOS 15, observe
+        // playback transitions rather than polling or starting a paused item.
+        if #available(iOS 16.0,*) {
+            let previous = player.defaultRate
+            if old <= 0 { fallback = previous }
+            player.defaultRate = rate
+            rollback.append { [weak player] in
+                if player?.defaultRate == rate { player?.defaultRate = previous }
+            }
+        } else {
+            let version = revision
+            let resume = player.observe(\.timeControlStatus,options:[.new]) { [weak self,weak item] player,_ in
+                DispatchQueue.main.async { [weak self,weak player,weak item] in
+                    guard let self, self.revision == version, self.owner != nil, let player, let item, player.currentItem === item,
+                          player.timeControlStatus == .playing, player.rate > 0, player.rate != rate,
+                          Float(Model.shared.config.speed) == rate else { return }
+                    player.rate = rate
+                }
+            }
+            rollback.append { resume.invalidate() }
+        }
+        if old > 0 { player.rate = rate }
+        rollback.append { [weak player,weak item] in
+            if let item, player?.currentItem === item, player?.rate == rate { player?.rate = fallback }
         }
     }
     private func pipButton(in root: UIView) -> Control {

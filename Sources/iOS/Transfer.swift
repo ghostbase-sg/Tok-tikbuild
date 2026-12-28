@@ -3,21 +3,14 @@ import Photos
 import UIKit
 import ImageIO
 
-private final class MediaRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let url = request.url, MyPost.allowed(url) else { completionHandler(nil); return }
-        completionHandler(URLRequest(url:url))
-    }
-}
-
 enum TransferError: Error { case noPermission, fileExpired, missingTrack, unsupported, photos, noSpace }
 
 /// All I/O and media probing is outside the main actor. No host cookies, account
 /// headers, query rewriting, or background tasks survive the export.
 enum MediaFiles {
+    static let maxImageSize = 50 * 1024 * 1024
     static func collect(_ files: [MediaSource],into folder: URL,
-                        progress: @escaping @MainActor (Int,Int) -> Void) async throws -> [URL] {
+                        progress: @escaping @MainActor @Sendable (Int,Int,Int64,Int64) -> Void) async throws -> [URL] {
         guard !files.isEmpty, files.count <= 100 else { throw JTError.invalid }
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
@@ -26,29 +19,27 @@ enum MediaFiles {
         config.httpShouldSetCookies = false
         config.timeoutIntervalForRequest = 25
         config.timeoutIntervalForResource = 240
-        let session = URLSession(configuration:config,delegate:MediaRedirects(),delegateQueue:nil)
+        // A nil delegate queue guarantees serial delivery. Per-task delegates
+        // validate redirects, limit transfer size and report actual progress.
+        let session = URLSession(configuration:config)
         defer { session.invalidateAndCancel() }
         var result: [URL] = []
         var remaining = 1_073_741_824
         for (index,file) in files.enumerated() {
             try Task.checkCancellation()
-            await progress(index+1,files.count)
+            await progress(index+1,files.count,0,0)
             var found: URL?
             var error: Error = TransferError.fileExpired
             for url in file.mirrors {
                 try Task.checkCancellation()
                 do {
-                    let (tmp,response) = try await session.download(from:url)
-                    defer { try? FileManager.default.removeItem(at:tmp) }
+                    let request = MediaDownload(folder:folder,index:index,kind:file.kind,limit:remaining) { bytes,expected in
+                        progress(index+1,files.count,bytes,expected)
+                    }
+                    let output = try await request.start(url,in:session)
                     try Task.checkCancellation()
-                    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-                          let final = http.url, MyPost.allowed(final) else { throw TransferError.fileExpired }
-                    let (ext,size) = try inspect(tmp,kind:file.kind,limit:remaining)
-                    let output = folder.appendingPathComponent(String(format:"TikTok-%03d.%@",index+1,ext))
-                    try FileManager.default.moveItem(at:tmp,to:output)
-                    try FileManager.default.setAttributes([.protectionKey:FileProtectionType.complete],ofItemAtPath:output.path)
-                    remaining -= size
-                    found = output
+                    remaining -= output.bytes
+                    found = output.url
                     break
                 } catch JTError.tooLarge { throw JTError.tooLarge }
                   catch let reason as CocoaError where reason.code == .fileWriteOutOfSpace { throw TransferError.noSpace }
@@ -67,7 +58,7 @@ enum MediaFiles {
     static func inspect(_ url: URL,kind: MediaSource.Kind,limit: Int) throws -> (String,Int) {
         let info = try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
         guard info.isRegularFile == true, let size = info.fileSize, size > 12 else { throw TransferError.unsupported }
-        guard size <= limit, kind != .image || size <= 50 * 1024 * 1024 else { throw JTError.tooLarge }
+        guard size <= limit, kind != .image || size <= maxImageSize else { throw JTError.tooLarge }
         let f = try FileHandle(forReadingFrom:url)
         defer { try? f.close() }
         let header = [UInt8](try f.read(upToCount:32) ?? Data())
@@ -81,7 +72,8 @@ enum MediaFiles {
         return (ext,size)
     }
 
-    static func render(_ file: URL,size: VideoSize,audio: Bool) async throws -> URL {
+    static func render(_ file: URL,size: VideoSize,audio: Bool,
+                       progress: @escaping @MainActor @Sendable (Float) -> Void) async throws -> URL {
         let asset = AVURLAsset(url:file)
         guard try await !asset.load(.hasProtectedContent) else { throw TransferError.unsupported }
         let tracks = try await asset.loadTracks(withMediaType:audio ? .audio:.video)
@@ -105,11 +97,21 @@ enum MediaFiles {
         session.outputFileType = type
         session.shouldOptimizeForNetworkUse = true
         try Task.checkCancellation()
+        let monitor = Task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds:300_000_000) } catch { break }
+                if session.status == .exporting { await progress(session.progress) }
+            }
+        }
+        defer { monitor.cancel() }
         await withTaskCancellationHandler(operation:{
             await withCheckedContinuation { (done: CheckedContinuation<Void,Never>) in
                 session.exportAsynchronously { done.resume() }
+                if Task.isCancelled { session.cancelExport() }
             }
         },onCancel:{ session.cancelExport() })
+        monitor.cancel()
+        await monitor.value
         try Task.checkCancellation()
         guard session.status == .completed else { throw TransferError.unsupported }
         return output
@@ -119,8 +121,24 @@ enum MediaFiles {
         guard let ext = MediaSource.fileType(Array(data.prefix(32)),kind:.image) else { throw TransferError.unsupported }
         let url = folder.appendingPathComponent("TikTok.\(ext)")
         try data.write(to:url,options:[.atomic,.completeFileProtection])
-        _ = try inspect(url,kind:.image,limit:50*1024*1024)
+        _ = try inspect(url,kind:.image,limit:maxImageSize)
         return url
+    }
+    // Keep an exported carousel in order in Files and avoid repeatedly
+    // offering to replace "TikTok-001.mp4". No author or post IDs in names.
+    static func nameExports(_ urls: [URL]) async throws -> [URL] {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier:"en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        let prefix = "TikTok-"+formatter.string(from:Date())
+        return try urls.enumerated().map { index,url in
+            try Task.checkCancellation()
+            let suffix = urls.count > 1 ? String(format:"-%03d",index+1):""
+            let renamed = url.deletingLastPathComponent().appendingPathComponent(prefix+suffix)
+                .appendingPathExtension(url.pathExtension)
+            try FileManager.default.moveItem(at:url,to:renamed)
+            return renamed
+        }
     }
     static func addToPhotos(_ urls: [URL],video: Bool) async throws {
         guard Bundle.main.object(forInfoDictionaryKey:"NSPhotoLibraryAddUsageDescription") != nil else {
@@ -144,8 +162,10 @@ enum MediaFiles {
 final class Notice: UIView, JTDecoration {
     private let title = UILabel()
     private let wheel = UIActivityIndicatorView(style:.medium)
+    private let progress = UIProgressView(progressViewStyle:.bar)
     fileprivate let cancel = Control(type:.custom)
     private static weak var current: Notice?
+    private static weak var activeTransfer: Notice?
 
     init(in view: UIView,text: String,cancel action: (() -> Void)? = nil) {
         super.init(frame:.zero)
@@ -163,13 +183,18 @@ final class Notice: UIView, JTDecoration {
         row.spacing = 10
         row.translatesAutoresizingMaskIntoConstraints = false
         if let action {
+            Self.activeTransfer = self
             wheel.color = .white
             wheel.startAnimating()
             row.addArrangedSubview(wheel)
             cancel.setImage(UIImage(systemName:"xmark.circle.fill"),for:.normal)
             cancel.tintColor = .white
             cancel.accessibilityLabel = tr("Отменить","Cancel")
-            cancel.addAction(UIAction { _ in action() },for:.touchUpInside)
+            cancel.addAction(UIAction { [weak self] _ in
+                self?.cancel.isEnabled = false
+                self?.update(tr("Отменяем…","Cancelling…"))
+                action()
+            },for:.touchUpInside)
             cancel.widthAnchor.constraint(equalToConstant:44).isActive = true
             cancel.heightAnchor.constraint(equalToConstant:44).isActive = true
         } else { isUserInteractionEnabled = false }
@@ -183,9 +208,10 @@ final class Notice: UIView, JTDecoration {
         addSubview(row)
         host.addSubview(self)
         let safe = host.safeAreaLayoutGuide
+        let avoidTransfer = Self.activeTransfer?.superview === host
         NSLayoutConstraint.activate([
             centerXAnchor.constraint(equalTo:safe.centerXAnchor),
-            bottomAnchor.constraint(equalTo:safe.bottomAnchor,constant:action == nil ? -74:-98),
+            bottomAnchor.constraint(equalTo:safe.bottomAnchor,constant:action != nil ? -98:(avoidTransfer ? -164:-74)),
             leadingAnchor.constraint(greaterThanOrEqualTo:safe.leadingAnchor,constant:16),
             widthAnchor.constraint(lessThanOrEqualToConstant:480),
             row.leadingAnchor.constraint(equalTo:leadingAnchor,constant:16),
@@ -193,6 +219,19 @@ final class Notice: UIView, JTDecoration {
             row.topAnchor.constraint(equalTo:topAnchor,constant:action == nil ? 12:3),
             row.bottomAnchor.constraint(equalTo:bottomAnchor,constant:action == nil ? -12:-3)
         ])
+        if action != nil {
+            progress.translatesAutoresizingMaskIntoConstraints = false
+            progress.trackTintColor = UIColor.white.withAlphaComponent(0.18)
+            progress.progressTintColor = UIColor(Model.shared.config.tint)
+            progress.isHidden = true
+            addSubview(progress)
+            NSLayoutConstraint.activate([
+                progress.leadingAnchor.constraint(equalTo:leadingAnchor,constant:17),
+                progress.trailingAnchor.constraint(equalTo:trailingAnchor,constant:-17),
+                progress.bottomAnchor.constraint(equalTo:bottomAnchor,constant:-3),
+                progress.heightAnchor.constraint(equalToConstant:2)
+            ])
+        }
         if !UIAccessibility.isReduceMotionEnabled {
             alpha = 0
             transform = CGAffineTransform(translationX:0,y:8)
@@ -201,7 +240,15 @@ final class Notice: UIView, JTDecoration {
         UIAccessibility.post(notification:.announcement,argument:text)
     }
     required init?(coder: NSCoder) { nil }
-    func update(_ text: String) { title.text = text }
+    func update(_ text: String,fraction: Float? = nil) {
+        guard superview != nil else { return }
+        if title.text != text { title.text = text }
+        guard let fraction, fraction.isFinite, cancel.isEnabled else { progress.isHidden = true; return }
+        let value = min(1,max(0,fraction))
+        let animate = !UIAccessibility.isReduceMotionEnabled && !progress.isHidden && progress.progress < value
+        progress.isHidden = false
+        progress.setProgress(value,animated:animate)
+    }
     static func show(_ text: String,in view: UIView? = nil) {
         guard let view = view ?? Host.instance.top?.viewIfLoaded else { return }
         current?.removeFromSuperview()
@@ -215,16 +262,28 @@ final class Notice: UIView, JTDecoration {
 
 @MainActor
 private final class FileExport: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
-    static var current: FileExport?
+    private static var retained: FileExport?
+    static var active: Bool {
+        guard let retained else { return false }
+        if retained.picker == nil { retained.finish(); return false }
+        return true
+    }
+    private weak var picker: UIDocumentPickerViewController?
     let folder: URL
-    init(_ folder: URL) { self.folder = folder }
+    init(_ folder: URL,picker: UIDocumentPickerViewController) {
+        self.folder = folder
+        self.picker = picker
+        super.init()
+        Self.retained = self
+    }
     func finish() {
+        guard Self.retained === self else { return }
         try? FileManager.default.removeItem(at:folder)
-        if Self.current === self { Self.current = nil }
+        Self.retained = nil
     }
     func documentPicker(_ controller: UIDocumentPickerViewController,didPickDocumentsAt urls: [URL]) {
         finish()
-        if !urls.isEmpty { Notice.show(tr("Файл сохранён","Saved to Files")) }
+        if !urls.isEmpty { Notice.show(tr("Сохранено в «Файлы»","Saved to Files")) }
     }
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish() }
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { finish() }
@@ -251,15 +310,28 @@ enum Transfer {
     static func start(_ files: [MediaSource],from view: UIView,size: VideoSize = .source,
                       audio: Bool = false,clean: Bool? = nil,destination: SaveTo? = nil) {
         guard let kind = files.first?.kind, files.allSatisfy({ $0.kind == kind }) else { return }
-        let label = clean.map { $0 ? tr("Без водяного знака","No watermark"):tr("Обычная копия","Standard copy") }
+        let copy = clean.map { $0 ? tr("Без водяного знака","No watermark"):tr("Обычная копия","Standard copy") }
+        let label = audio ? tr("Загрузка видео","Downloading video"):copy ?? tr("Сохраняем…","Saving…")
         run(from:view,kind:kind,audio:audio,destination:destination,title:label) { folder,note in
-            var urls = try await MediaFiles.collect(files,into:folder) { n,count in
-                if count > 1 { note.update(tr("Фото \(n) из \(count)","Photo \(n) of \(count)")) }
+            var urls = try await MediaFiles.collect(files,into:folder) { n,count,bytes,expected in
+                guard note.cancel.isEnabled else { return }
+                let part = expected > 0 ? min(1,max(0,Float(bytes)/Float(expected))):0
+                if count > 1 {
+                    note.update(tr("Фото \(n) из \(count)","Photo \(n) of \(count)"),fraction:(Float(n-1)+part)/Float(count))
+                } else if expected > 0 {
+                    note.update(label + " · \(Int(part*100))%",fraction:part)
+                } else if bytes > 0 {
+                    let locale = Locale(identifier:Model.shared.ru ? "ru":"en")
+                    note.update(label + " · " + bytes.formatted(.byteCount(style:.file).locale(locale)))
+                }
             }
             if kind == .video, let input = urls.first {
-                if audio { note.update(tr("Извлекаем звук","Extracting audio")) }
-                else if size != .source { note.update(tr("Готовим видео","Preparing video")) }
-                urls = [try await MediaFiles.render(input,size:size,audio:audio)]
+                let phase = audio ? tr("Извлекаем звук","Extracting audio"):tr("Готовим видео","Preparing video")
+                if audio || size != .source { note.update(phase) }
+                urls = [try await MediaFiles.render(input,size:size,audio:audio) { progress in
+                    guard note.cancel.isEnabled, progress.isFinite, (0...1).contains(progress) else { return }
+                    note.update(phase+" · \(Int(progress*100))%",fraction:progress)
+                }]
             }
             return urls
         }
@@ -274,7 +346,7 @@ enum Transfer {
     }
     private static func run(from view: UIView,kind: MediaSource.Kind,audio: Bool,destination: SaveTo?,title: String?,
                             collect: @escaping @MainActor (URL,Notice) async throws -> [URL]) {
-        guard task == nil, FileExport.current == nil else {
+        guard task == nil, !FileExport.active else {
             Notice.show(tr("Дождитесь окончания сохранения","Finish the current download first"),in:view)
             return
         }
@@ -293,7 +365,7 @@ enum Transfer {
             do {
                 let folder = try folder()
                 temporary = folder
-                let urls = try await collect(folder,note)
+                let urls = try await MediaFiles.nameExports(collect(folder,note))
                 try Task.checkCancellation()
                 guard let window, !urls.isEmpty else { return }
                 if target == .photos {
@@ -306,22 +378,26 @@ enum Transfer {
                         return
                     } catch let error as TransferError {
                         note.removeFromSuperview()
-                        guard let vc = Host.instance.top, !(vc is UIAlertController) else { throw error }
+                        guard let vc = await presenter(in:window) else { throw error }
                         let title = error == .noPermission ? tr("Нет доступа к «Фото»","Photos access denied") :
                             tr("«Фото» не приняло файл","Photos couldn’t import this format")
                         let alert = UIAlertController(title:title,message:tr("Сохранить в «Файлы» без повторной загрузки?","Save to Files without downloading again?"),preferredStyle:.alert)
                         alert.addAction(UIAlertAction(title:tr("В «Файлы»","Save to Files"),style:.default) { _ in
-                            DispatchQueue.main.async {
-                                if !deliver(urls,folder:folder,into:.files,window:window) { try? FileManager.default.removeItem(at:folder) }
+                            Task { @MainActor in
+                                if !(await deliver(urls,folder:folder,into:.files,window:window)) {
+                                    try? FileManager.default.removeItem(at:folder)
+                                    Notice.show(message(JTError.unavailable),in:window)
+                                }
                             }
                         })
                         alert.addAction(UIAlertAction(title:tr("Отмена","Cancel"),style:.cancel) { _ in try? FileManager.default.removeItem(at:folder) })
-                        handedOff = true
                         vc.present(alert,animated:true)
+                        guard alert.presentingViewController != nil else { throw error }
+                        handedOff = true
                         return
                     }
                 }
-                handedOff = deliver(urls,folder:folder,into:target,window:window)
+                handedOff = await deliver(urls,folder:folder,into:target,window:window)
                 if !handedOff { throw JTError.unavailable }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -330,18 +406,31 @@ enum Transfer {
             }
         }
     }
-    private static func deliver(_ files: [URL],folder: URL,into destination: SaveTo,window: UIWindow) -> Bool {
-        guard let top = Host.instance.top, top.viewIfLoaded?.window === window, !(top is UIAlertController),
-              !top.isBeingDismissed, FileExport.current == nil else { return false }
+    private static func presenter(in window: UIWindow) async -> UIViewController? {
+        // A permission sheet or the fallback alert may still be dismissing
+        // when its callback runs. Wait for a real presentation opportunity.
+        for _ in 0..<18 {
+            guard !Task.isCancelled, !FileExport.active, !window.isHidden else { return nil }
+            if let vc = Host.instance.top, vc.viewIfLoaded?.window === window, vc.presentedViewController == nil,
+               !vc.isBeingDismissed, !vc.isBeingPresented, vc.transitionCoordinator == nil,
+               !(vc is UIAlertController || vc is UIActivityViewController || vc is UIDocumentPickerViewController) {
+                return vc
+            }
+            do { try await Task.sleep(nanoseconds:100_000_000) } catch { return nil }
+        }
+        return nil
+    }
+    private static func deliver(_ files: [URL],folder: URL,into destination: SaveTo,window: UIWindow) async -> Bool {
+        guard let top = await presenter(in:window) else { return false }
         if destination == .share {
             return Media.share(files,from:top.view) { try? FileManager.default.removeItem(at:folder) }
         }
         let picker = UIDocumentPickerViewController(forExporting:files,asCopy:true)
-        let delegate = FileExport(folder)
-        FileExport.current = delegate
+        let delegate = FileExport(folder,picker:picker)
         picker.delegate = delegate
-        picker.presentationController?.delegate = delegate
         top.present(picker,animated:true)
+        guard picker.presentingViewController != nil else { delegate.finish(); return false }
+        picker.presentationController?.delegate = delegate
         return true
     }
     private static func message(_ error: Error) -> String {
@@ -350,6 +439,8 @@ enum Transfer {
         case TransferError.fileExpired: return tr("Ссылка недоступна. Откройте публикацию заново.","Link unavailable. Reopen this post.")
         case TransferError.unsupported: return tr("Формат файла не поддерживается","Unsupported file format")
         case TransferError.noSpace: return tr("На устройстве недостаточно места","Not enough space on this device")
+        case TransferError.noPermission: return tr("Нет доступа к «Фото»","Photos access denied")
+        case JTError.unavailable: return tr("Не удалось открыть окно сохранения","Couldn’t open the export sheet")
         case JTError.tooLarge: return tr("Файл слишком большой","File is too large")
         case is URLError: return tr("Не удалось загрузить файл. Проверьте соединение.","Download failed. Check your connection.")
         default: return tr("Не удалось сохранить файл","Couldn’t save file")

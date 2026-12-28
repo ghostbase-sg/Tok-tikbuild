@@ -48,6 +48,7 @@ struct Settings: Codable, Equatable {
     var toolPosition: Double?
     var progressWidth: Double?
     var customColor: Int?
+    var pinned: [Flag]?
 
     init() { schema = 1 }
     subscript(_ f: Flag) -> Bool {
@@ -75,7 +76,8 @@ struct Settings: Codable, Equatable {
               (s.maxSeconds ?? 0) == 0 || (s.maxSeconds ?? 0) >= (s.minSeconds ?? 0),
               (0.75...1.3).contains(s.barScale ?? 1), (0.6...1).contains(s.barSpacing ?? 1),
               (0...1).contains(s.toolPosition ?? 0), (1...6).contains(s.progressWidth ?? 2),
-              (0...0xffffff).contains(s.customColor ?? 0) else { throw JTError.invalid }
+              (0...0xffffff).contains(s.customColor ?? 0),
+              (s.pinned?.count ?? 0) <= 5, Set(s.pinned ?? []).count == (s.pinned?.count ?? 0) else { throw JTError.invalid }
         for (k,v) in s.lists {
             guard let g = Group(rawValue:k), v.count <= 500 else { throw JTError.invalid }
             var clean = Settings()

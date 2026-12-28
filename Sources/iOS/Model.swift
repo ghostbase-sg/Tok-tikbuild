@@ -14,6 +14,21 @@ extension Tint {
         }
     }
 }
+extension Settings {
+    var tint: Color {
+        guard let hex = customColor else { return accent.color }
+        return Color(.sRGB,red:Double((hex>>16)&255)/255,green:Double((hex>>8)&255)/255,blue:Double(hex&255)/255,opacity:1)
+    }
+    var contrastOnTint: Color {
+        guard let hex = customColor else { return accent == .amber || accent == .mint ? .black:.white }
+        func linear(_ n: Int) -> Double {
+            let v = Double(n&255)/255
+            return v <= 0.04045 ? v/12.92:pow((v+0.055)/1.055,2.4)
+        }
+        let luma = 0.2126*linear(hex>>16) + 0.7152*linear(hex>>8) + 0.0722*linear(hex)
+        return luma > 0.179 ? .black:.white
+    }
+}
 
 final class Model: ObservableObject {
     static let shared = Model()
@@ -40,6 +55,14 @@ final class Model: ObservableObject {
     }
     func toggle(_ flag: Flag) -> Binding<Bool> {
         Binding(get:{self.config[flag]},set:{self.config[flag] = $0})
+    }
+    func setPinned(_ flag: Flag,_ on: Bool) {
+        var values = config.pinned ?? []
+        if on {
+            guard !values.contains(flag), values.count < 5 else { return }
+            values.append(flag)
+        } else { values.removeAll { $0 == flag } }
+        config.pinned = values.isEmpty ? nil:values
     }
 }
 

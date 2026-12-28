@@ -4,6 +4,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      preview_only:
+        type: boolean
+        description: Run iOS Simulator checks without building or uploading a device library
+        default: false
       runner:
         type: choice
         description: macOS image
@@ -41,17 +45,23 @@ jobs:
       - name: Run offline tests
         run: bash Scripts/test.sh
       - name: Build and verify iPhoneOS arm64
+        if: ${{ !inputs.preview_only }}
         run: bash Scripts/build.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !inputs.preview_only }}
         with:
           name: JerkTok-1.0.0-5-ios-arm64
-          path: dist/
+          path: |
+            dist/JerkTok.dylib
+            dist/JerkTok.framework/
+            dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 30
-      - name: Verify log recovery and render settings in iOS Simulator
+      - name: Exercise settings, export media and render RU and EN in iOS Simulator
         timeout-minutes: 20
         run: bash Scripts/smoke.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && !cancelled()
         with:
           name: JerkTok-simulator-previews
           path: build/previews/*.png

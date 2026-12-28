@@ -83,7 +83,9 @@ extension Settings {
     var hasPostMenu: Bool {
         hasMedia || !enabled.isDisjoint(with:[.copyCaption,.filterShortcuts,.focusMode,.speedMenu,.links])
     }
-    var wantsPlayer: Bool { speed != 1 || !enabled.isDisjoint(with:[.progress,.pip,.background,.speedMenu]) }
+    // The menu itself needs the post hook only; attach to the player when a
+    // non-default rate is actually chosen.
+    var wantsPlayer: Bool { speed != 1 || !enabled.isDisjoint(with:[.progress,.pip,.background]) }
     var customTabs: Bool { self[.dock] }
     var wantsOverlays: Bool {
         !enabled.isDisjoint(with:[.likes,.comments,.saves,.shares,.author,.music,.description,.likeCount,

@@ -1,0 +1,330 @@
+import UIKit
+import SwiftUI
+
+@MainActor
+enum DisplayComment {
+    static func handle(_ item: NSObject) -> String? {
+        guard let raw = string(obj(item,"author"),"uniqueIDForShow") else { return nil }
+        let name = "@" + account(raw)
+        return Recognition.isHandle(name) ? name:nil
+    }
+
+    static func time(_ item: NSObject) -> Date? {
+        guard var stamp = number(item,"createTime")?.doubleValue, stamp.isFinite, stamp > 0 else { return nil }
+        while stamp >= 1e11 { stamp /= 1000 }
+        return Date(timeIntervalSince1970:stamp)
+    }
+
+    static func matchesQuery(_ item: NSObject,_ query: String) -> Bool {
+        guard matches(item,"AWECommentModel"), !yes(item,"commentFolded"), !yes(item,"isVideoTitle") else { return false }
+        let text = string(item,"content") ?? ""
+        let author = handle(item)
+        guard !Model.shared.rules.rejectComment(text,author:author) else { return false }
+        let nickname = string(obj(item,"author"),"nickname")
+        return [text,author,nickname,string(item,"translatedContent")].contains { candidate in
+            guard let candidate else { return false }
+            return normal(candidate).contains(query)
+        }
+    }
+
+    static func table(_ owner: NSObject?,_ root: UIView?) -> UITableView? {
+        if let list = obj(owner,"listTableView") as? UITableView { return list }
+        guard let root else { return nil }
+        return Visible.nodes(root,budget:420).compactMap { $0 as? UITableView }.first {
+            $0.visibleCells.contains { matches($0,"AWECommentPanelBaseCell") }
+        }
+    }
+}
+
+/// A live find bar on the actual TikTok table. No network fetches, no cache
+/// beyond the open panel, and no replaying index paths after row reuse.
+@MainActor
+final class DiscussionSearch: NSObject, UITextFieldDelegate {
+    private struct Result {
+        let path: IndexPath
+        weak var comment: NSObject?
+        let id: String?
+        init(_ path: IndexPath,_ item: NSObject) {
+            self.path = path
+            comment = item
+            id = string(item,"commentID")
+        }
+        func isCurrent(_ item: NSObject?) -> Bool {
+            guard let item else { return false }
+            if let id, id != "0" { return id == string(item,"commentID") }
+            return comment === item
+        }
+    }
+
+    private weak var owner: NSObject?
+    private weak var container: UIView?
+    private weak var list: UITableView?
+    private weak var marked: UIView?
+    private var scan: Task<Void,Never>?
+    private var found: [Result] = []
+    private var index = -1
+    private var term = ""
+    private let field = UISearchTextField()
+    private let tools = PanelView()
+    private let count = Badge()
+    private let previous = Control(type:.system)
+    private let next = Control(type:.system)
+    private let button = Control(type:.system)
+    private let close = Control(type:.system)
+
+    func attach(_ root: UIView,to state: Effect) {
+        owner = state.owner
+        container = root
+        list = DisplayComment.table(owner,root)
+        let header = obj(owner,"listHeaderView") as? UIView
+        let parent = (header?.window != nil && (header?.bounds.width ?? 0) > 160) ? (header ?? root):root
+        let y = parent === root ? root.safeAreaInsets.top:0
+        let centerY = y + min(32,max(20,(parent === root ? 44:parent.bounds.height)/2))
+        button.tintColor = .label
+        button.setImage(UIImage(systemName:"magnifyingglass",withConfiguration:
+            UIImage.SymbolConfiguration(pointSize:17,weight:.semibold)),for:.normal)
+        button.accessibilityLabel = tr("Поиск по загруженным комментариям","Search loaded comments")
+        button.addAction(UIAction { [weak self] _ in self?.show() },for:.touchUpInside)
+        let slot = Self.openSlot(in:parent,centerY:centerY)
+        if let slot {
+            button.frame = slot
+            button.autoresizingMask = slot.midX < parent.bounds.midX ? .flexibleRightMargin:.flexibleLeftMargin
+            state.install(button,in:parent)
+        } else {
+            // Certain layouts put a full-width tab strip in the header.
+            let origin = parent.convert(parent.bounds,to:root).maxY
+            let top = parent === root ? root.safeAreaInsets.top+46:origin+3
+            button.frame = CGRect(x:max(0,root.bounds.width-48),y:top,width:40,height:40)
+            button.layer.cornerRadius = 20
+            button.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.96)
+            button.autoresizingMask = .flexibleLeftMargin
+            state.install(button,in:root)
+        }
+        let zone = parent.convert(parent.bounds,to:root)
+        let barY = max(root.safeAreaInsets.top,parent === root ? root.safeAreaInsets.top:zone.minY)
+        let width = min(root.bounds.width,parent.bounds.width)
+        let barX = max(0,min(root.bounds.width-width,zone.minX))
+        tools.frame = CGRect(x:barX,y:barY,width:width,height:50)
+        tools.backgroundColor = .systemBackground
+        tools.autoresizingMask = [.flexibleWidth,.flexibleBottomMargin]
+        tools.accessibilityViewIsModal = false
+        let accent = UIColor(Model.shared.config.tint)
+        field.font = TypeScale.text(15)
+        field.tintColor = accent
+        field.accessibilityLabel = tr("Текст или автор","Comment or creator")
+        field.placeholder = tr("Текст или автор","Text or creator")
+        field.clearButtonMode = .whileEditing
+        field.autocorrectionType = .no
+        field.autocapitalizationType = .none
+        field.returnKeyType = .search
+        field.delegate = self
+        field.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        field.addTarget(self,action:#selector(changed),for:.editingChanged)
+        count.font = .monospacedDigitSystemFont(ofSize:12,weight:.medium)
+        count.textAlignment = .center
+        count.textColor = .secondaryLabel
+        count.setContentCompressionResistancePriority(.required,for:.horizontal)
+        count.adjustsFontSizeToFitWidth = true
+        count.minimumScaleFactor = 0.72
+        count.widthAnchor.constraint(lessThanOrEqualToConstant:62).isActive = true
+        let icons = [
+            (previous,"chevron.up",tr("Предыдущее совпадение","Previous match"),-1),
+            (next,"chevron.down",tr("Следующее совпадение","Next match"),1),
+            (close,"xmark",tr("Закрыть поиск","Close search"),0)
+        ]
+        for (control,symbol,name,step) in icons {
+            control.tintColor = step == 0 ? .label:accent
+            control.accessibilityLabel = name
+            control.setImage(UIImage(systemName:symbol,withConfiguration:UIImage.SymbolConfiguration(pointSize:15,weight:.semibold)),for:.normal)
+            control.widthAnchor.constraint(equalToConstant:width < 350 ? 36:42).isActive = true
+            control.heightAnchor.constraint(equalToConstant:44).isActive = true
+            control.addAction(UIAction { [weak self] _ in
+                if step == 0 { self?.dismiss() } else { self?.move(step) }
+            },for:.touchUpInside)
+        }
+        let row = UIStackView(arrangedSubviews:[field,count,previous,next,close])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.setCustomSpacing(6,after:field)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        tools.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo:tools.leadingAnchor,constant:12),
+            row.trailingAnchor.constraint(equalTo:tools.trailingAnchor,constant:-4),
+            row.centerYAnchor.constraint(equalTo:tools.centerYAnchor)
+        ])
+        tools.isHidden = true
+        state.install(tools,in:root)
+        state.rollback.append { [weak self] in self?.dismiss() }
+        updateCount()
+    }
+
+    private static func openSlot(in header: UIView,centerY: CGFloat) -> CGRect? {
+        let width = header.bounds.width
+        let obstacles = Visible.nodes(header,budget:90).filter { view in
+            view !== header && !(view is JTDecoration) &&
+                (view is UIControl || view is UILabel || view is UIImageView || view.isAccessibilityElement ||
+                 (view.bounds.width <= 70 && !(view.gestureRecognizers ?? []).isEmpty))
+        }.map { $0.convert($0.bounds,to:header) }
+        for x in [CGFloat(5),47,width-90,width-132] {
+            let frame = CGRect(x:x,y:centerY-20,width:40,height:40)
+            if frame.minX > 0 && frame.maxX < width && !obstacles.contains(where:{ $0.intersects(frame) }) { return frame }
+        }
+        return nil
+    }
+    private func show() {
+        guard container?.displayed == true else { return }
+        list = DisplayComment.table(owner,container)
+        guard list != nil else { Notice.show(tr("Комментарии ещё загружаются","Comments are still loading"),in:container); return }
+        button.isHidden = true
+        tools.isHidden = false
+        tools.superview?.bringSubviewToFront(tools)
+        if !UIAccessibility.isReduceMotionEnabled {
+            tools.alpha = 0
+            UIView.animate(withDuration:0.18) { self.tools.alpha = 1 }
+        }
+        field.becomeFirstResponder()
+    }
+    private func dismiss() {
+        scan?.cancel()
+        scan = nil
+        marked?.removeFromSuperview()
+        field.resignFirstResponder()
+        field.text = nil
+        tools.isHidden = true
+        button.isHidden = false
+        term = ""
+        index = -1
+        found = []
+        updateCount()
+    }
+    @objc private func changed() {
+        scan?.cancel()
+        marked?.removeFromSuperview()
+        found = []
+        index = -1
+        term = normal(String((field.text ?? "").prefix(180)))
+        updateCount()
+        if !term.isEmpty { search(term,delayed:true) }
+    }
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        let q = normal(String((textField.text ?? "").prefix(180)))
+        if q.isEmpty { dismiss() }
+        // The live search already selected the first hit. Pressing Search
+        // dismisses the keyboard and keeps that result in view.
+        else if term == q, !found.isEmpty { move(index < 0 ? 1:0) }
+        else { term = q; search(q,delayed:false) }
+        return false
+    }
+
+    private func search(_ query: String,delayed: Bool) {
+        scan?.cancel()
+        count.text = "…"
+        count.isHidden = false
+        previous.isEnabled = false
+        next.isEnabled = false
+        scan = Task { [weak self] in
+            if delayed { try? await Task.sleep(nanoseconds:240_000_000) }
+            guard !Task.isCancelled, let self, self.term == query, self.tools.displayed, let list = self.list else { return }
+            for _ in 0..<4 where list.hasUncommittedUpdates {
+                do { try await Task.sleep(nanoseconds:150_000_000) } catch { return }
+            }
+            guard !Task.isCancelled, !list.hasUncommittedUpdates else { self.finishIfCurrent(query); return }
+            let manager = obj(self.owner,"listManager")
+            var results = [Result]()
+            var visits = 0
+            if let manager, matches(manager,"AWECommentListManager") {
+                let sections = list.numberOfSections
+                for section in 0..<sections {
+                    guard section < list.numberOfSections, !list.hasUncommittedUpdates else { break }
+                    let rows = list.numberOfRows(inSection:section)
+                    for row in 0..<rows {
+                        if visits % 28 == 0 {
+                            await Task.yield()
+                            guard !Task.isCancelled, self.tools.displayed, self.list === list, self.term == query else { return }
+                            guard obj(self.owner,"listManager") === manager else {
+                                self.finishIfCurrent(query)
+                                return
+                            }
+                        }
+                        visits += 1
+                        let path = IndexPath(row:row,section:section)
+                        guard self.valid(path,in:list), let item = JTCommentAtIndex(manager,path),
+                              DisplayComment.matchesQuery(item,query) else { continue }
+                        results.append(Result(path,item))
+                    }
+                }
+            }
+            if results.isEmpty {
+                for cell in list.visibleCells {
+                    guard let path = list.indexPath(for:cell), let item = obj(cell,"commentModel"),
+                          DisplayComment.matchesQuery(item,query) else { continue }
+                    results.append(Result(path,item))
+                }
+            }
+            guard !Task.isCancelled, self.term == query, self.tools.displayed else { return }
+            self.found = results
+            self.index = -1
+            self.updateCount()
+            if !results.isEmpty { self.move(1) }
+            else { UIAccessibility.post(notification:.announcement,argument:tr("Не найдено","No matches")) }
+        }
+    }
+    private func finishIfCurrent(_ query: String) {
+        if !Task.isCancelled && term == query { updateCount() }
+    }
+    private func valid(_ path: IndexPath,in list: UITableView) -> Bool {
+        path.count == 2 && !list.hasUncommittedUpdates && path.section >= 0 && path.section < list.numberOfSections &&
+            path.row >= 0 && path.row < list.numberOfRows(inSection:path.section)
+    }
+    private func updateCount() {
+        count.isHidden = term.isEmpty
+        count.text = found.isEmpty ? tr("Нет","None"):"\(max(1,index+1))/\(found.count)"
+        count.accessibilityLabel = found.isEmpty ? tr("Нет совпадений","No matches"):
+            tr("Совпадение \(index+1) из \(found.count)","Match \(index+1) of \(found.count)")
+        previous.isEnabled = !found.isEmpty
+        next.isEnabled = !found.isEmpty
+    }
+    private func move(_ step: Int) {
+        guard let list, !found.isEmpty, !list.hasUncommittedUpdates, tools.displayed else { return }
+        let selected = (index+step+found.count) % found.count
+        let result = found[selected]
+        var path = result.path
+        let manager = obj(owner,"listManager")
+        func at(_ path: IndexPath) -> NSObject? {
+            guard valid(path,in:list) else { return nil }
+            return obj(list.cellForRow(at:path),"commentModel") ?? manager.flatMap { JTCommentAtIndex($0,path) }
+        }
+        var current = at(path)
+        // Expanding replies shifts subsequent rows. Try the manager's reverse
+        // lookup before restarting a potentially large search.
+        if !result.isCurrent(current), let manager, let comment = result.comment,
+           let moved = JTCommentIndex(manager,comment), moved != path {
+            path = moved
+            current = at(path)
+        }
+        guard result.isCurrent(current), let current, DisplayComment.matchesQuery(current,term) else {
+            // Data can be refreshed between taps by sorting or deleting a row.
+            if index >= 0 { changed() } else { found.remove(at:selected); updateCount() }
+            return
+        }
+        found[selected] = Result(path,current)
+        index = selected
+        updateCount()
+        marked?.removeFromSuperview()
+        list.scrollToRow(at:path,at:.middle,animated:false)
+        list.layoutIfNeeded()
+        guard let cell = list.cellForRow(at:path), result.isCurrent(obj(cell,"commentModel")) else { return }
+        let highlight = PanelView(frame:cell.bounds)
+        highlight.isUserInteractionEnabled = false
+        highlight.backgroundColor = UIColor(Model.shared.config.tint).withAlphaComponent(0.20)
+        highlight.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+        cell.addSubview(highlight)
+        marked = highlight
+        UIView.animate(withDuration:UIAccessibility.isReduceMotionEnabled ? 0.1:1.1,delay:0.15,options:[.allowUserInteraction],animations:{ highlight.alpha = 0 }) { _ in
+            highlight.removeFromSuperview()
+        }
+        UIAccessibility.post(notification:.announcement,argument:count.accessibilityLabel)
+    }
+}

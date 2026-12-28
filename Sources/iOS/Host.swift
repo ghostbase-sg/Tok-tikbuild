@@ -49,6 +49,20 @@ final class Badge: UILabel, JTDecoration {}
 final class Control: UIButton, JTDecoration {}
 final class PanelView: UIView, JTDecoration {}
 
+private final class SettingsHost: UIHostingController<Root> {
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // A system picker can briefly cover this controller. Only refresh
+        // the underlying TikTok views when the settings sheet itself closes.
+        guard isBeingDismissed || presentingViewController == nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            let host = Host.instance
+            if host.presented === self { host.presented = nil }
+            if host.presented == nil { host.resumeVisible() }
+        }
+    }
+}
+
 @MainActor
 final class Effect {
     var rollback: [() -> Void] = []
@@ -56,6 +70,7 @@ final class Effect {
     var role = ""
     var revision = 0
     var identity: String?
+    var awaitingDisplay = false
     var reflow: (() -> Void)?
     var retained: AnyObject?
     func install(_ view: UIView, in host: UIView) {
@@ -74,6 +89,7 @@ final class Effect {
         retained = nil
         reflow = nil
         identity = nil
+        awaitingDisplay = false
     }
     func later(_ delay: Double,_ call: @escaping (Effect, NSObject) -> Void) {
         let version = revision
@@ -127,7 +143,9 @@ final class Host: NSObject {
         #if !targetEnvironment(simulator)
         guard Self.supported else { return }
         #endif
-        let controller = UIHostingController(rootView:Root())
+        guard source.viewIfLoaded?.window != nil, source.presentedViewController == nil,
+              !source.isBeingDismissed else { return }
+        let controller = SettingsHost(rootView:Root())
         controller.modalPresentationStyle = .fullScreen
         presented = controller
         source.present(controller,animated:true)
@@ -162,7 +180,7 @@ final class Host: NSObject {
         ChatLock.changed()
         if enabled("privacy") { roles.append("privacyPage") }
         if config.changesFeed || !config.enabled.isDisjoint(with:[.likeVideo,.favorite,.repost]) {
-            roles += ["feedCell","post","postChanged"]
+            roles += ["feedCell","retireFeedCell","post","postChanged"]
         }
         if !config[.focusMode] { PostTools.focus = false }
         if config.wantsPlayer { roles.append("player") }
@@ -173,9 +191,14 @@ final class Host: NSObject {
         if enabled("chat") { roles.append("chatHide") }
         if enabled("message") { roles += ["showMessage","endMessage"] }
         if enabled("commentCell") { roles += ["showComment","endComment"] }
-        if roles.count > 1 { roles.append("retire") }
+        // A feed-only preference must not install callbacks in every message,
+        // profile, avatar or comment cell. Keep reuse paired with each feature.
+        let reusable = ["post","message","inbox","avatar","cover","commentCell","discussion","comments","shares"]
+        roles += reusable.filter { roles.contains($0) }.map { "retire." + $0 }
         roles += Panel.confirm.flags.filter { config[$0] }.map(\.rawValue)
         if config[.noRefresh] { roles.append("refresh") }
+        if config[.noShift] { roles.append("noShift") }
+        if config[.dock] && (config[.tabHaptics] || config[.tabIndicator]) { roles.append("tabTapped") }
         if config[.stopStories] { roles.append("stories") }
         JTConnect(roles, { receiver, role in Host.instance.receive(receiver,role) },
                   { receiver, action, next in Confirmations.route(receiver,action,next) })
@@ -183,12 +206,53 @@ final class Host: NSObject {
         for item in visible {
             guard let state = effects.object(forKey:item) else { continue }
             let role = state.role
-            state.undo()
-            if enabled(role) { receive(item,role) }
+            if enabled(role) {
+                if role == "tabs" { state.identity = nil }
+                receive(item,role)
+            } else {
+                state.undo()
+                effects.removeObject(forKey:item)
+            }
         }
         if config.speed == 1 && !config[.progress] && !config[.background] { Playback.restore() }
-        if let tabs, effects.object(forKey:tabs) == nil { receive(tabs,"tabs") }
-        if let post, effects.object(forKey:post) == nil { receive(post,"post") }
+        discoverVisible()
+    }
+    // Called only on startup, after a settings change and after dismissing our
+    // sheet. Never walk the hierarchy during normal scrolling.
+    func discoverVisible() {
+        let c = Model.shared.config
+        if c[.dock] {
+            if tabs?.window == nil { tabs = TabLayout.discover() }
+            if let tabs, effects.object(forKey:tabs) == nil { receive(tabs,"tabs") }
+        }
+        guard c.changesFeed || !c.enabled.isDisjoint(with:[.likeVideo,.favorite,.repost]) else { return }
+        if post?.viewIfLoaded?.displayed != true {
+            guard let visible = top, visible !== presented else { return }
+            var stack = [visible]
+            var budget = 64
+            while let controller = stack.popLast(), budget > 0 {
+                budget -= 1
+                guard let view = controller.viewIfLoaded, view.displayed else { continue }
+                if matches(controller,"AWEAwemeBaseViewController") {
+                    if let window = view.window, view.convert(view.bounds,to:window)
+                        .contains(CGPoint(x:window.bounds.midX,y:window.bounds.midY)) {
+                        post = controller
+                        break
+                    }
+                }
+                stack.append(contentsOf:controller.children.prefix(16))
+            }
+        }
+        if let post, post.viewIfLoaded?.displayed == true, effects.object(forKey:post) == nil { receive(post,"post") }
+    }
+    func resumeVisible() {
+        guard running else { return }
+        discoverVisible()
+        Effect.resumeFilteredPost()
+        for case let item as NSObject in effects.keyEnumerator().allObjects {
+            guard let state = effects.object(forKey:item), state.awaitingDisplay, enabled(state.role) else { continue }
+            receive(item,state.role)
+        }
     }
     private func retire(_ item: NSObject) {
         effects.object(forKey:item)?.undo()
@@ -197,6 +261,7 @@ final class Host: NSObject {
     }
     func receive(_ item: NSObject,_ role: String) {
         switch role {
+        case "tabTapped": TabLayout.tapped(item); return
         case "account":
             if let uid = string(obj(item,"user"),"userID") { TabLayout.me = uid }
             if enabled("profileSurface") { receive(item,"profileSurface") }
@@ -235,9 +300,12 @@ final class Host: NSObject {
             }
             return
         case "chatHide": if let vc = item as? UIViewController { ChatLock.hide(vc) }; return
-        case "retire": retire(item); return
+        case let ending where ending.hasPrefix("retire."): retire(item); return
         case "feedCell":
             if let vc = obj(item,"viewController") as? UIViewController { receive(vc,"post") }
+            return
+        case "retireFeedCell":
+            if let vc = obj(item,"viewController") as? UIViewController { retire(vc) }
             return
         case "postChanged":
             if item === post { receive(item,"post") }
@@ -250,7 +318,10 @@ final class Host: NSObject {
         if role == "chat", let vc = item as? UIViewController { ChatLock.attach(vc); return }
         if role == "tabs", let bar = item as? UIView {
             let frame = TabLayout.signature(bar)
-            if let existing = effects.object(forKey:bar), existing.identity == frame { existing.reflow?(); return }
+            if let existing = effects.object(forKey:bar), existing.identity == frame, !existing.awaitingDisplay {
+                existing.reflow?()
+                return
+            }
         }
         let state = effects.object(forKey:item) ?? Effect()
         state.undo()
@@ -268,9 +339,11 @@ final class Host: NSObject {
         if state.role == "avatar" { view = obj(item,"view") as? UIView }
         if state.role == "inbox" { view = (obj(item,"viewController") as? UIViewController)?.viewIfLoaded }
         guard let view, view.displayed else {
+            state.awaitingDisplay = true
             if attempt < 2 { state.later(attempt == 0 ? 0.12:0.36) { self.apply($0,$1,attempt:attempt+1) } }
             return
         }
+        state.awaitingDisplay = false
         switch state.role {
         case "likes","comments","shares","saves": state.rightButton(view)
         case "post": state.feed(item,view)
@@ -293,48 +366,5 @@ final class Host: NSObject {
             }
         default: break
         }
-    }
-}
-
-@MainActor
-enum SettingsRow {
-    private static let id = "sg.ghostbase.JerkTok.row"
-    static func install(in vc: UIViewController) {
-        guard let list = obj(vc,"collectionView") as? UICollectionView else { return }
-        if let existing = list.subviews.first(where:{$0.accessibilityIdentifier == id}) {
-            existing.frame = CGRect(x:16,y:-56,width:max(0,list.bounds.width-32),height:52)
-            return
-        }
-        let row = Control(type:.custom)
-        row.frame = CGRect(x:16,y:-56,width:max(0,list.bounds.width-32),height:52)
-        row.autoresizingMask = .flexibleWidth
-        row.accessibilityIdentifier = id
-        row.accessibilityLabel = "JerkTok"
-        row.backgroundColor = .secondarySystemGroupedBackground
-        row.layer.cornerRadius = 12
-        row.layer.cornerCurve = .continuous
-        let icon = UIImageView(image:UIImage(systemName:"slider.horizontal.3"))
-        let text = UILabel()
-        text.text = "JerkTok"
-        text.font = TypeScale.text(16,weight:500)
-        text.adjustsFontForContentSizeCategory = true
-        let arrow = UIImageView(image:UIImage(systemName:"chevron.right",withConfiguration:UIImage.SymbolConfiguration(pointSize:14,weight:.medium)))
-        icon.tintColor = .label
-        arrow.tintColor = .tertiaryLabel
-        let stack = UIStackView(arrangedSubviews:[icon,text,arrow])
-        stack.isUserInteractionEnabled = false
-        stack.alignment = .center
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        icon.setContentHuggingPriority(.required,for:.horizontal)
-        arrow.setContentHuggingPriority(.required,for:.horizontal)
-        row.addSubview(stack)
-        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo:row.leadingAnchor,constant:16),
-            stack.trailingAnchor.constraint(equalTo:row.trailingAnchor,constant:-16),stack.centerYAnchor.constraint(equalTo:row.centerYAnchor)])
-        row.addAction(UIAction { [weak vc] _ in if let vc { Host.instance.present(from:vc) } },for:.touchUpInside)
-        let atTop = list.contentOffset.y <= -list.adjustedContentInset.top + 2
-        list.contentInset.top += 64
-        list.addSubview(row)
-        if atTop { list.setContentOffset(CGPoint(x:list.contentOffset.x,y:-list.adjustedContentInset.top),animated:false) }
     }
 }

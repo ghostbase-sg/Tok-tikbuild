@@ -16,34 +16,48 @@ struct MessageBook {
     init(_ values: [String:Entry] = [:]) {
         rows = values
         aliases = [:]
+        var conflicts = Set<String>()
         for (id,entry) in values {
-            if let alias = entry.alias { aliases[alias] = id }
+            guard let alias = entry.alias, !alias.isEmpty, values[alias] == nil, !conflicts.contains(alias) else { continue }
+            if aliases[alias] != nil {
+                conflicts.insert(alias)
+                aliases[alias] = nil
+            } else { aliases[alias] = id }
         }
     }
     private func lookup(_ ids: [String],thread: String) -> String? {
+        var found: String?
         for id in ids {
             let key = aliases[id] ?? id
-            if rows[key]?.thread == thread { return key }
+            guard let row = rows[key] else { continue }
+            guard row.thread == thread, found == nil || found == key else { return nil }
+            found = key
         }
-        return nil
+        if let found, let alias = rows[found]?.alias,
+           ids.contains(where:{ !$0.isEmpty && $0 != found && $0 != alias }) { return nil }
+        return found
     }
     mutating func record(_ ids: [String],thread: String,body: String,date: Date,outgoing: Bool) -> Bool {
-        guard let first = ids.first, !first.isEmpty, !thread.isEmpty, !body.isEmpty, body.utf8.count <= 4096,
+        guard let first = ids.first, !first.isEmpty, !thread.isEmpty, date.timeIntervalSince1970.isFinite,
+              !body.isEmpty, body.utf8.count <= 4096,
               !body.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return false }
-        let key = lookup(ids,thread:thread) ?? first
+        let prior = lookup(ids,thread:thread)
+        // A reused local ID or a conflicting server acknowledgement must never
+        // overwrite another bubble or reveal somebody else's text on recall.
+        if prior == nil, ids.contains(where:{ rows[$0] != nil || aliases[$0] != nil }) { return false }
+        let key = prior ?? first
         let old = rows[key]
-        guard old?.recalled != true, old == nil || old?.thread == thread else { return false }
+        guard old?.recalled != true, old?.outgoing == nil || old?.outgoing == outgoing else { return false }
         let alias = ids.first { $0 != key && !$0.isEmpty } ?? old?.alias
-        if let alias, let collision = aliases[alias], collision != key { return false }
+        if let alias, rows[alias] != nil || (old?.alias != nil && old?.alias != alias) { return false }
         let next = Entry(body:body,date:date,thread:thread,recalled:false,outgoing:outgoing,alias:alias)
         if old == next { return false }
-        if let prior = old?.alias, alias != prior { aliases[prior] = nil }
         rows[key] = next
         if let alias { aliases[alias] = key }
         if rows.count > 1500 {
             let oldest = rows.sorted { $0.value.date < $1.value.date }.prefix(rows.count - 1400)
             for (key,value) in oldest {
-                if let alias = value.alias { aliases[alias] = nil }
+                if let alias = value.alias, aliases[alias] == key { aliases[alias] = nil }
                 rows.removeValue(forKey:key)
             }
         }

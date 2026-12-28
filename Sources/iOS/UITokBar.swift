@@ -1,0 +1,239 @@
+import UIKit
+
+/// Persist a stable name when the same tab has different EN/RU labels.
+/// Region-specific tabs that we don't recognize retain their original title.
+enum TokTab {
+    static func key(_ raw:String) -> String {
+        switch normal(raw) {
+        case "главная","домой","дом","home","главное": return "home"
+        case "друзья","friends": return "friends"
+        case "входящие","сообщения","inbox","messages": return "inbox"
+        case "профиль","я","profile","me": return "profile"
+        case "+","создать","добавить видео","создать видео","отправить видео","create","create a video","post","upload","record": return "+"
+        case "магазин","tiktok shop","shop": return "shop"
+        case "интересное","explore","discover","обзор","найти": return "explore"
+        case "подписки","following": return "following"
+        case "для вас","рекомендации","for you","for you page": return "for you"
+        case "местное","рядом","nearby","местные": return "nearby"
+        case "эфиры","live","прямые эфиры": return "live"
+        case "подписка","subscriptions": return "subscriptions"
+        case "поиск","search": return "search"
+        case "спорт","sports": return "sports"
+        case "stem","наука": return "stem"
+        default: return normal(raw)
+        }
+    }
+    static func title(_ raw:String) -> String {
+        switch key(raw) {
+        case "home": return tr("Главная","Home")
+        case "friends": return tr("Друзья","Friends")
+        case "inbox": return tr("Входящие","Inbox")
+        case "profile": return tr("Профиль","Profile")
+        case "+": return tr("Создать","Create")
+        case "shop": return "Shop"
+        case "explore": return tr("Интересное","Explore")
+        case "following": return tr("Подписки","Following")
+        case "for you": return tr("Для вас","For You")
+        case "nearby": return tr("Рядом","Nearby")
+        case "live": return "LIVE"
+        case "subscriptions": return tr("Подписка","Subscriptions")
+        case "search": return tr("Поиск","Search")
+        case "sports": return tr("Спорт","Sports")
+        case "stem": return "STEM"
+        default: return raw
+        }
+    }
+    static func symbol(_ raw:String) -> String {
+        switch key(raw) {
+        case "home": return "house"
+        case "friends": return "person.2"
+        case "inbox": return "bubble.left"
+        case "profile": return "person"
+        case "+": return "plus.rectangle.fill"
+        case "shop": return "bag"
+        case "explore": return "safari"
+        case "following","subscriptions": return "person.crop.circle.badge.checkmark"
+        case "for you": return "play.rectangle"
+        case "nearby": return "mappin.circle"
+        case "live": return "dot.radiowaves.left.and.right"
+        case "search": return "magnifyingglass"
+        case "sports": return "sportscourt"
+        case "stem": return "atom"
+        default: return "circle.grid.2x2"
+        }
+    }
+    static func unique(_ names:[String]) -> [String] {
+        var seen = Set<String>()
+        return names.filter { seen.insert(key($0)).inserted && !key($0).isEmpty }
+    }
+    static let home = ["home","friends","+","inbox","profile"]
+    static let header = ["for you","following","friends","shop","stem","explore","nearby","sports"]
+}
+
+struct DockGeometry {
+    let origin: CGFloat
+    let step: CGFloat
+    let width: CGFloat
+    init(available:CGFloat,count:Int,config:Settings,reserveGlass:Bool) {
+        let n = CGFloat(max(1,count))
+        let usable = max(0,available-(reserveGlass ? 24:0))
+        let maximum = min(usable/n, config[.centered] ? 76:usable/n)
+        step = min(maximum,max(44,maximum * CGFloat(config.barSpacing ?? 1)))
+        width = step*n
+        origin = (available-width)/2
+    }
+}
+
+@MainActor
+private final class TabIndicator: UIView, JTDecoration {
+    weak var bar: UIView?
+    private weak var active: UIView?
+    private var primed = false
+    init(_ bar:UIView,tint:UIColor) {
+        self.bar = bar
+        super.init(frame:CGRect(x:0,y:0,width:20,height:3))
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        layer.cornerRadius = 1.5
+        backgroundColor = tint
+        isHidden = true
+    }
+    required init?(coder:NSCoder) { nil }
+    func update() {
+        guard let bar, let parent = superview,
+              let buttons = obj(bar,"buttons") as? [UIView],
+              let button = TabLayout.selected(bar,buttons:buttons),
+              !button.isHidden, button.superview === parent else { isHidden = true; return }
+        let point = CGPoint(x:button.center.x,y:max(2,button.frame.minY+2))
+        guard point != center || isHidden else { return }
+        isHidden = false
+        if primed, active !== button, !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration:0.23,delay:0,options:[.beginFromCurrentState,.allowUserInteraction,.curveEaseOut]) {
+                self.center = point
+            }
+        } else { center = point }
+        active = button
+        primed = true
+    }
+}
+
+extension TabLayout {
+    static func selected(_ bar:UIView,buttons:[UIView]) -> UIView? {
+        let delegates = [obj(bar,"layoutDelegate"),obj(buttons.first,"actionDelegate"),bar.presenter]
+        for case let controller? in delegates where matches(controller,"TTKTabBarController") {
+            if let type = number(controller,"selectedButtonType")?.intValue,
+               let match = buttons.first(where:{ number($0,"type")?.intValue == type }) { return match }
+            if let i = number(controller,"selectedIndex")?.intValue, buttons.indices.contains(i) { return buttons[i] }
+        }
+        let selected = buttons.first { $0.accessibilityTraits.contains(.selected) || ($0 as? UIControl)?.isSelected == true }
+        return selected ?? lastTapped.flatMap { buttons.contains($0) ? $0:nil }
+    }
+    static func titles(_ buttons:[UIView]) -> [String] {
+        buttons.enumerated().map { index,button in
+            if let value = title(button), !normal(value).isEmpty { return String(value.prefix(100)) }
+            if buttons.count % 2 == 1 && index == buttons.count/2 { return "+" }
+            if buttons.count == TokTab.home.count { return TokTab.home[index] }
+            return "#\(index+1)"
+        }
+    }
+}
+
+extension Effect {
+    func layoutTabs(_ bar:UIView) {
+        let c = Model.shared.config
+        guard let buttons = obj(bar,"buttons") as? [UIView], (2...8).contains(buttons.count),
+              let parent = buttons.first?.superview, buttons.allSatisfy({ $0.superview === parent }),
+              parent.bounds.width > 0, bar.bounds.width > bar.bounds.height else { identity = nil; return }
+        let candidates = buttons.indices.filter { !buttons[$0].isHidden && !buttons[$0].bounds.isEmpty }
+        let names = TabLayout.titles(buttons)
+        let items = candidates.map { i in DockItem(id:i,name:names[i],image:nil) }
+        guard !items.isEmpty else { identity = nil; return }
+        TabLayout.names = items.map(\.name)
+        let visible = ordered(items,c)
+        let glass = c[.glass] && !yes(bar,"isLiquidGlassTabBarChromeEnabled")
+        let safe = parent.safeAreaInsets
+        let available = parent.bounds.width-safe.left-safe.right
+        let geometry = DockGeometry(available:available,count:visible.count,config:c,reserveGlass:glass)
+        let start = parent.bounds.minX + safe.left + geometry.origin
+        let adjust = glass || c[.centered] || (c.barSpacing ?? 1) != 1 || visible.map(\.id) != candidates
+        let mirrored = parent.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        var apply = [() -> Void]()
+        guard geometry.step >= 30 else { identity = nil; return }
+        for i in candidates {
+            let item = buttons[i]
+            guard let order = visible.firstIndex(where:{ $0.id == i }) else {
+                hide(item)
+                apply.append { [weak item] in if item?.isHidden == false { item?.isHidden = true } }
+                continue
+            }
+            if adjust {
+                let position = mirrored ? visible.count-1-order:order
+                let x = start + geometry.step * (CGFloat(position)+0.5)
+                let oldX = item.center.x, oldWidth = item.bounds.width
+                let width = geometry.step
+                apply.append { [weak item] in
+                    guard let item else { return }
+                    if abs(item.bounds.width-width) > 0.1 { item.bounds.size.width = width }
+                    if abs(item.center.x-x) > 0.1 { item.center.x = x }
+                }
+                rollback.append { [weak item] in
+                    guard let item else { return }
+                    if abs(item.bounds.width-width) < 0.1 { item.bounds.size.width = oldWidth }
+                    if abs(item.center.x-x) < 0.1 { item.center.x = oldX }
+                }
+            }
+            adjustTabContents(item,scale:CGFloat(c.barScale ?? 1),hideTitle:c[.noTitles],apply:&apply)
+        }
+        if glass, let sample = visible.first.map({ buttons[$0.id] }) {
+            let material: UIVisualEffect
+            if #available(iOS 26,*) { material = UIGlassEffect(style:.regular) }
+            else { material = UIBlurEffect(style:.systemChromeMaterial) }
+            let plate = UIVisualEffectView(effect:material)
+            plate.isUserInteractionEnabled = false
+            plate.frame = CGRect(x:start-5,y:sample.frame.minY,width:geometry.width+10,height:sample.bounds.height)
+            plate.layer.cornerRadius = sample.bounds.height/2
+            plate.clipsToBounds = true
+            let idx = buttons.compactMap { parent.subviews.firstIndex(of:$0) }.min() ?? 0
+            parent.insertSubview(plate,at:idx)
+            rollback.append { [weak plate] in plate?.removeFromSuperview() }
+            if let line = obj(bar,"separatorLine") as? UIView, line.isDescendant(of:bar) { hide(line) }
+        }
+        if c[.tabIndicator] {
+            let line = TabIndicator(bar,tint:UIColor(c.tint))
+            install(line,in:parent)
+            apply.append { [weak line] in line?.update() }
+        }
+        identity = TabLayout.signature(bar)
+        reflow = { for action in apply { action() } }
+        reflow?()
+    }
+
+    private func adjustTabContents(_ button:UIView,scale:CGFloat,hideTitle:Bool,apply:inout [() -> Void]) {
+        guard scale != 1 || hideTitle, let content = obj(button,"contentView") as? UIView,
+              content.isDescendant(of:button) else { return }
+        let label = obj(content,"textLabel") as? UILabel
+        let labeled = label?.isHidden == false
+        if hideTitle, let label, label.isDescendant(of:content) {
+            hide(label)
+            apply.append { [weak label] in if label?.isHidden == false { label?.isHidden = true } }
+        }
+        var visited = Set<ObjectIdentifier>()
+        for key in ["imageView","selectedImageView"] {
+            guard let icon = obj(content,key) as? UIView, icon.isDescendant(of:content),
+                  !icon.bounds.isEmpty, visited.insert(ObjectIdentifier(icon)).inserted else { continue }
+            let original = icon.transform
+            guard original.isIdentity else { continue }
+            let offset = hideTitle && labeled ? content.bounds.midY-icon.convert(icon.bounds,to:content).midY:0
+            let shift = abs(offset) <= 12 ? offset:0
+            let adjusted = CGAffineTransform(translationX:0,y:shift).scaledBy(x:scale,y:scale)
+            guard !adjusted.isIdentity else { continue }
+            apply.append { [weak icon] in
+                guard let icon, icon.transform == original else { return }
+                icon.transform = adjusted
+            }
+            rollback.append { [weak icon] in
+                if icon?.transform == adjusted { icon?.transform = original }
+            }
+        }
+    }
+}

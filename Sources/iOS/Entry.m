@@ -56,6 +56,115 @@ NSIndexPath *JTCommentIndex(NSObject *manager, NSObject *comment) {
     } @catch (NSException *exception) { return nil; }
 }
 
+NSObject *JTCommentAtIndex(NSObject *manager, NSIndexPath *index) {
+    if (![manager isKindOfClass:NSClassFromString(@"AWECommentListManager")] ||
+        ![index isKindOfClass:NSIndexPath.class] || index.length != 2 || index.row < 0 || index.section < 0) return nil;
+    SEL sel = NSSelectorFromString(@"commentAtIndexPath:");
+    Method m = class_getInstanceMethod(object_getClass(manager),sel);
+    if (!m || strcmp(method_getTypeEncoding(m),"@24@0:8@16")) return nil;
+    @try {
+        id item = ((id(*)(id,SEL,id))method_getImplementation(m))(manager,sel,index);
+        return [item isKindOfClass:NSClassFromString(@"AWECommentModel")] ? item:nil;
+    } @catch (NSException *exception) { return nil; }
+}
+
+UIView *JTCommentThumbnail(UIView *panel, NSInteger index) {
+    if (![panel isKindOfClass:NSClassFromString(@"TikTokCommentImpl.TTKCommentMultiPhotoPanelView")] ||
+        index < 0 || index >= 100 || !panel.window) return nil;
+    SEL sel = NSSelectorFromString(@"transitionViewAtThumbnailIndex:");
+    Method m = class_getInstanceMethod(object_getClass(panel),sel);
+    if (!m || strcmp(method_getTypeEncoding(m),"@24@0:8q16")) return nil;
+    @try {
+        id view = ((id(*)(id,SEL,NSInteger))method_getImplementation(m))(panel,sel,index);
+        return [view isKindOfClass:UIView.class] && view != panel && [view isDescendantOfView:panel] ? view:nil;
+    } @catch (NSException *exception) { return nil; }
+}
+
+BOOL JTExpandReplies(UIView *footer) {
+    if (!NSThread.isMainThread || ![footer isKindOfClass:NSClassFromString(@"AWESubCommentFooterView")] ||
+        !footer.window || footer.hidden || !footer.userInteractionEnabled ||
+        ![JTValue(footer,@"shouldExpandWhenTapped") boolValue] || [JTValue(footer,@"isLoading") boolValue]) return NO;
+    UIView *button = JTValue(footer,@"expandView");
+    if (![button isKindOfClass:NSClassFromString(@"TTKCommentExpansionView")] ||
+        ![button isDescendantOfView:footer] || button.hidden || button.alpha < 0.02) return NO;
+    SEL sel = NSSelectorFromString(@"expandButtonTapped:");
+    Method m = class_getInstanceMethod(object_getClass(footer),sel);
+    if (!m || strcmp(method_getTypeEncoding(m),"v24@0:8@16")) return NO;
+    @try {
+        ((void(*)(id,SEL,id))method_getImplementation(m))(footer,sel,button);
+        return YES;
+    } @catch (NSException *exception) { return NO; }
+}
+
+BOOL JTVoiceSave(NSObject *cell, BOOL execute) {
+    // Surface TikTok's own Save action only when offered on this voice bubble.
+    // No access to recordings, message payloads, caches or download services.
+    if (!NSThread.isMainThread || ![cell isKindOfClass:NSClassFromString(@"AWEIMVoiceMessageCellView")] ||
+        ![(UIView *)cell window] || [(UIView *)cell isHidden]) return NO;
+    @try {
+        id message = JTValue(cell,@"message");
+        id vm = JTValue(cell,@"cellViewModel");
+        id context = JTValue(JTValue(cell,@"cellEventHandler"),@"context");
+        Class save = NSClassFromString(@"AWEIMMessageStoreMenuItem");
+        if (!save || ![message isKindOfClass:NSClassFromString(@"AWEIMMessage")] ||
+            ![vm isKindOfClass:NSClassFromString(@"AWEIMVoiceMessageCellViewModel")] ||
+            ![context isKindOfClass:NSClassFromString(@"AWEIMChatComponentContext")] ||
+            JTValue(vm,@"message") != message) return NO;
+        for (NSString *key in @[@"recalled",@"isDisappearingMessage",@"hasMessageExpiredOnServer"]) {
+            if (![JTValue(message,key) isEqual:@NO]) return NO;
+        }
+        id offered = JTValue(vm,@"menuItemsToDisplay");
+        if (![offered isKindOfClass:NSArray.class] || [offered indexOfObjectIdenticalTo:save] == NSNotFound) return NO;
+        SEL name = NSSelectorFromString(@"menuItemTitle");
+        SEL action = NSSelectorFromString(@"performActionWithMessage:context:longPressPointInCell:");
+        Method get = class_getClassMethod(save,name);
+        Method invoke = class_getClassMethod(save,action);
+        if (!get || !invoke || strcmp(method_getTypeEncoding(get),"@16@0:8") ||
+            strcmp(method_getTypeEncoding(invoke),"v48@0:8@16@24{CGPoint=dd}32")) return NO;
+        NSString *text = ((id(*)(id,SEL))method_getImplementation(get))(save,name);
+        if (![text isKindOfClass:NSString.class]) return NO;
+        NSString *label = [[text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+        NSArray *labels = @[@"save",@"save audio",@"save voice message",@"save to files",@"save voice note",
+            @"сохранить",@"сохранить аудио",@"сохранить голосовое сообщение",@"сохранить звук",@"сохранить в файлы",@"сохранить в «файлы»"];
+        if (![labels containsObject:label]) return NO;
+        if (execute) ((void(*)(id,SEL,id,id,CGPoint))method_getImplementation(invoke))(save,action,message,context,CGPointZero);
+        return YES;
+    } @catch (NSException *exception) { return NO; }
+}
+
+BOOL JTFilteredPlayback(NSObject *controller, BOOL play) {
+    if (!NSThread.isMainThread ||
+        (![controller isKindOfClass:NSClassFromString(@"AWEAwemeBaseViewController")] &&
+         ![controller isKindOfClass:NSClassFromString(@"TTKLivePreviewPageBaseViewController")]) ||
+        ![(UIViewController *)controller viewIfLoaded].window) return NO;
+    id player = JTValue(controller,@"videoController");
+    NSNumber *playing = JTValue(player,@"isPlaying");
+    if (![playing isKindOfClass:NSNumber.class] || playing.boolValue == play) return NO;
+    SEL sel = NSSelectorFromString(play ? @"play":@"pause");
+    Method m = class_getInstanceMethod(object_getClass(controller),sel);
+    if (!m || strcmp(method_getTypeEncoding(m),"v16@0:8")) return NO;
+    @try {
+        ((void(*)(id,SEL))method_getImplementation(m))(controller,sel);
+        return YES;
+    } @catch (NSException *exception) { return NO; }
+}
+
+BOOL JTNextFeedCell(NSObject *controller, NSObject *cell) {
+    if (!NSThread.isMainThread || ![controller isKindOfClass:NSClassFromString(@"AWENewFeedTableViewController")] ||
+        ![cell isKindOfClass:UITableViewCell.class] || ![(UIView *)cell window] ||
+        JTValue(controller,@"currentCell") != cell) return NO;
+    id service = JTValue(controller,@"tableViewService");
+    if (![service isKindOfClass:NSClassFromString(@"TTKFeedTableViewService")] ||
+        JTValue(service,@"currentCell") != cell) return NO;
+    SEL sel = NSSelectorFromString(@"scrollToNextVideoAnimated:");
+    Method m = class_getInstanceMethod(object_getClass(service),sel);
+    if (!m || strcmp(method_getTypeEncoding(m),"v20@0:8B16")) return NO;
+    @try {
+        ((void(*)(id,SEL,BOOL))method_getImplementation(m))(service,sel,NO);
+        return YES;
+    } @catch (NSException *exception) { return NO; }
+}
+
 BOOL JTReadInboxRow(NSObject *viewModel, NSObject *row) {
     if (![viewModel isKindOfClass:NSClassFromString(@"AWEIMInboxDMSectionViewModel")] ||
         ![row isKindOfClass:NSClassFromString(@"AWEIMChatModel")]) return NO;
@@ -168,6 +277,11 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
             if (decide) JTChoose(decide,owner,role,invoke);
             else { invoke(); if (update) update(owner,role); }
         });
+    } else if (update && !strcmp(types,"v32@0:8@16@24")) {
+        adapted = imp_implementationWithBlock(^(NSObject *owner, id first, id second) {
+            ((void(*)(id,SEL,id,id))original)(owner,sel,first,second);
+            if (NSThread.isMainThread && [activeRoles containsObject:role]) update(owner,role);
+        });
     } else if (update && !strcmp(types,"v20@0:8B16")) {
         adapted = imp_implementationWithBlock(^(NSObject *owner, BOOL animated) {
             ((void(*)(id,SEL,BOOL))original)(owner,sel,animated);
@@ -178,6 +292,11 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
         adapted = imp_implementationWithBlock(^(NSObject *owner, id list, id cell, id index) {
             ((void(*)(id,SEL,id,id,id))original)(owner,sel,list,cell,index);
             if (NSThread.isMainThread && [activeRoles containsObject:role] && [cell isKindOfClass:UIView.class]) update(cell,role);
+        });
+    } else if (!strcmp(types,"B16@0:8") && [role isEqualToString:@"noShift"]) {
+        adapted = imp_implementationWithBlock(^BOOL(NSObject *owner) {
+            if (NSThread.isMainThread && [activeRoles containsObject:role]) return NO;
+            return ((BOOL(*)(id,SEL))original)(owner,sel);
         });
     } else if (!strcmp(types,"B16@0:8") && [role isEqualToString:@"refresh"]) {
         adapted = imp_implementationWithBlock(^BOOL(NSObject *owner) {
@@ -220,54 +339,71 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("TTKSettingsCollectionViewCell","setItemModel:","privacy");
     VIEW("PNSTableViewController","viewDidAppear:","privacyPage");
     VIEW("AWEFeedViewTemplateCell","containerWillDisplay","feedCell");
+    VIEW("AWEFeedViewTemplateCell","containerDidEndDisplaying","retireFeedCell");
+    VIEW("TTKLivePreviewPageBaseViewController","containerWillDisplay","post");
+    VIEW("TTKLivePreviewPageBaseViewController","containerDidEndDisplaying","retire.post");
+    VIEW("TTKFeedUserRecommendCardViewController","containerWillDisplay","post");
+    VIEW("TTKFeedUserRecommendCardViewController","containerDidEndDisplaying","retire.post");
     VIEW("AWEAwemeBaseViewController","containerWillDisplay","post");
-    VIEW("AWEAwemeBaseViewController","containerDidEndDisplaying","retire");
+    VIEW("AWEAwemeBaseViewController","containerDidEndDisplaying","retire.post");
     VIEW("AWEAwemeBaseViewController","setModel:","postChanged");
     VIEW("AWECommentPanelBaseCell","configWithComment:","commentCell");
-    VIEW("AWECommentPanelBaseCell","prepareForReuse","retire");
+    VIEW("AWECommentPanelBaseCell","prepareForReuse","retire.commentCell");
     VIEW("TTKCommentPanelViewController","viewDidAppear:","discussion");
-    VIEW("TTKCommentPanelViewController","viewDidDisappear:","retire");
+    VIEW("TTKCommentPanelViewController","viewDidDisappear:","retire.discussion");
     VIEW("AWEUserWorkCollectionViewCell","setModel:","cover");
-    VIEW("AWEUserWorkCollectionViewCell","prepareForReuse","retire");
+    VIEW("AWEUserWorkCollectionViewCell","prepareForReuse","retire.cover");
+    VIEW("AWEIMMessageBaseViewController","setConversation:","chat");
     VIEW("AWEIMMessageBaseViewController","viewWillAppear:","chat");
     VIEW("AWEIMMessageBaseViewController","viewDidAppear:","chat");
     VIEW("AWEIMMessageBaseCellView","updateCellViewModel:","message");
     VIEW("AWEIMMessageBaseCellView","willDisplay","message");
-    VIEW("AWEIMMessageBaseCellView","didEndDisplaying","retire");
+    VIEW("AWEIMMessageBaseCellView","didEndDisplaying","retire.message");
     VIEW("AWEIMUserMessageCellView","willDisplay","message");
-    VIEW("AWEIMUserMessageCellView","didEndDisplaying","retire");
+    VIEW("AWEIMUserMessageCellView","didEndDisplaying","retire.message");
     VIEW("AWEIMMessageListViewController","collectionView:willDisplayCell:forItemAtIndexPath:","showMessage");
     VIEW("AWEIMMessageListViewController","collectionView:didEndDisplayingCell:forItemAtIndexPath:","endMessage");
     VIEW("TTKCommentListControllerComponent","tableView:willDisplayCell:forRowAtIndexPath:","showComment");
     VIEW("TTKCommentListControllerComponent","tableView:didEndDisplayingCell:forRowAtIndexPath:","endComment");
-    VIEW("AWEIMMessageBaseCellView","prepareForReuse","retire");
+    VIEW("AWEIMMessageBaseCellView","prepareForReuse","retire.message");
     VIEW("AWEIMMessageBaseViewController","viewWillDisappear:","chatHide");
     VIEW("AWESubCommentFooterView","updateExpandButtonHiddenState","replies");
+    VIEW("AWESubCommentFooterView","willDisplayWithCommentListManager:mainComment:","replies");
+    VIEW("TTKPlayInteractionVideoTransformManager","shouldShrinkInComment","noShift");
     VIEW("TTKAvatar","render","avatar");
+    VIEW("TTKAvatar","imageDidLoadWithImage:error:","avatar");
     VIEW("TTKAvatar","didFinishUpdateAwemeUser","avatar");
-    VIEW("TTKAvatar","prepareForReuse","retire");
+    VIEW("TTKAvatar","prepareForReuse","retire.avatar");
     VIEW("AWEFeedContainerViewController","viewDidAppear:","header");
     VIEW("TTKStory2FeedCollectionView","beginAnimateScrollToOffset:autoAdvanced:interval:","stories");
     VIEW("TTKFeedXTabContainerViewController","disablePullToRefreshGestureRecognizer","refresh");
+    VIEW("AWEFeedContainerViewController","disablePullToRefreshGestureRecognizer","refresh");
+    VIEW("AWEFeedRootViewController","disablePullToRefreshGestureRecognizer","refresh");
+    VIEW("AWENewFeedTableViewController","disablePullToRefreshGestureRecognizer","refresh");
     VIEW("TTKFeedInteractionPlayerContainerElement","disablePullToRefreshGestureRecognizer","refresh");
     VIEW("TTKMediaVideoPlayerController","play","player");
     VIEW("AWEVideoPlayerController","play","player");
     VIEW("TTKFeedPictureInPictureComponent","containerViewDidAppear","pipSource");
+    VIEW("TTKFeedPictureInPictureComponent","playerDidReadyForDisplay:itemInfo:","pipSource");
     VIEW("TTKFeedPictureInPictureComponent","containerViewDidDisappear","pipRetire");
     VIEW("TTKProfileHomeViewController","viewWillAppear:","account");
     VIEW("TTKProfileHomeViewController","viewDidAppear:","account");
     VIEW("TTKProfileOtherViewController","viewDidAppear:","profile");
     VIEW("AWEIMInboxDMSectionController","viewControllerDidAppear:","inbox");
-    VIEW("AWEIMInboxDMSectionController","viewControllerDidDisappear:","retire");
+    VIEW("AWEIMInboxDMSectionController","viewControllerDidDisappear:","retire.inbox");
     VIEW("TTKPlayInteractionLikeElement","containerWillDisplay","likes");
     VIEW("TTKPlayInteractionLikeElement","mountStateDidUpdate","likes");
     VIEW("AWEPlayInteractionCommentElement","containerWillDisplay","comments");
     VIEW("AWEPlayInteractionCommentElement","mountStateDidUpdate","comments");
+    VIEW("AWEPlayInteractionCommentElement","containerDidEndDisplaying","retire.comments");
     VIEW("AWEPlayInteractionShareElement","containerWillDisplay","shares");
     VIEW("AWEPlayInteractionShareElement","mountStateDidUpdate","shares");
+    VIEW("AWEPlayInteractionShareElement","containerDidEndDisplaying","retire.shares");
     VIEW("TTKPlayInteractionFavoriteElement","containerWillDisplay","saves");
     VIEW("TTKPlayInteractionFavoriteElement","mountStateDidUpdate","saves");
     VIEW("TTKTabBar","layoutSubviews","tabs");
+    VIEW("TTKTabBarButton","onTapWithSender:","tabTapped");
+    VIEW("TTKTabBarButton","onDoubleTapWithSender:","tabTapped");
     ACTION("TTKFeedInteractionLikeManager","onLikeButtonClicked","likeVideo");
     ACTION("TTKFeedInteractionLikeManager","onLikeButtonClickedWithEnterMethod:","likeVideo");
     ACTION("TTKFeedInteractionLikeManager","doubleTapLikeWithAnimation:","double");

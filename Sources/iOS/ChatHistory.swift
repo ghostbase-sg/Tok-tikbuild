@@ -28,61 +28,23 @@ struct ChatHistory: View {
     @State private var confirm = false
     @State private var failed = false
     @State private var focused = true
+    @State private var found: [Int] = []
+    @State private var completedQuery = ""
+    @State private var measured: CGFloat = 110
     @Environment(\.colorScheme) var scheme
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+
     var body: some View {
-        let selected = focused ? focus:nil
-        let text = normal(query)
-        let indices = entries.indices.filter { i in
-            (!onlyDeleted || entries[i].recalled) && (text.isEmpty || normal(entries[i].body).contains(text))
-        }
-        VStack(spacing:0) {
-            HStack {
-                Button(action:onClose) { Image(systemName:"chevron.left").font(.headline).frame(width:44,height:44) }
-                    .accessibilityLabel(tr("Вернуться в диалог","Back to conversation"))
-                Spacer()
-                Text(tr("История чата","Chat history")).font(Font(TypeScale.text(17,weight:650)))
-                Spacer()
-                Button(role:.destructive) { confirm = true } label: { Image(systemName:"trash").frame(width:44,height:44) }
-                    .accessibilityLabel(tr("Очистить историю этого чата","Clear this chat history"))
-            }.padding(.horizontal,6)
-            if let selected {
-                ScrollView {
-                    bubble(selected).padding(.top,30)
-                    Button(tr("Показать всю историю","Show all messages")) { focused = false }
-                        .font(.subheadline.weight(.semibold)).padding(.top,14)
-                }.padding(.horizontal,18)
+        SwiftUI.Group {
+            if focused, let focus {
+                preview(focus)
             } else {
-                HStack(spacing:8) {
-                    Image(systemName:"magnifyingglass").foregroundColor(.secondary)
-                    TextField(tr("Поиск по тексту","Search messages"),text:$query).disableAutocorrection(true)
-                    if !query.isEmpty {
-                        Button { query = "" } label: { Image(systemName:"xmark.circle.fill").foregroundColor(.secondary) }
-                            .accessibilityLabel(tr("Очистить поиск","Clear search"))
-                    }
-                }.padding(11).background(Color.secondary.opacity(0.10),in:RoundedRectangle(cornerRadius:12))
-                    .padding(.horizontal,16).padding(.vertical,10)
-                Picker(tr("Сообщения","Messages"),selection:$onlyDeleted) {
-                    Text(tr("Все","All")).tag(false)
-                    Text(tr("Удалённые","Deleted")).tag(true)
-                }.pickerStyle(.segmented).padding(.horizontal,16).padding(.bottom,10)
-                if indices.isEmpty {
-                    Spacer()
-                    Image(systemName:"bubble.left.and.bubble.right").font(.largeTitle).foregroundColor(.secondary)
-                    Text(entries.isEmpty ? tr("Показанные сообщения появятся здесь","Viewed messages will appear here"):
-                            tr("Нет подходящих сообщений","No matching messages"))
-                        .font(.subheadline).foregroundColor(.secondary).padding()
-                    Spacer()
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment:.leading,spacing:15) {
-                            ForEach(indices,id:\.self) { i in bubble(entries[i]) }
-                        }.padding(16)
-                    }
-                }
+                history
+                    .background(Color(uiColor:.systemBackground).ignoresSafeArea())
+                    .transition(.opacity)
             }
         }
-        .background(Color(uiColor:.systemBackground).ignoresSafeArea())
-        .tint(Model.shared.config.accent.color)
+        .tint(Model.shared.config.tint)
         .accessibilityAction(.escape) { onClose() }
         .confirmationDialog(tr("Стереть локальные копии этого диалога?","Clear local copies of this chat?"),
                             isPresented:$confirm,titleVisibility:.visible) {
@@ -96,9 +58,110 @@ struct ChatHistory: View {
         }
         .alert(tr("Не удалось очистить историю","Couldn’t clear history"),isPresented:$failed) { Button("OK") {} }
     }
+
+    private func preview(_ entry: MessageBook.Entry) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment:.bottom) {
+                Color.black.opacity(0.44).ignoresSafeArea().onTapGesture(perform:onClose).accessibilityHidden(true)
+                VStack(spacing:8) {
+                    HStack {
+                        Image(systemName:"clock.arrow.circlepath").foregroundColor(.secondary)
+                        Text(tr("Сохранённая копия","Saved copy"))
+                            .font(Font(TypeScale.text(17,weight:650))).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Button(action:onClose) {
+                            Image(systemName:"xmark.circle.fill").font(.title2).foregroundColor(.secondary)
+                                .frame(width:44,height:44)
+                        }.accessibilityLabel(tr("Закрыть","Close"))
+                    }
+                    ScrollView {
+                        bubble(entry).padding(.vertical,6)
+                            .background(GeometryReader { proxy in
+                                Color.clear
+                                    .onAppear { measured = proxy.size.height }
+                                    .onChange(of:proxy.size.height) { measured = $0 }
+                            })
+                    }
+                    .frame(height:min(geo.size.height*0.5,max(60,measured)))
+                    Button {
+                        withAnimation(reduceMotion ? nil:.easeInOut(duration:0.18)) { focused = false }
+                    } label: {
+                        Text(tr("Вся история чата","View chat history"))
+                            .font(Font(TypeScale.text(16,weight:600))).foregroundColor(.primary)
+                            .frame(maxWidth:.infinity,minHeight:48)
+                            .background(Color.secondary.opacity(0.10),in:RoundedRectangle(cornerRadius:12,style:.continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top,5)
+                }
+                .padding(.horizontal,18).padding(.top,6).padding(.bottom,16)
+                .frame(maxWidth:510)
+                .background(Color(uiColor:.systemBackground),in:RoundedRectangle(cornerRadius:22,style:.continuous))
+                .padding(12)
+                .accessibilityIdentifier("JerkTok.deletedMessagePreview")
+            }
+        }
+    }
+
+    private var history: some View {
+        let text = normal(query)
+        let candidates = text.isEmpty ? Array(entries.indices):found
+        let indices = onlyDeleted ? candidates.filter { entries[$0].recalled }:candidates
+        return VStack(spacing:0) {
+            HStack {
+                Button(action:onClose) { Image(systemName:"chevron.left").font(.headline).frame(width:44,height:44) }
+                    .foregroundColor(.primary).accessibilityLabel(tr("Вернуться в диалог","Back to conversation"))
+                Spacer()
+                Text(tr("История чата","Chat history")).font(Font(TypeScale.text(17,weight:650)))
+                Spacer()
+                Button(role:.destructive) { confirm = true } label: { Image(systemName:"trash").frame(width:44,height:44) }
+                    .disabled(entries.isEmpty).accessibilityLabel(tr("Очистить историю этого чата","Clear this chat history"))
+            }.padding(.horizontal,6)
+            HStack(spacing:8) {
+                Image(systemName:"magnifyingglass").foregroundColor(.secondary)
+                TextField(tr("Поиск по тексту","Search messages"),text:$query).disableAutocorrection(true)
+                    .textInputAutocapitalization(.never).submitLabel(.search)
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName:"xmark.circle.fill").foregroundColor(.secondary) }
+                        .accessibilityLabel(tr("Очистить поиск","Clear search"))
+                }
+            }.padding(11).background(Color.secondary.opacity(0.10),in:RoundedRectangle(cornerRadius:12))
+                .padding(.horizontal,16).padding(.vertical,10)
+            Picker(tr("Сообщения","Messages"),selection:$onlyDeleted) {
+                Text(tr("Все","All")).tag(false)
+                Text(tr("Удалённые","Deleted")).tag(true)
+            }.pickerStyle(.segmented).padding(.horizontal,16).padding(.bottom,10)
+            if !text.isEmpty && completedQuery != text {
+                Spacer()
+                ProgressView()
+                Spacer()
+            } else if indices.isEmpty {
+                Spacer()
+                Image(systemName:"bubble.left.and.bubble.right").font(.largeTitle).foregroundColor(.secondary)
+                Text(entries.isEmpty ? tr("Показанные сообщения появятся здесь","Viewed messages will appear here"):
+                        tr("Нет подходящих сообщений","No matching messages"))
+                    .font(.subheadline).foregroundColor(.secondary).padding()
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(alignment:.leading,spacing:15) {
+                        ForEach(indices,id:\.self) { i in bubble(entries[i]) }
+                    }.padding(16)
+                }
+            }
+        }
+        .task(id:text) {
+            guard !text.isEmpty, text != completedQuery else { return }
+            do { try await Task.sleep(nanoseconds:150_000_000) } catch { return }
+            let results = await HistorySearch.find(text,in:entries)
+            guard !Task.isCancelled else { return }
+            found = results
+            completedQuery = text
+        }
+    }
     private func bubble(_ entry: MessageBook.Entry) -> some View {
         let own = entry.outgoing == true
-        let color = Model.shared.config.accent.color
+        let color = Model.shared.config.tint
         return VStack(alignment:own ? .trailing:.leading,spacing:6) {
             HStack(spacing:6) {
                 if entry.recalled {
@@ -114,5 +177,16 @@ struct ChatHistory: View {
         }
         .padding(own ? .leading:.trailing,32)
         .frame(maxWidth:.infinity,alignment:own ? .trailing:.leading)
+    }
+}
+
+private enum HistorySearch {
+    static func find(_ text: String,in entries: [MessageBook.Entry]) async -> [Int] {
+        var result: [Int] = []
+        for (index,entry) in entries.enumerated() {
+            if Task.isCancelled { return [] }
+            if normal(entry.body).contains(text) { result.append(index) }
+        }
+        return result
     }
 }

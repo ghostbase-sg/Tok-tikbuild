@@ -4,7 +4,12 @@ import CryptoKit
 import SwiftUI
 
 private func token(_ components: String...) -> String {
-    SHA256.hash(data:Data(components.joined(separator:"\u{1f}").utf8)).map { String(format:"%02x",$0) }.joined()
+    let bytes = SHA256.hash(data:Data(components.joined(separator:"\u{1f}").utf8))
+    let table = Array("0123456789abcdef".utf8)
+    var code = [UInt8]()
+    code.reserveCapacity(64)
+    for byte in bytes { code.append(table[Int(byte >> 4)]); code.append(table[Int(byte & 15)]) }
+    return String(decoding:code,as:UTF8.self)
 }
 
 private func threadID(_ conversation: NSObject?) -> String? {
@@ -19,6 +24,7 @@ actor TextCache {
     static let store = TextCache()
     private var book: MessageBook?
     private var dirty = false
+    private var scheduled = false
     private var path: URL {
         FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
             .appendingPathComponent("JerkTok",isDirectory:true).appendingPathComponent("visible.plist")
@@ -40,10 +46,12 @@ actor TextCache {
         dirty = false
     }
     private func mark() {
-        guard !dirty else { return }
         dirty = true
+        guard !scheduled else { return }
+        scheduled = true
         Task {
             try? await Task.sleep(nanoseconds:1_300_000_000)
+            scheduled = false
             flush()
         }
     }
@@ -53,12 +61,13 @@ actor TextCache {
         if !dirty { book = nil }
     }
     func capture(_ ids: [String],thread: String,body: String,date: Date,outgoing: Bool) {
-        guard (try? open()) != nil else { return }
-        if book?.record(ids,thread:thread,body:body,date:date,outgoing:outgoing) == true { mark() }
+        guard !Task.isCancelled, (try? open()) != nil, !Task.isCancelled else { return }
+        if book?.record(ids,thread:thread,body:body,date:date,outgoing:outgoing) == true || dirty { mark() }
     }
     func recall(_ ids: [String],thread: String) -> Entry? {
-        guard (try? open()) != nil, let (row,changed) = book?.recall(ids,thread:thread) else { return nil }
-        if changed { mark() }
+        guard !Task.isCancelled, (try? open()) != nil, !Task.isCancelled,
+              let (row,changed) = book?.recall(ids,thread:thread) else { return nil }
+        if changed || dirty { mark() }
         return row
     }
     func history(_ thread: String) throws -> [Entry] {
@@ -82,18 +91,19 @@ actor TextCache {
 final class ChatLock: NSObject {
     private static let key = "sg.ghostbase.JerkTok.locked"
     private static var sessions = NSMapTable<UIViewController,ChatLock>.weakToStrongObjects()
+    private static var wasCaching = false
     private static var locks = Set(UserDefaults.standard.stringArray(forKey:key) ?? []) {
         didSet { UserDefaults.standard.set(Array(locks),forKey:key) }
     }
     static var any: Bool { !locks.isEmpty }
-    static var faceID: Bool {
-        guard Bundle.main.object(forInfoDictionaryKey:"NSFaceIDUsageDescription") != nil else { return false }
-        let context = LAContext()
-        return context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,error:nil) && context.biometryType == .faceID
-    }
     static func attach(_ vc: UIViewController) {
+        guard vc.isViewLoaded else { return }
         guard let id = threadID(obj(vc,"conversation")) else {
             if any { unknown(vc) }
+            else {
+                sessions.object(forKey:vc)?.remove()
+                sessions.removeObject(forKey:vc)
+            }
             return
         }
         let current = sessions.object(forKey:vc)
@@ -105,22 +115,39 @@ final class ChatLock: NSObject {
     }
     static func hide(_ vc: UIViewController) {
         guard let session = sessions.object(forKey:vc) else { return }
-        session.context?.invalidate()
-        session.context = nil
+        session.cancelAuthentication()
         session.obscure()
     }
     static func changed() {
+        let caching = Model.shared.config[.keepText]
+        if wasCaching && !caching { Task { await TextCache.store.releaseMemory() } }
+        wasCaching = caching
         if !Model.shared.config.changesChat && !any {
             for case let session as ChatLock in sessions.objectEnumerator()?.allObjects ?? [] { session.remove() }
             sessions.removeAllObjects()
-            Task { await TextCache.store.releaseMemory() }
         }
     }
-    static func visible(_ id: String) -> Bool {
-        guard locks.contains(id) else { return true }
-        return sessions.objectEnumerator()?.allObjects.compactMap { $0 as? ChatLock }.contains {
-            $0.thread == id && $0.unlocked && $0.owner?.viewIfLoaded?.window != nil
-        } == true
+    static func canMark(_ chat: NSObject) -> Bool {
+        guard any else { return true }
+        guard let id = threadID(obj(chat,"conversation")) else { return false }
+        return !locks.contains(id)
+    }
+    private static func session(_ id: String,in cell: UIView) -> ChatLock? {
+        guard cell.window != nil else { return nil }
+        func accepts(_ session: ChatLock) -> Bool {
+            guard session.thread == id, !session.locked || session.unlocked,
+                  let host = session.owner?.viewIfLoaded, cell.isDescendant(of:host) else { return false }
+            return session.shield.superview == nil && session.history == nil
+        }
+        var current = cell.presenter
+        while let vc = current {
+            if let session = sessions.object(forKey:vc) { return accepts(session) ? session:nil }
+            current = vc.parent
+        }
+        return sessions.objectEnumerator()?.allObjects.compactMap { $0 as? ChatLock }.first(where:accepts)
+    }
+    static func visible(_ id: String,in cell: UIView) -> Bool {
+        session(id,in:cell) != nil
     }
     private static func unknown(_ vc: UIViewController) {
         let old = sessions.object(forKey:vc)
@@ -134,6 +161,7 @@ final class ChatLock: NSObject {
     private let thread: String
     private var unlocked = false
     private var context: LAContext?
+    private var verified: Bool?
     private let bar = Control(type:.system)
     private let shield = PanelView()
     private var locked: Bool { thread.isEmpty || Self.locks.contains(thread) }
@@ -143,6 +171,8 @@ final class ChatLock: NSObject {
         super.init()
         let observer = NotificationCenter.default
         observer.addObserver(self,selector:#selector(obscure),name:UIApplication.willResignActiveNotification,object:nil)
+        observer.addObserver(self,selector:#selector(cancelAuthentication),name:UIApplication.didEnterBackgroundNotification,object:nil)
+        observer.addObserver(self,selector:#selector(completeAuthentication),name:UIApplication.didBecomeActiveNotification,object:nil)
         observer.addObserver(self,selector:#selector(refresh),name:.jtChanged,object:nil)
         let host = vc.view!
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -151,6 +181,7 @@ final class ChatLock: NSObject {
         bar.tintColor = .label
         bar.showsMenuAsPrimaryAction = true
         bar.accessibilityLabel = tr("Действия с чатом","Chat actions")
+        bar.accessibilityIdentifier = "JerkTok.chatActions"
         host.addSubview(bar)
         NSLayoutConstraint.activate([bar.trailingAnchor.constraint(equalTo:host.safeAreaLayoutGuide.trailingAnchor,constant:-10),
             bar.topAnchor.constraint(equalTo:host.safeAreaLayoutGuide.topAnchor,constant:52),
@@ -159,16 +190,21 @@ final class ChatLock: NSObject {
         shield.frame = host.bounds
         shield.autoresizingMask = [.flexibleWidth,.flexibleHeight]
         shield.accessibilityViewIsModal = true
+        shield.accessibilityIdentifier = "JerkTok.chatShield"
         let title = Badge()
         title.text = thread.isEmpty ? tr("Проверяем диалог","Checking conversation"):tr("Диалог заблокирован","Conversation locked")
         title.font = TypeScale.text(20,weight:650)
         title.textAlignment = .center
         title.numberOfLines = 0
         let open = Control(type:.system)
+        open.accessibilityIdentifier = "JerkTok.unlockChat"
+        open.layer.cornerRadius = 12
+        open.layer.cornerCurve = .continuous
         open.setTitle(tr("  Открыть с Face ID","  Open with Face ID"),for:.normal)
         open.setImage(UIImage(systemName:"faceid"),for:.normal)
-        open.titleLabel?.font = .preferredFont(forTextStyle:.headline)
-        open.tintColor = .label
+        open.titleLabel?.font = TypeScale.text(16,weight:600)
+        open.tintColor = UIColor(Model.shared.config.contrastOnTint)
+        open.backgroundColor = UIColor(Model.shared.config.tint)
         open.isHidden = thread.isEmpty
         open.addAction(UIAction { [weak self] _ in self?.authenticate() },for:.touchUpInside)
         let back = Control(type:.system)
@@ -177,14 +213,21 @@ final class ChatLock: NSObject {
             if let nav = vc?.navigationController, nav.viewControllers.count > 1 { nav.popViewController(animated:true) }
             else { vc?.dismiss(animated:true) }
         },for:.touchUpInside)
-        let stack = UIStackView(arrangedSubviews:[title,open,back])
+        let lockIcon = UIImageView(image:UIImage(systemName:"lock.fill",withConfiguration:
+            UIImage.SymbolConfiguration(pointSize:35,weight:.medium)))
+        lockIcon.contentMode = .center
+        lockIcon.tintColor = .secondaryLabel
+        let stack = UIStackView(arrangedSubviews:[lockIcon,title,open,back])
         stack.axis = .vertical
         stack.spacing = 18
         stack.translatesAutoresizingMaskIntoConstraints = false
         shield.addSubview(stack)
+        let preferredWidth = stack.widthAnchor.constraint(equalToConstant:300)
+        preferredWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([stack.centerXAnchor.constraint(equalTo:shield.centerXAnchor),stack.centerYAnchor.constraint(equalTo:shield.centerYAnchor),
-            stack.widthAnchor.constraint(lessThanOrEqualTo:shield.widthAnchor,constant:-42),
-            open.heightAnchor.constraint(greaterThanOrEqualToConstant:44),back.heightAnchor.constraint(greaterThanOrEqualToConstant:44)])
+            stack.widthAnchor.constraint(lessThanOrEqualTo:shield.widthAnchor,constant:-42),preferredWidth,
+            back.heightAnchor.constraint(greaterThanOrEqualToConstant:44)])
+        if !thread.isEmpty { open.heightAnchor.constraint(greaterThanOrEqualToConstant:48).isActive = true }
         if thread.isEmpty {
             DispatchQueue.main.asyncAfter(deadline:.now()+0.65) { [weak vc,weak self] in
                 guard let self, let vc, self.shield.window != nil else { return }
@@ -195,44 +238,69 @@ final class ChatLock: NSObject {
             }
         }
     }
-    private func authenticate() {
-        guard context == nil else { return }
-        guard Self.faceID else {
-            Notice.show(tr("Face ID недоступен. Проверьте его в настройках iPhone.","Face ID unavailable. Check your iPhone settings."),in:shield)
+    @objc private func cancelAuthentication() {
+        context?.invalidate()
+        context = nil
+        verified = nil
+    }
+    private var isCurrent: Bool {
+        guard let owner, owner.viewIfLoaded?.displayed == true, Self.sessions.object(forKey:owner) === self,
+              !thread.isEmpty, threadID(obj(owner,"conversation")) == thread else { return false }
+        return UIApplication.shared.applicationState == .active
+    }
+    private func authenticate(locking: Bool = false) {
+        guard context == nil, verified == nil, isCurrent, locking != locked else { return }
+        let request = LAContext()
+        guard Bundle.main.object(forInfoDictionaryKey:"NSFaceIDUsageDescription") != nil,
+              request.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,error:nil), request.biometryType == .faceID else {
+            Notice.show(tr("Face ID недоступен. Проверьте его в настройках iPhone.","Face ID unavailable. Check your iPhone settings."),in:owner?.viewIfLoaded)
             return
         }
-        let request = LAContext()
         context = request
         let identity = ObjectIdentifier(request)
         request.localizedFallbackTitle = ""
         request.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
-            localizedReason:tr("Доступ к этому диалогу","Access this conversation")) { [weak self] ok,_ in
+            localizedReason:locking ? tr("Защитить этот диалог","Protect this conversation"):
+                tr("Доступ к этому диалогу","Access this conversation")) { [weak self] ok,_ in
             DispatchQueue.main.async {
                 guard let self, self.context.map(ObjectIdentifier.init) == identity else { return }
                 self.context = nil
-                guard ok, let owner = self.owner, owner.viewIfLoaded?.window != nil, threadID(obj(owner,"conversation")) == self.thread,
-                      UIApplication.shared.applicationState != .background else { return }
-                self.unlocked = true
-                self.refresh()
-                if let root = owner.viewIfLoaded, Model.shared.config[.keepText] {
-                    for view in Visible.nodes(root,budget:700) where matches(view,"AWEIMMessageBaseCellView") {
-                        Host.instance.receive(view,"message")
-                    }
-                }
+                guard ok, UIApplication.shared.applicationState != .background else { return }
+                self.verified = locking
+                self.completeAuthentication()
             }
         }
     }
+    @objc private func completeAuthentication() {
+        guard let locking = verified, UIApplication.shared.applicationState == .active else { return }
+        verified = nil
+        guard isCurrent, locking != locked, let root = owner?.viewIfLoaded else { return }
+        if locking {
+            guard Model.shared.config[.lockChats] else { return }
+            Self.locks.insert(thread)
+            for case let other as ChatLock in Self.sessions.objectEnumerator()?.allObjects ?? []
+                where other !== self && other.thread == thread { other.obscure() }
+            Notice.show(tr("При следующем открытии понадобится Face ID","Face ID will be required next time"),in:root)
+        }
+        unlocked = true
+        refresh()
+        if Model.shared.config[.keepText] || Model.shared.config[.voiceNotes] {
+            for view in Visible.nodes(root,budget:700) where matches(view,"AWEIMMessageBaseCellView") {
+                Host.instance.receive(view,"message")
+            }
+        }
+        UIAccessibility.post(notification:.screenChanged,argument:bar)
+    }
     @objc func obscure() {
         closeHistory()
-        Task { await TextCache.store.flush() }
+        if Model.shared.config[.keepText] { Task { await TextCache.store.flush() } }
         unlocked = false
         refresh()
     }
     func remove() {
         closeHistory()
         NotificationCenter.default.removeObserver(self)
-        context?.invalidate()
-        context = nil
+        cancelAuthentication()
         shield.removeFromSuperview()
         bar.removeFromSuperview()
     }
@@ -248,13 +316,21 @@ final class ChatLock: NSObject {
         let c = Model.shared.config
         if !c[.keepText] { closeHistory() }
         var actions: [UIMenuElement] = []
-        if !thread.isEmpty && (locked || (c[.lockChats] && Self.faceID)) {
-            actions.append(UIAction(title:locked ? tr("Снять блокировку","Remove lock"):tr("Закрыть с Face ID","Lock with Face ID"),
-                                    image:UIImage(systemName:"faceid")) { [weak self] _ in
-                guard let self else { return }
-                if self.locked && self.unlocked { Self.locks.remove(self.thread) }
-                else if Self.faceID { Self.locks.insert(self.thread) }
+        if locked && unlocked {
+            actions.append(UIAction(title:tr("Заблокировать сейчас","Lock now"),image:UIImage(systemName:"lock")) { [weak self] _ in
+                self?.obscure()
+            })
+            actions.append(UIAction(title:tr("Снять блокировку","Remove lock"),image:UIImage(systemName:"lock.open"),
+                                    attributes:.destructive) { [weak self] _ in
+                guard let self, self.isCurrent, self.locked, self.unlocked else { return }
+                Self.locks.remove(self.thread)
                 self.obscure()
+                for case let session as ChatLock in Self.sessions.objectEnumerator()?.allObjects ?? []
+                    where session !== self && session.thread == self.thread { session.refresh() }
+            })
+        } else if c[.lockChats] && !thread.isEmpty {
+            actions.append(UIAction(title:tr("Закрыть с Face ID","Lock with Face ID"),image:UIImage(systemName:"faceid")) { [weak self] _ in
+                self?.authenticate(locking:true)
             })
         }
         if c[.keepText], !thread.isEmpty {
@@ -268,12 +344,19 @@ final class ChatLock: NSObject {
     private var history: UIViewController?
     private var request = 0
     private func showHistory(selected: [String] = []) {
+        guard isCurrent, !locked || unlocked, Model.shared.config[.keepText] else { return }
         request &+= 1
         let version = request
         Task { [weak self] in
             guard let self else { return }
             do {
                 let focus = selected.isEmpty ? nil:await TextCache.store.recall(selected,thread:thread)
+                if !selected.isEmpty, focus == nil {
+                    if version == request, isCurrent {
+                        Notice.show(tr("Копия этого сообщения уже удалена","This message copy has been cleared"),in:owner?.viewIfLoaded)
+                    }
+                    return
+                }
                 let entries = try await TextCache.store.history(thread)
                 guard version == request, let owner, let host = owner.viewIfLoaded, host.window != nil,
                       threadID(obj(owner,"conversation")) == thread, !locked || unlocked,
@@ -285,7 +368,7 @@ final class ChatLock: NSObject {
                     try await TextCache.store.erase(self.thread)
                 })
                 let child = UIHostingController(rootView:screen)
-                child.view.backgroundColor = .systemBackground
+                child.view.backgroundColor = focus == nil ? .systemBackground:.clear
                 child.view.frame = host.bounds
                 child.view.autoresizingMask = [.flexibleWidth,.flexibleHeight]
                 child.view.accessibilityViewIsModal = true
@@ -304,11 +387,8 @@ final class ChatLock: NSObject {
         history?.removeFromParent()
         history = nil
     }
-    static func open(_ thread: String,selected: [String]) {
-        guard let session = sessions.objectEnumerator()?.allObjects.compactMap({$0 as? ChatLock}).first(where:{
-            $0.thread == thread && $0.owner?.viewIfLoaded?.displayed == true
-        }) else { return }
-        session.showHistory(selected:selected)
+    static func open(_ thread: String,in cell: UIView,selected: [String]) {
+        session(thread,in:cell)?.showHistory(selected:selected)
     }
 }
 
@@ -333,18 +413,18 @@ extension Effect {
 
     func message(_ cell: UIView) {
         let c = Model.shared.config
-        guard let message = obj(cell,"message"), matches(message,"AWEIMMessage"),
-              let thread = threadID(obj(cell,"conversation")), threadID(message) == thread,
-              let seconds = number(message,"createTime")?.doubleValue, let date = MessageTime.date(seconds) else { return }
+        guard let message = obj(cell,"message"), matches(message,"AWEIMMessage") else { return }
+        let date = number(message,"createTime").flatMap { MessageTime.date($0.doubleValue) }
         let outgoing = yes(message,"sendFromMe")
         let vm = obj(cell,"cellViewModel")
         let recalled = yes(message,"recalled") || matches(vm,"TikTokIMImplSwift.AWEIMRecallMessageCellViewModel") ||
             String(describing:type(of:vm ?? cell)).contains("RecallMessageCellViewModel")
-        let safe = number(message,"isDisappearingMessage")?.boolValue == false && !yes(message,"hasMessageExpiredOnServer")
+        let safe = number(message,"isDisappearingMessage")?.boolValue == false &&
+            number(message,"hasMessageExpiredOnServer")?.boolValue == false
         var parts: [String] = []
         let marker = c[.keepText] && safe && recalled
         if marker { parts.append(tr("Удалено","Deleted")) }
-        if c[.exactTime] { parts.append(MessageTime.clock(date)) }
+        if c[.exactTime], let date { parts.append(MessageTime.clock(date)) }
         var label: Badge?
         if !parts.isEmpty {
             let badge = Badge()
@@ -356,45 +436,69 @@ extension Effect {
             badge.text = "  " + parts.joined(separator:" · ") + "  "
             badge.sizeToFit()
             badge.bounds.size.height = max(17,badge.bounds.height+3)
-            badge.accessibilityLabel = (marker ? tr("Удалено, ","Deleted, "):"") + PostDate.format(date.timeIntervalSince1970)
+            badge.accessibilityIdentifier = marker ? "JerkTok.deletedMessage":"JerkTok.messageTime"
+            badge.accessibilityLabel = (marker ? tr("Удалено, ","Deleted, "):"") +
+                (date.map { PostDate.format($0.timeIntervalSince1970) } ?? "")
             placeTimestamp(badge,cell:cell,outgoing:outgoing,recall:marker)
             install(badge,in:cell)
             label = badge
         }
-        guard safe, c[.keepText], ChatLock.visible(thread) else { return }
+        guard safe, c[.keepText] || c[.voiceNotes],
+              let thread = threadID(obj(cell,"conversation")), threadID(message) == thread,
+              ChatLock.visible(thread,in:cell) else { return }
+        if c[.voiceNotes], !recalled, matches(cell,"AWEIMVoiceMessageCellView") {
+            voiceAction(cell,thread:thread,message:message,outgoing:outgoing,stamp:label)
+        }
+        guard c[.keepText] else { return }
         let ids = [string(message,"messageID"),string(message,"serverMessageID")].compactMap { $0 }
             .filter { !$0.isEmpty && $0 != "0" && $0 != "-1" }.map { token(thread,$0) }
         guard !ids.isEmpty else { return }
         if recalled {
             let version = revision
-            Task { [weak self,weak cell,weak label] in
-                guard await TextCache.store.recall(ids,thread:thread) != nil,
-                      let self, self.revision == version, let cell, obj(cell,"message") === message,
-                      let label, label.superview === cell, ChatLock.visible(thread) else { return }
+            let lookup = Task { [weak self,weak cell,weak label,weak message] in
+                guard let self, self.revision == version, let cell, let message, Model.shared.config[.keepText],
+                      obj(cell,"message") === message, ChatLock.visible(thread,in:cell),
+                      await TextCache.store.recall(ids,thread:thread) != nil,
+                      self.revision == version, obj(cell,"message") === message,
+                      let label, label.superview === cell, ChatLock.visible(thread,in:cell) else { return }
                 label.text = "  " + parts.joined(separator:" · ") + "  ›  "
                 label.sizeToFit()
                 label.bounds.size.height = max(19,label.bounds.height+3)
                 self.placeTimestamp(label,cell:cell,outgoing:outgoing,recall:true)
                 let button = Control(type:.custom)
-                button.frame = label.frame.insetBy(dx:-1,dy:-5).intersection(cell.bounds)
+                button.frame = label.frame.insetBy(dx:-3,dy:-10).intersection(cell.bounds)
+                button.autoresizingMask = label.autoresizingMask
+                button.accessibilityIdentifier = "JerkTok.openDeletedMessage"
                 button.accessibilityLabel = tr("Открыть текст удалённого сообщения","View deleted message text")
                 button.addAction(UIAction { [weak cell,weak self] _ in
-                    guard let cell, cell.displayed, self?.revision == version, ChatLock.visible(thread),
+                    guard let cell, cell.displayed, self?.revision == version, ChatLock.visible(thread,in:cell),
                           obj(cell,"message") === message, Model.shared.config[.keepText] else { return }
-                    ChatLock.open(thread,selected:ids)
+                    ChatLock.open(thread,in:cell,selected:ids)
                 },for:.touchUpInside)
                 self.install(button,in:cell)
             }
-        } else if matches(cell,"AWEIMTextMessageCellView") {
-            later(0.16) { _,item in
-                guard let cell = item as? UIView, cell.displayed, UIApplication.shared.applicationState == .active,
-                      obj(cell,"message") === message, !yes(message,"recalled"), !yes(message,"isDisappearingMessage"),
-                      !yes(message,"hasMessageExpiredOnServer"), ChatLock.visible(thread), Model.shared.config[.keepText],
-                      let text = obj(cell,"contentLabel") as? UIView, text.displayed, let window = text.window,
+            rollback.append { lookup.cancel() }
+        } else if let date, matches(cell,"AWEIMTextMessageCellView") {
+            later(0.16) { [weak message] effect,item in
+                guard let message, let cell = item as? UIView, cell.displayed, UIApplication.shared.applicationState == .active,
+                      obj(cell,"message") === message, number(message,"recalled")?.boolValue == false,
+                      number(message,"isDisappearingMessage")?.boolValue == false,
+                      number(message,"hasMessageExpiredOnServer")?.boolValue == false,
+                      ChatLock.visible(thread,in:cell), Model.shared.config[.keepText],
+                      let text = obj(cell,"contentLabel") as? UIView, text.isDescendant(of:cell),
+                      text.displayed, let window = text.window, window.isKeyWindow,
+                      obj(obj(text,"textLayout"),"truncatedLine") == nil,
                       let target = window.hitTest(text.convert(CGPoint(x:text.bounds.midX,y:text.bounds.midY),to:window),with:nil),
-                      let row = Visible.cell(cell), target.isDescendant(of:row),
+                      let row = Visible.cell(cell), target.isDescendant(of:row), !(target is JTDecoration),
                       let body = string(text,"text") ?? (obj(text,"attributedText") as? NSAttributedString)?.string else { return }
-                Task { await TextCache.store.capture(ids,thread:thread,body:body,date:date,outgoing:outgoing) }
+                let version = effect.revision
+                let capture = Task { [weak cell,weak message,weak effect] in
+                    guard !Task.isCancelled, let cell, let message, effect?.revision == version,
+                          Model.shared.config[.keepText], cell.displayed, obj(cell,"message") === message,
+                          UIApplication.shared.applicationState == .active, ChatLock.visible(thread,in:cell) else { return }
+                    await TextCache.store.capture(ids,thread:thread,body:body,date:date,outgoing:outgoing)
+                }
+                effect.rollback.append { capture.cancel() }
             }
         }
     }
@@ -409,6 +513,7 @@ extension Effect {
         button.backgroundColor = .secondarySystemGroupedBackground
         button.setImage(UIImage(systemName:"checkmark.circle"),for:.normal)
         button.accessibilityLabel = tr("Прочитать все","Mark all as read")
+        button.accessibilityIdentifier = "JerkTok.readAll"
         button.layer.cornerRadius = 21
         button.translatesAutoresizingMaskIntoConstraints = false
         install(button,in:view)
@@ -420,13 +525,15 @@ extension Effect {
                   let presenter = Host.instance.top, obj(section,"viewModel") === vm else { return }
             let rows = (obj(vm,"chatModels") as? [NSObject] ?? []).compactMap { row -> (NSObject,Int64,Int)? in
                 guard matches(row,"AWEIMChatModel"), let unread = number(row,"unreadCount")?.intValue, unread > 0,
-                      let stamp = number(row,"latestMessageCreateTime")?.int64Value else { return nil }
+                      let stamp = number(row,"latestMessageCreateTime")?.int64Value, ChatLock.canMark(row) else { return nil }
                 return (row,stamp,unread)
             }
-            let title = rows.isEmpty ? tr("Нет загруженных непрочитанных диалогов","No loaded unread chats")
+            let title = rows.isEmpty ? tr("Нет доступных непрочитанных диалогов","No available unread chats")
                 : tr("Пометить диалоги прочитанными?","Mark conversations as read?")
-            let alert = UIAlertController(title:title,message:rows.isEmpty ? nil :
-                tr("Загружено диалогов — \(rows.count). TikTok может отправить уведомления о прочтении.","\(rows.count) loaded chats. TikTok may send read receipts."),preferredStyle:.alert)
+            var detail = rows.isEmpty ? "":tr("Загружено диалогов — \(rows.count). TikTok может отправить уведомления о прочтении.",
+                "\(rows.count) loaded chats. TikTok may send read receipts.")
+            if ChatLock.any { detail += tr(" Защищённые чаты пропускаются."," Locked chats are skipped.") }
+            let alert = UIAlertController(title:title,message:detail.isEmpty ? nil:detail,preferredStyle:.alert)
             alert.addAction(UIAlertAction(title:rows.isEmpty ? "OK":tr("Отмена","Cancel"),style:.cancel))
             if !rows.isEmpty {
                 alert.addAction(UIAlertAction(title:tr("Прочитать все","Mark all as read"),style:.default) { _ in
@@ -438,7 +545,7 @@ extension Effect {
                         for (row,stamp,count) in rows {
                             guard revision == self.revision, Model.shared.config[.markRead], view.displayed,
                                   obj(section,"viewModel") === vm, UIApplication.shared.applicationState == .active else { break }
-                            guard (obj(vm,"chatModels") as? [NSObject])?.contains(where:{$0 === row}) == true,
+                            guard ChatLock.canMark(row), (obj(vm,"chatModels") as? [NSObject])?.contains(where:{$0 === row}) == true,
                                   number(row,"latestMessageCreateTime")?.int64Value == stamp,
                                   number(row,"unreadCount")?.intValue == count else { continue }
                             if !JTReadInboxRow(vm,row) { break }
