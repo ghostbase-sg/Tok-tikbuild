@@ -34,6 +34,9 @@ id JTValue(NSObject *receiver, NSString *field) {
     @try {
         if (!strcmp(type, "@")) return ((id(*)(id,SEL))getter)(receiver,key);
         if (!strcmp(type, "B")) return @(((BOOL(*)(id,SEL))getter)(receiver,key));
+        if (!strcmp(type, "i")) return @(((int(*)(id,SEL))getter)(receiver,key));
+        if (!strcmp(type, "I")) return @(((unsigned int(*)(id,SEL))getter)(receiver,key));
+        if (!strcmp(type, "c")) return @(((signed char(*)(id,SEL))getter)(receiver,key));
         if (!strcmp(type, "q")) return @(((long long(*)(id,SEL))getter)(receiver,key));
         if (!strcmp(type, "Q")) return @(((unsigned long long(*)(id,SEL))getter)(receiver,key));
         if (!strcmp(type, "d")) return @(((double(*)(id,SEL))getter)(receiver,key));
@@ -69,8 +72,48 @@ void JTBackground(NSObject *receiver) {
     if (![receiver isKindOfClass:NSClassFromString(@"TTKMediaVideoPlayerController")]) return;
     SEL s = NSSelectorFromString(@"playInBackground");
     Method m = class_getInstanceMethod(object_getClass(receiver),s);
-    if (m && !strcmp(method_getTypeEncoding(m),"v16@0:8") && [JTValue(receiver,@"isBackgroundPlayEnabled") boolValue])
-        ((void(*)(id,SEL))method_getImplementation(m))(receiver,s);
+    @try {
+        if (m && !strcmp(method_getTypeEncoding(m),"v16@0:8") && [JTValue(receiver,@"isBackgroundPlayEnabled") boolValue])
+            ((void(*)(id,SEL))method_getImplementation(m))(receiver,s);
+    } @catch (NSException *exception) {}
+}
+
+BOOL JTSeek(NSObject *receiver, double seconds) {
+    if (![receiver isKindOfClass:NSClassFromString(@"TTKMediaVideoPlayerController")] ||
+        ![JTValue(JTValue(receiver,@"model"),@"progressBarDraggable") boolValue] ||
+        !(seconds >= 0 && seconds <= [JTValue(receiver,@"duration") doubleValue])) return NO;
+    SEL sel = NSSelectorFromString(@"seekToTime:completion:");
+    Method m = class_getInstanceMethod(object_getClass(receiver),sel);
+    if (!m || strcmp(method_getTypeEncoding(m),"v32@0:8d16@?24")) return NO;
+    @try {
+        ((void(*)(id,SEL,double,dispatch_block_t))method_getImplementation(m))(receiver,sel,seconds,^{});
+        return YES;
+    } @catch (NSException *exception) { return NO; }
+}
+
+// Ask the currently visible feed component and its own service. Use their
+// existing policy and player context without changing any eligibility flags.
+BOOL JTPictureInPicture(NSObject *component, NSObject *post, BOOL launch) {
+    if (![component isKindOfClass:NSClassFromString(@"TTKFeedPictureInPictureComponent")] ||
+        ![post isKindOfClass:NSClassFromString(@"AWEAwemeModel")] ||
+        JTValue(component,@"currentPlayingAweme") != post ||
+        ![JTValue(component,@"isSupportPip") boolValue] ||
+        ![JTValue(component,@"isCurrentStateCanStartPictureInPicture") boolValue]) return NO;
+    NSObject *service = JTValue(component,@"pipService");
+    if (![service isKindOfClass:NSClassFromString(@"TTKFeedPictureInPictureManager")] ||
+        ![JTValue(service,@"pictureInPictureEnable") boolValue] ||
+        [JTValue(service,@"isTrulyInPictureinPicture") boolValue]) return NO;
+    SEL can = NSSelectorFromString(@"isSupportPictureInPictureWithVideo:");
+    SEL start = NSSelectorFromString(@"startPictureInPicture");
+    Method test = class_getInstanceMethod(object_getClass(component),can);
+    Method call = class_getInstanceMethod(object_getClass(service),start);
+    if (!test || !call || strcmp(method_getTypeEncoding(test),"B24@0:8@16") ||
+        strcmp(method_getTypeEncoding(call),"v16@0:8")) return NO;
+    @try {
+        if (!((BOOL(*)(id,SEL,id))method_getImplementation(test))(component,can,post)) return NO;
+        if (launch) ((void(*)(id,SEL))method_getImplementation(call))(service,start);
+        return YES;
+    } @catch (NSException *exception) { return NO; }
 }
 
 BOOL JTPlaybackRate(NSObject *receiver, double rate) {
@@ -172,6 +215,10 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("TTKSettingsViewController","refreshPage:","settings");
     VIEW("PNSSwitchCell","cellWillAppear","privacy");
     VIEW("PNSSwitchCell","configWithViewModel:","privacy");
+    VIEW("TTKPrivacySettingSwitchTableViewCell","configWithModel:","privacy");
+    VIEW("AWESettingsCollectionViewCell","setItemModel:","privacy");
+    VIEW("TTKSettingsCollectionViewCell","setItemModel:","privacy");
+    VIEW("PNSTableViewController","viewDidAppear:","privacyPage");
     VIEW("AWEFeedViewTemplateCell","containerWillDisplay","feedCell");
     VIEW("AWEAwemeBaseViewController","containerWillDisplay","post");
     VIEW("AWEAwemeBaseViewController","containerDidEndDisplaying","retire");
@@ -201,6 +248,8 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("TTKFeedInteractionPlayerContainerElement","disablePullToRefreshGestureRecognizer","refresh");
     VIEW("TTKMediaVideoPlayerController","play","player");
     VIEW("AWEVideoPlayerController","play","player");
+    VIEW("TTKFeedPictureInPictureComponent","containerViewDidAppear","pipSource");
+    VIEW("TTKFeedPictureInPictureComponent","containerViewDidDisappear","pipRetire");
     VIEW("TTKProfileHomeViewController","viewWillAppear:","account");
     VIEW("TTKProfileHomeViewController","viewDidAppear:","account");
     VIEW("TTKProfileOtherViewController","viewDidAppear:","profile");

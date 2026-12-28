@@ -15,6 +15,8 @@ NSIndexPath * _Nullable JTCommentIndex(NSObject *manager, NSObject *comment);
 BOOL JTReadInboxRow(NSObject *viewModel, NSObject *row);
 void JTBackground(NSObject *receiver);
 BOOL JTPlaybackRate(NSObject *receiver, double rate);
+BOOL JTSeek(NSObject *receiver, double seconds);
+BOOL JTPictureInPicture(NSObject *component, NSObject *post, BOOL launch);
 NS_ASSUME_NONNULL_END
 #else
 #ifdef __cplusplus

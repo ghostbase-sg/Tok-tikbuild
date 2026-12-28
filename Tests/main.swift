@@ -105,3 +105,20 @@ precondition(MediaSource.fileType(Array("....ftypheic".utf8),kind:.video) == nil
 precondition(MediaSource.fileType(Array("....ftypheic".utf8),kind:.image) == "heic")
 precondition(MediaSource.fileType(Array("<html>404 not found".utf8),kind:.image) == nil)
 print("PASS: Build 4 import, creator exceptions, duration boundaries, permission and rendition selection")
+
+let viewer = PrivacyControl.recognize("История просмотров",page:"Зрители",subtitle:nil)
+precondition(viewer == .viewers)
+precondition(PrivacyControl.recognize("История просмотров",page:"Центр активности",subtitle:nil) == nil)
+precondition(PrivacyControl.recognize("Статус „Прочитано“",page:nil,subtitle:nil) == .read)
+precondition(PrivacyControl.recognize("Статус «Прочитано»",page:nil,subtitle:nil) == .read)
+precondition(PrivacyControl.recognize("Viewer history",page:nil,subtitle:nil) == .viewers)
+precondition(PrivacyControl.recognize("Watch history",page:nil,subtitle:nil) == nil)
+var ghost = Settings()
+ghost[.profiles] = true
+ghost[.ghost] = true
+precondition(viewer?.requested(in:ghost) == false && PrivacyControl.profiles.requested(in:ghost))
+ghost[.posts] = true
+precondition(viewer?.requested(in:ghost) == true)
+ghost[.ghost] = false
+precondition(viewer?.requested(in:ghost) == false && ghost[.profiles] && ghost[.posts])
+print("PASS: privacy switch scope, Russian punctuation, merged viewer history and unrelated watch history")

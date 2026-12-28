@@ -96,6 +96,7 @@ final class Host: NSObject {
     private var running = false
     private let effects = NSMapTable<NSObject,Effect>(keyOptions:[.weakMemory,.objectPointerPersonality],valueOptions:.strongMemory)
     weak var presented: UIViewController?
+    weak var settingsController: UIViewController?
     weak var post: UIViewController?
     weak var tabs: UIView?
     var top: UIViewController? {
@@ -143,7 +144,7 @@ final class Host: NSObject {
         case "chat": return c.changesChat || ChatLock.any
         case "message": return c[.keepText] || c[.exactTime] || c[.voiceNotes]
         case "inbox": return c[.markRead]
-        case "privacy": return !c.wantsPrivacy.isEmpty
+        case "privacy","privacyPage": return !c.wantsPrivacy.isEmpty
         case "tabs": return c[.dock]
         case "avatar": return c.mine != .system || c.others != .system
         case "header": return c.customHeader
@@ -157,11 +158,15 @@ final class Host: NSObject {
         var roles = ["settings"]
         let optional = ["privacy","commentCell","discussion","cover","avatar","header","replies","chat","message","inbox","tabs","likes","comments","saves","shares"]
         roles += optional.filter { enabled($0) }
+        Privacy.shared.sync(config)
+        if enabled("privacy") { roles.append("privacyPage") }
         if config.changesFeed || !config.enabled.isDisjoint(with:[.likeVideo,.favorite,.repost]) {
             roles += ["feedCell","post","postChanged"]
         }
         if !config[.focusMode] { PostTools.focus = false }
         if config.wantsPlayer { roles.append("player") }
+        if config[.pip] { roles += ["pipSource","pipRetire"] }
+        else { Playback.pipComponent = nil }
         if config[.noDouble] || config[.likeVideo] { roles.append("double") }
         if enabled("avatar") || enabled("profileSurface") { roles += ["account","profile"] }
         if enabled("chat") { roles.append("chatHide") }
@@ -200,8 +205,15 @@ final class Host: NSObject {
             if enabled("profileSurface") { receive(item,"profileSurface") }
             return
         case "player": Playback.didPlay(item); return
+        case "pipSource": Playback.pipComponent = item; return
+        case "pipRetire":
+            if Playback.pipComponent === item { Playback.pipComponent = nil }
+            return
         case "settings":
-            if let vc = item as? UIViewController { SettingsRow.install(in:vc) }
+            if let vc = item as? UIViewController {
+                settingsController = vc
+                SettingsRow.install(in:vc)
+            }
             return
         case "showMessage","endMessage":
             guard let cell = item as? UIView else { return }
@@ -274,6 +286,10 @@ final class Host: NSObject {
         case "message": state.message(view)
         case "inbox": state.readAll(item,view)
         case "privacy": Privacy.visit(view)
+        case "privacyPage":
+            if let table = obj(item,"tableView") as? UITableView {
+                for cell in table.visibleCells where matches(cell,"PNSSwitchCell") { Privacy.visit(cell) }
+            }
         default: break
         }
     }
