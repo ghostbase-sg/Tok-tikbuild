@@ -658,20 +658,34 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
                 precondition(ProcessInfo.processInfo.systemUptime - started >= SignInWait.threshold,
                              "Previous indicator's time leaked into the new wait")
                 precondition(!LoginAccess.shared.canReturn(in:window))
-                // Wait for the card's presentation layer, not just its view
-                // in the hierarchy. Otherwise the preview captures a fade.
                 guard let card = window.subviews.compactMap({ $0 as? LoginNotice }).first else {
                     fatalError("Wait card missing from host window")
                 }
-                for _ in 0..<25 {
-                    if let layer = card.layer.presentation(), layer.opacity >= 0.99 { break }
-                    try? await Task.sleep(nanoseconds:50_000_000)
-                }
-                precondition(card.window === window && (card.layer.presentation()?.opacity ?? 0) >= 0.99,
-                             "Wait card never became opaque")
                 window.layoutIfNeeded()
+                CATransaction.flush()
+                // The presentation layer is optional once the animation
+                // finishes. Only rely on the model when there are no active
+                // animations, the view is laid out and the window owns it.
+                @MainActor func cardReady() -> Bool {
+                    guard card.window === window, window.isKeyWindow, card.displayed,
+                          card.alpha >= 0.99, card.layer.opacity >= 0.99,
+                          card.layer.animationKeys()?.isEmpty != false else { return false }
+                    return (card.layer.presentation()?.opacity ?? card.layer.opacity) >= 0.99
+                }
+                var stableSamples = 0
+                for _ in 0..<50 {
+                    try? await Task.sleep(nanoseconds:50_000_000)
+                    stableSamples = cardReady() ? stableSamples + 1 : 0
+                    if stableSamples == 2 { break }
+                }
+                fputs("UIKit: wait card attached=\(card.window === window) visible=\(card.displayed) " +
+                      "animations=\(card.layer.animationKeys()?.count ?? 0) model=\(card.layer.opacity) " +
+                      "presentation=\(card.layer.presentation()?.opacity ?? -1)\n",stderr)
+                precondition(stableSamples == 2 && cardReady() && wheel.isAnimating && wheel.displayed,
+                             "Wait card did not settle on the active window")
                 let image = UIGraphicsImageRenderer(bounds:window.bounds).image { _ in
-                    _ = window.drawHierarchy(in:window.bounds,afterScreenUpdates:true)
+                    precondition(window.drawHierarchy(in:window.bounds,afterScreenUpdates:true),
+                                 "UIKit could not render the complete wait card")
                 }
                 try! image.pngData()!.write(to:self.directory.appendingPathComponent("waiting.png"),options:.atomic)
                 wheel.stopAnimating()
