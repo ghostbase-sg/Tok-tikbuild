@@ -109,12 +109,14 @@ import sys
 
 # Only the two test containers installed in this job. The marker contains
 # a timestamp, never a URL, query or authorization result.
-targets = {'/return/peer':Path(sys.argv[2]), '/return/first':Path(sys.argv[3])}
-for directory in targets.values():
+containers = {'peer':Path(sys.argv[2]), 'first':Path(sys.argv[3])}
+redirects = {'/return/'+copy:folder/'redirect-time' for copy,folder in containers.items()}
+denials = {'/appauth/'+copy:folder/'appauth-redirect-time' for copy,folder in containers.items()}
+for directory in containers.values():
     if directory.name != 'Documents' or not directory.parent.is_dir():
         raise RuntimeError('Missing simulator data container')
     directory.mkdir(exist_ok=True)
-    if (directory / 'redirect-time').exists():
+    if any((directory / name).exists() for name in ('redirect-time','appauth-redirect-time')):
         raise RuntimeError('Expected a fresh simulator data container')
 
 class Handler(BaseHTTPRequestHandler):
@@ -125,24 +127,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         body = b''
-        if self.path in targets:
+        target = urlsplit(self.path)
+        stamp = None
+        if self.path in redirects:
+            stamp = redirects[self.path]
             self.send_response(302)
             # Match the path-only form used by Google Sign-In 7.1.0.
             # The scheme and the one constant query field belong to this test.
             self.send_header('Location', 'sg.ghostbase.jerktokcapture:/oauth2callback?test=1')
-        elif urlsplit(self.path).path == '/appauth':
+        elif target.path in denials and not target.scheme and not target.netloc:
             # Only the installed simulator application's fixed callback. Never
             # redirect to a supplied URL or print the request or the state.
-            params = parse_qs(urlsplit(self.path).query)
+            params = parse_qs(target.query)
             route = 'sg.ghostbase.jerktokcapture:/oauth2callback'
             if (params.get('redirect_uri') != [route] or
                 params.get('client_id') != ['local-test'] or len(params.get('state', [])) != 1):
+                print("Local AppAuth request did not match the test configuration", flush=True)
                 self.send_error(400)
                 return
+            stamp = denials[target.path]
             reply = urlencode({'error': 'access_denied', 'state': params['state'][0]})
             self.send_response(302)
             self.send_header('Location', route + '?' + reply)
-            print("Local AppAuth test denial sent", flush=True)
         elif self.path == '/page':
             self.send_response(200)
             self.send_header('Content-Type', 'text/html')
@@ -152,15 +158,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Connection', 'close')
         self.send_header('Content-Length', str(len(body)))
-        if self.path in targets:
-            with (targets[self.path] / 'redirect-time').open('x') as stamp:
-                stamp.write(str(time()))
+        if stamp is not None:
+            with stamp.open('x') as marker:
+                marker.write(str(time()))
         self.end_headers()
         if body:
             self.wfile.write(body)
             print('Local Safari page served', flush=True)
-        if self.path in targets:
+        if self.path in redirects:
             print("Local test redirect served", flush=True)
+        elif stamp is not None:
+            print("Local AppAuth test denial sent", flush=True)
 
 # WebKit can open a speculative idle connection first. It must not block
 # the request used by the other installation's authentication session.
@@ -215,7 +223,7 @@ if grep -q 'Unbalanced calls to begin/end appearance transitions' build/record.e
   exit 1
 fi
 echo "PASS: iOS returned the path-only callback to the first-installed copy with both installed. The menu yielded to alerts, Safari and late WebKit content."
-grep -E '^(Test URL|AppAuth fixture|UIKit focus|System Safari|System presentation)' build/record.err || true
+grep -E '^(Test URL|AppAuth fixture|UIKit:|UIKit focus|System Safari|System presentation)' build/record.err || true
 echo "PASS: GTMSessionFetcher 3.3.2 offline transport, UIKit, watchdog and recorder"
 xcrun simctl terminate "$udid" "$id"
 xcrun simctl launch --stdout="$PWD/build/recover.out" --stderr="$PWD/build/recover.err" "$udid" "$id" --recover

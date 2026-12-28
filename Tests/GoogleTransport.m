@@ -18,7 +18,8 @@ static id<OIDExternalUserAgentSession> localSession;
 void JTCheckAppAuth(UIViewController *source, NSURL *local, void (^done)(BOOL)) {
     if (localSession || ![local.scheme isEqualToString:@"http"] ||
         ![local.host isEqualToString:@"127.0.0.1"] || !local.port ||
-        ![local.path isEqualToString:@"/appauth"] || local.query || local.fragment) {
+        (![local.path isEqualToString:@"/appauth/first"] && ![local.path isEqualToString:@"/appauth/peer"]) ||
+        local.user || local.password || local.query || local.fragment) {
         done(NO);
         return;
     }

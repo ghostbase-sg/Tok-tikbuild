@@ -365,10 +365,55 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
             try? await Task.sleep(nanoseconds:100_000_000)
         }
         precondition(hostVisible(),"Initiating controller not ready for web authentication")
-        let isPeer = ProcessInfo.processInfo.arguments.contains("--routing")
-        let url = loopback(isPeer ? "return/peer":"return/first")
+        // A cold browser can spend the full callback budget before even
+        // reaching the local server. Measure both stages independently for
+        // each system session, with a different marker per app and API.
+        @MainActor func verifyDelivery(_ label: String, stamp: URL, startedAt: TimeInterval,
+                                      uptime: TimeInterval, arrival: () -> TimeInterval?) async {
+            #if arch(x86_64)
+            let startupLimit: TimeInterval = 90
+            #else
+            let startupLimit: TimeInterval = 24
+            #endif
+            let deliveryLimit: TimeInterval = 24
+            var servedAt: TimeInterval?
+            while ProcessInfo.processInfo.systemUptime-uptime < startupLimit + deliveryLimit {
+                try? await Task.sleep(nanoseconds:200_000_000)
+                if servedAt == nil, let text = try? String(contentsOf:stamp,encoding:.utf8) {
+                    servedAt = TimeInterval(text)
+                }
+                if arrival() != nil { break }
+                if let servedAt {
+                    if Date().timeIntervalSince1970-servedAt > deliveryLimit { break }
+                } else if ProcessInfo.processInfo.systemUptime-uptime >= startupLimit { break }
+            }
+            let ms = Int((ProcessInfo.processInfo.systemUptime-uptime)*1000)
+            fputs("\(label) elapsedMs=\(ms) served=\(servedAt != nil) received=\(arrival() != nil) visible=\(hostVisible())\n",stderr)
+            guard let servedAt else { fatalError("\(label): no redirect issued by the local server") }
+            guard let receivedAt = arrival() else { fatalError("\(label): no callback after local redirect") }
+            let startup = servedAt-startedAt
+            let callback = receivedAt-servedAt
+            fputs("\(label) browserStartupMs=\(Int(startup*1000)) deliveryMs=\(Int(callback*1000))\n",stderr)
+            precondition((0...startupLimit).contains(startup) && (0...deliveryLimit).contains(callback),
+                         "\(label): browser startup or callback missed its deadline")
+        }
+        // Both completions can precede dismissal of the system sheet.
+        @MainActor func waitForPresenter() async {
+            for _ in 0..<100 {
+                if hostVisible() {
+                    try? await Task.sleep(nanoseconds:100_000_000)
+                    if hostVisible() { return }
+                }
+                try? await Task.sleep(nanoseconds:100_000_000)
+            }
+            fatalError("Callback arrived but UIKit did not restore the initiating controller")
+        }
+        let copy = ProcessInfo.processInfo.arguments.contains("--routing") ? "peer" : "first"
+        let url = loopback("return/"+copy)
         let stamp = directory.appendingPathComponent("redirect-time")
+        let appAuthStamp = directory.appendingPathComponent("appauth-redirect-time")
         precondition(!FileManager.default.fileExists(atPath:stamp.path))
+        precondition(!FileManager.default.fileExists(atPath:appAuthStamp.path))
         let scheme = "sg.ghostbase.jerktokcapture"
         // A path-only callback is different from a URL with an authority.
         // Check the components used for routing after iOS parses the URL.
@@ -405,45 +450,9 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         let started = ProcessInfo.processInfo.systemUptime
         precondition(session.canStart && session.start(),"System web authentication session refused to start")
         fputs("Started local system session\n", stderr)
-        // The cold browser service on an Intel VM can spend the entire
-        // callback budget before it even reaches the loopback server. Time
-        // startup and the actual callback separately, using the same Mac clock.
-        #if arch(x86_64)
-        let startupLimit: TimeInterval = 90
-        #else
-        let startupLimit: TimeInterval = 24
-        #endif
-        var servedAt: TimeInterval?
-        while ProcessInfo.processInfo.systemUptime-started < startupLimit + 24 {
-            try? await Task.sleep(nanoseconds:200_000_000)
-            if servedAt == nil, let text = try? String(contentsOf:stamp,encoding:.utf8) {
-                servedAt = TimeInterval(text)
-            }
-            if completions > 0 { break }
-            if let servedAt {
-                if Date().timeIntervalSince1970-servedAt > 24 { break }
-            } else if ProcessInfo.processInfo.systemUptime-started >= startupLimit { break }
-        }
-        let ms = Int((ProcessInfo.processInfo.systemUptime-started) * 1000)
-        fputs("Test URL elapsedMs=\(ms) callbacks=\(completions) key=\(window.isKeyWindow) visible=\(hostVisible())\n",stderr)
-        guard let servedAt else { session.cancel(); fatalError("Browser did not reach the local redirect") }
-        guard let receivedAt else { session.cancel(); fatalError("No callback after loopback redirect") }
-        let startup = servedAt-startedAt
-        let callback = receivedAt-servedAt
-        fputs("Test URL browserStartupMs=\(Int(startup*1000)) deliveryMs=\(Int(callback*1000))\n",stderr)
-        precondition((0...startupLimit).contains(startup) && (0...24).contains(callback),
-                     "Browser startup or callback missed its deadline")
-        // The ASWebAuthenticationSession completion can run before the
-        // system sheet finishes dismissing, even when the window is key.
-        // Wait for UIKit itself, without dismissing or overriding anything.
-        for _ in 0..<100 {
-            if hostVisible() {
-                try? await Task.sleep(nanoseconds:100_000_000)
-                if hostVisible() { break }
-            }
-            try? await Task.sleep(nanoseconds:100_000_000)
-        }
-        precondition(hostVisible(),"System callback arrived but UIKit did not restore the initiating controller")
+        await verifyDelivery("Test URL", stamp:stamp, startedAt:startedAt, uptime:started) { receivedAt }
+        withExtendedLifetime(session) {}
+        await waitForPresenter()
         precondition(completions == 1,"Duplicate loopback completion")
         precondition(window.isKeyWindow && LoginAccess.shared.currentWindow() === window)
         precondition(!LoginAccess.shared.hasPanel && LoginAccess.shared.attached(to:window))
@@ -451,18 +460,21 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
         // Swift Foundation's raw string representation. No account is involved.
         var delivered = false
         var responses = 0
-        JTCheckAppAuth(root,loopback("appauth")) { accepted in
+        var appAuthArrival: TimeInterval?
+        let appAuthStartedAt = Date().timeIntervalSince1970
+        let appAuthStarted = ProcessInfo.processInfo.systemUptime
+        JTCheckAppAuth(root,loopback("appauth/"+copy)) { accepted in
+            if responses == 0 { appAuthArrival = Date().timeIntervalSince1970 }
             responses += 1
             delivered = accepted
         }
-        for _ in 0..<150 {
-            try? await Task.sleep(nanoseconds:200_000_000)
-            if responses > 0 && hostVisible() { break }
-        }
-        precondition(responses == 1 && delivered,"AppAuth 1.7.6 did not deliver the expected test denial")
+        await verifyDelivery("AppAuth fixture",stamp:appAuthStamp,startedAt:appAuthStartedAt,
+                             uptime:appAuthStarted) { appAuthArrival }
+        await waitForPresenter()
+        try? await Task.sleep(nanoseconds:750_000_000)
+        precondition(responses == 1 && delivered,"AppAuth 1.7.6 did not deliver the expected test denial once")
         precondition(hostVisible() && !LoginAccess.shared.hasPanel,"AppAuth did not restore its presenter")
         precondition(returned && completions == 1,"System callback changed route or query")
-        try? await Task.sleep(nanoseconds:750_000_000)
         precondition(before == LoginScene.readCount && !GoogleProfile.shared.monitoring &&
                      !LoginRecovery.shared.watching,"Unrequested monitoring during web authentication")
         fputs("AppAuth fixture: no JerkTok screen reads, timers or Google listeners during handoff\n",stderr)
@@ -646,6 +658,17 @@ final class Scene: UIResponder, UIWindowSceneDelegate, ASWebAuthenticationPresen
                 precondition(ProcessInfo.processInfo.systemUptime - started >= SignInWait.threshold,
                              "Previous indicator's time leaked into the new wait")
                 precondition(!LoginAccess.shared.canReturn(in:window))
+                // Wait for the card's presentation layer, not just its view
+                // in the hierarchy. Otherwise the preview captures a fade.
+                guard let card = window.subviews.compactMap({ $0 as? LoginNotice }).first else {
+                    fatalError("Wait card missing from host window")
+                }
+                for _ in 0..<25 {
+                    if let layer = card.layer.presentation(), layer.opacity >= 0.99 { break }
+                    try? await Task.sleep(nanoseconds:50_000_000)
+                }
+                precondition(card.window === window && (card.layer.presentation()?.opacity ?? 0) >= 0.99,
+                             "Wait card never became opaque")
                 window.layoutIfNeeded()
                 let image = UIGraphicsImageRenderer(bounds:window.bounds).image { _ in
                     _ = window.drawHierarchy(in:window.bounds,afterScreenUpdates:true)
