@@ -63,7 +63,11 @@ extension Effect {
         guard ChatLock.any, matches(container,"AWEIMChatListCellContainerView") else { return }
         if !applyChatPreview(container) {
             later(0) { effect,item in
-                guard let view = item as? UIView, view.window != nil else { return }
+                // Only one of the avatar/subtitle views may have existed on
+                // the first pass. Do not retain its mask if the row has since
+                // been rebound to another conversation.
+                effect.undo()
+                guard ChatLock.any, let view = item as? UIView, view.window != nil else { return }
                 _ = effect.applyChatPreview(view)
             }
         }
@@ -77,7 +81,8 @@ extension Effect {
         if row !== chat {
             guard let linked = obj(chat,"conversation"), obj(row,"conversation") === linked else { return false }
         }
-        guard ChatLock.protectedPreview(chat) else { return true }
+        guard let protected = ChatLock.protectedPreview(chat) else { return false }
+        guard protected else { return true }
         if let current = string(obj(container,"viewModel"),"conversationID"),
            current != string(obj(chat,"conversation"),"conversationID") { return false }
         var pending = [container]
@@ -96,8 +101,9 @@ extension Effect {
                 view.accessibilityElementsHidden = true
                 view.isAccessibilityElement = false
                 rollback.append { [weak view] in
-                    view?.accessibilityElementsHidden = hidden
-                    view?.isAccessibilityElement = accessible
+                    guard let view else { return }
+                    if view.accessibilityElementsHidden { view.accessibilityElementsHidden = hidden }
+                    if !view.isAccessibilityElement { view.isAccessibilityElement = accessible }
                 }
                 install(ChatPreviewCover(view,picture:picture),in:view)
                 continue

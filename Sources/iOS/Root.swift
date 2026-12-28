@@ -79,9 +79,12 @@ struct PanelScreen: View {
     @ObservedObject var model = Model.shared
     let panel: Panel
     var target: String? = nil
+    var match: SearchEntry? = nil
     var body: some View {
         panel.page()
-            .environment(\.settingsTarget,target)
+            // A search result may first expose a prerequisite. Re-evaluate the
+            // destination here when the user turns that parent switch on.
+            .environment(\.settingsTarget,match?.target(model.config) ?? target)
             .navigationTitle(panel.title)
             .navigationBarTitleDisplayMode(.inline)
     }

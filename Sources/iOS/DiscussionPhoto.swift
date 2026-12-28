@@ -14,9 +14,11 @@ private struct DiscussionPhoto {
 
     static func current(_ owner: NSObject?,root: UIView?) -> Self? {
         guard let owner, let root, root.displayed, matches(owner,"TTKCommentPhotoDetailContainerViewController"),
+              let controller = owner as? UIViewController, !controller.isBeingPresented, !controller.isBeingDismissed,
+              !controller.isMovingFromParent, !controller.isMovingToParent,
               let table = obj(owner,"tableView") as? UIScrollView, table.displayed,
               !table.isTracking, !table.isDragging, !table.isDecelerating,
-              let position = number(owner,"currentVisibleCellIndex")?.intValue, position >= 0 else { return nil }
+              let position = number(owner,"currentVisibleCellIndex")?.intValue, position >= 0, position != NSNotFound else { return nil }
         let center = CGPoint(x:table.bounds.midX,y:table.bounds.midY)
         let cell: UIView?
         if let list = table as? UITableView {
@@ -92,7 +94,10 @@ extension Effect {
             let title = selection.count == 1 ? tr("Сохранить фото","Save photo"):
                 tr("Сохранить фото \(selection.page+1) из \(selection.count)","Save photo \(selection.page+1) of \(selection.count)")
             let save = UIAction(title:title,image:UIImage(systemName:"photo")) { [weak root] _ in
-                guard let root, current() else { return }
+                guard let root, current() else {
+                    Notice.show(tr("Фото изменилось. Откройте меню заново.","The photo changed. Reopen the menu."))
+                    return
+                }
                 Transfer.start([file],from:root,stillCurrent:current)
             }
             done([save])

@@ -44,14 +44,18 @@ enum Media {
             if let text = object as? String { return [text] }
             if let url = object as? URL { return [url.absoluteString] }
             guard let list = object as? NSArray else { return [] }
-            return list.prefix(12).compactMap { ($0 as? String) ?? ($0 as? URL)?.absoluteString }
+            return list.prefix(24).compactMap { ($0 as? String) ?? ($0 as? URL)?.absoluteString }
         }
         // URLList is untyped on 48.3.0. Photo slide models also return
         // NSURL directly. Never discard an entire list due to one NSNull.
         if model is NSString || model is NSURL || model is NSArray { return MediaSource(urls(model),kind:kind) }
         let primary = urls(obj(model,"URLList"))
         let origin = urls(obj(model,"originURLList"))
-        return MediaSource(primary + origin,kind:kind)
+        let recommended = urls(obj(model,"recommendUrl"))
+        // All three belong to the same rendition. Preserve an origin and
+        // the recommended mirror even if the primary list already has four.
+        return MediaSource(Array(primary.prefix(2)) + Array(origin.prefix(1)) + Array(recommended.prefix(1))
+                           + primary + origin,kind:kind)
     }
     static func permission(_ post: NSObject) -> PostPermission {
         let control = obj(post,"videoControl")
@@ -140,8 +144,11 @@ enum Media {
         }
         // A non-nil download model can contain an empty or unusable URL
         // list. In that case the first tap should open the explanatory menu.
-        guard c[.saveMedia], let video = obj(post,"video"),
-              c.videoCopy != .clean || source(obj(video,"downloadNoWatermarkURL"),.video) != nil else { return nil }
+        guard c[.saveMedia], let video = obj(post,"video") else { return nil }
+        if c.videoCopy == .clean, source(obj(video,"downloadNoWatermarkURL"),.video) == nil {
+            guard publicVideo(post,permission:policy) != nil else { return nil }
+            return tr("Искать копию без знака через DrummerDuck","Look for a watermark-free copy with DrummerDuck")
+        }
         return c.videoCopy == .clean ? tr("Сохранить видео без водяного знака","Save video without a watermark"):
             tr("Сохранить видео","Save video")
     }
@@ -162,7 +169,13 @@ enum Media {
             Transfer.start(standard,from:view,clean:false,stillCurrent:stillCurrent)
         } else if c[.saveMedia], photos.isEmpty {
             let option = c.videoCopy ?? .best
-            guard let choice = videos(post,p).select(option) else {
+            let copies = videos(post,p)
+            if option != .standard, p.clean, copies.clean != nil || publicVideo(post,permission:p) != nil {
+                saveVideo(post,from:view,files:copies.clean.map { [$0] } ?? [],size:c.videoSize ?? .source,
+                          stillCurrent:stillCurrent)
+                return
+            }
+            guard let choice = copies.select(option) else {
                 Notice.show(option == .clean ? noClean:noPermission,in:view)
                 return
             }
@@ -253,7 +266,14 @@ enum Media {
                 guard allowed.save, clean != true || allowed.clean, !audio || allowed.audio else {
                     Notice.show(noPermission,in:view); return
                 }
-                Transfer.start(files,from:view,size:size,audio:audio,clean:clean,stillCurrent:stillCurrent)
+                if clean == true, !audio, files.first?.kind == .video || files.isEmpty {
+                    // Menu construction can precede a URL refresh. Resolve
+                    // the current clean file again on the initiating tap.
+                    let fresh = videos(current,allowed).clean
+                    saveVideo(current,from:view,files:fresh.map { [$0] } ?? [],size:size,stillCurrent:stillCurrent)
+                } else {
+                    Transfer.start(files,from:view,size:size,audio:audio,clean:clean,stillCurrent:stillCurrent)
+                }
             }
             if #available(iOS 16.0,*) { item.subtitle = subtitle }
             else if let subtitle { item.title = title+" · "+subtitle }
@@ -262,6 +282,7 @@ enum Media {
         let album = photoList(post)
         let copies = videos(post,policy)
         if c[.saveMedia], album.isEmpty {
+            let reserveOnly = copies.clean == nil && publicVideo(post,permission:policy) != nil
             var quality = [UIMenuElement]()
             var choices: [(MediaSource?,Bool,String,String,Bool)] = [
                 (copies.clean,true,tr("Без водяного знака","No watermark"),"arrow.down.circle.fill",true),
@@ -270,21 +291,24 @@ enum Media {
             ]
             if choice == .standard { choices.swapAt(0,1) }
             for (file,clean,title,icon,direct) in choices {
-                guard let file else { continue }
+                guard file != nil || (clean && reserveOnly) else { continue }
+                let source = file.map { [$0] } ?? []
+                let detail = clean && reserveOnly ? "DrummerDuck · " + size.title:size.title
                 // A download can have the same mirror list as the H.264
                 // variant. Use the role, not URL equality, for direct actions.
                 if direct {
-                    downloads.append(save(title,icon,[file],clean:clean,size:size,subtitle:size.title))
+                    downloads.append(save(title,icon,source,clean:clean,size:size,subtitle:detail))
                 }
                 let more = VideoSize.allCases.map {
-                    save($0.title,$0 == size ? "checkmark.circle":"arrow.down", [file],clean:clean,size:$0)
+                    save($0.title,$0 == size ? "checkmark.circle":"arrow.down",source,clean:clean,size:$0,
+                         subtitle:clean && reserveOnly ? "DrummerDuck":nil)
                 }
                 quality.append(UIMenu(title:title,image:UIImage(systemName:icon),children:more))
             }
-            if copies.clean == nil {
+            if copies.clean == nil && !reserveOnly {
                 downloads.insert(unavailableClean(policy),at:choice == .clean ? 0:downloads.count)
             }
-            if copies.standard == nil && copies.clean == nil {
+            if copies.standard == nil && copies.clean == nil && !reserveOnly {
                 downloads.append(disabled(tr("Нет готового видео для скачивания","No video file available for download"),icon:"video.slash"))
             }
             if !quality.isEmpty {

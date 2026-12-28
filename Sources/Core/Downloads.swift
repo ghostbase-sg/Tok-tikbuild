@@ -8,11 +8,18 @@ struct MediaSource: Equatable, Sendable {
     let kind: Kind
     init?(_ candidates: [String],kind: Kind) {
         var unique = Set<URL>()
-        let urls = candidates.prefix(12).compactMap(URL.init(string:)).filter {
-            MyPost.allowed($0) && unique.insert($0).inserted
+        var urls: [URL] = []
+        // A post can repeat every URL in the primary array before exposing
+        // the first usable origin. Bound the raw input and the attempts
+        // separately so duplicates never consume a network attempt.
+        for raw in candidates.prefix(64) {
+            guard !raw.isEmpty, raw.utf8.count <= 8192, let url = URL(string:raw),
+                  MyPost.allowed(url), unique.insert(url).inserted else { continue }
+            urls.append(url)
+            if urls.count == 4 { break }
         }
         guard !urls.isEmpty else { return nil }
-        mirrors = Array(urls.prefix(4))
+        mirrors = urls
         self.kind = kind
     }
     static func fileType(_ bytes: [UInt8],kind: Kind) -> String? {

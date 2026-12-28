@@ -141,6 +141,7 @@ final class Host: NSObject {
         running = true
         changed()
         NotificationCenter.default.addObserver(self,selector:#selector(changed),name:.jtChanged,object:nil)
+        NotificationCenter.default.addObserver(self,selector:#selector(backupChanged),name:.jtVideoBackupChanged,object:nil)
     }
     func present(from parent: UIViewController? = nil) {
         guard presented == nil, let source = parent ?? top, !(source is UIAlertController) else { return }
@@ -177,6 +178,11 @@ final class Host: NSObject {
         case "replies": return c[.expand]
         default: return false
         }
+    }
+    @objc private func backupChanged() {
+        let c = Model.shared.config
+        guard c[.saveMedia], c[.quickSave], c.videoCopy == .clean, let post else { return }
+        receive(post,"post")
     }
     @objc private func changed() {
         let config = Model.shared.config

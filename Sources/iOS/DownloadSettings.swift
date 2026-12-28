@@ -50,6 +50,94 @@ extension Settings {
     }
 }
 
+extension VideoBackup {
+    var title:String {
+        switch self {
+        case .ask: return tr("Спрашивать","Ask each time")
+        case .automatic: return tr("Автоматически","Automatic")
+        case .never: return tr("Только TikTok","TikTok only")
+        }
+    }
+}
+
+private struct VideoBackupOptions: View {
+    @ObservedObject private var model = Model.shared
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var confirmAutomatic = false
+    @State private var expanded = false
+
+    // Choosing Automatic must not grant permission before the user has read
+    // the disclosure. Dismissing or cancelling keeps the previous choice.
+    private var selection:Binding<VideoBackup> {
+        Binding(get:{ model.videoBackup },set:{ choice in
+            guard choice != model.videoBackup else { return }
+            if choice == .automatic { confirmAutomatic = true }
+            else { model.videoBackup = choice }
+        })
+    }
+    private var behavior:String {
+        switch model.videoBackup {
+        case .ask:
+            return tr("Если в TikTok нет копии без знака или её не удалось скачать, JerkTok спросит, отправить ли ссылку в DrummerDuck.",
+                      "If TikTok’s watermark-free copy is missing or fails to download, JerkTok asks before sending the link to DrummerDuck.")
+        case .automatic:
+            return tr("Если в TikTok нет копии без знака или её не удалось скачать, JerkTok автоматически отправит ссылку в DrummerDuck.",
+                      "If TikTok’s watermark-free copy is missing or fails to download, JerkTok sends the link to DrummerDuck automatically.")
+        case .never:
+            return tr("Загрузка только из TikTok. JerkTok не отправляет ссылки в DrummerDuck.",
+                      "Downloads come only from TikTok. JerkTok sends no links to DrummerDuck.")
+        }
+    }
+    private var privacy:String {
+        tr("Только для публичных видео с разрешённым скачиванием. DrummerDuck видит ваш IP-адрес и получает ссылку без параметров. Данные вашего аккаунта не передаются.",
+           "Only public videos with downloads enabled qualify. DrummerDuck sees your IP address and receives the link without query parameters. JerkTok shares no account data.")
+    }
+    var body: some View {
+        Card(tr("Резервная загрузка видео","Video download fallback")) {
+            ChoiceRow(title:"DrummerDuck",values:VideoBackup.allCases,selection:selection,label:{ $0.title })
+                .accessibilityIdentifier("JerkTok.download.videoBackup")
+            Note(behavior).padding(.bottom,12)
+            if model.videoBackup == .automatic { Note(privacy).padding(.bottom,12) }
+            Divider()
+            Button {
+                withAnimation(reduced ? nil:.easeInOut(duration:0.20)) { expanded.toggle() }
+            } label: {
+                HStack(spacing:10) {
+                    Image(systemName:"info.circle").font(.system(size:16,weight:.medium)).accessibilityHidden(true)
+                    Text(tr("Данные и лимиты","Privacy and limits")).font(.subheadline.weight(.medium))
+                        .fixedSize(horizontal:false,vertical:true).multilineTextAlignment(.leading)
+                    Spacer(minLength:0)
+                    Image(systemName:"chevron.down").font(.system(size:12,weight:.semibold))
+                        .rotationEffect(.degrees(expanded ? 180:0)).accessibilityHidden(true)
+                }.foregroundColor(model.config.readableTint)
+                    .padding(.vertical,8).frame(minHeight:47).contentShape(Rectangle())
+            }.buttonStyle(RowPress())
+                .accessibilityValue(expanded ? tr("Развёрнуто","Expanded"):tr("Свёрнуто","Collapsed"))
+                .accessibilityIdentifier("JerkTok.download.videoBackup.details")
+            if expanded {
+                VStack(alignment:.leading,spacing:9) {
+                    if model.videoBackup != .automatic { Note(privacy) }
+                    Note(tr("Работает для пункта «Без водяного знака» и быстрой загрузки лучшей копии или копии без знака. Фото, аудио и обычные копии загружаются напрямую.",
+                            "Applies to No watermark and to one-tap saves using Best available or No watermark only. Photos, audio and standard copies come directly from TikTok."))
+                    Note(tr("Файл до 1 ГиБ. Лимиты DrummerDuck — до 30 запросов в час и 100 в сутки на IP. Доступность и отсутствие знака не гарантированы.",
+                            "Files up to 1 GiB. DrummerDuck lists up to 30 requests per hour and 100 per day per IP. Availability and watermark-free results aren’t guaranteed."))
+                    Note(tr("Этот выбор хранится только на устройстве.","This choice stays on this device."))
+                }.padding(.bottom,13).transition(.opacity)
+            }
+        }
+        .indexed("videoBackup")
+        .alert(tr("Разрешить автоматические запросы в DrummerDuck?","Allow automatic requests to DrummerDuck?"),
+               isPresented:$confirmAutomatic) {
+            Button(tr("Разрешить","Allow")) { model.videoBackup = .automatic }
+            Button(tr("Отмена","Cancel"),role:.cancel) {}
+        } message: {
+            let reason = tr("Если TikTok не предоставит копию без знака или загрузка не удастся, JerkTok отправит ссылку без дополнительного запроса.",
+                            "If TikTok’s watermark-free copy is missing or fails to download, JerkTok will send the link without asking again.")
+            Text(reason + "\n\n" + privacy)
+        }
+    }
+}
+
 struct PostButtonPreview: View {
     @ObservedObject private var model = Model.shared
     var position: Double?
@@ -149,6 +237,7 @@ struct DownloadSettings: View {
                     SettingLine(.quickSave,symbol:"bolt",hint:quickHint)
                 }
             }
+            if c[.saveMedia] { VideoBackupOptions() }
             if c.hasMedia {
                 Card(tr("Куда сохранять","Save to")) {
                     let options = SaveTo.allCases.filter { !c.audioOnly || $0 != .photos }
@@ -182,8 +271,12 @@ struct DownloadSettings: View {
                         .tokFont(17,weight:650).fixedSize(horizontal:false,vertical:true)
                         .accessibilityAddTraits(.isHeader)
                 }
-                Note(tr("Одно нажатие на стрелку в ленте сохранит только разрешённую копию без знака. Удерживайте стрелку для других вариантов.",
-                        "Tap the arrow in the feed to save a permitted watermark-free copy. Touch and hold for other options."))
+                Note(tr("Нажмите на стрелку в ленте, чтобы запросить разрешённую копию без знака. Удерживайте стрелку для других вариантов.",
+                        "Tap the arrow in the feed to request a permitted watermark-free copy. Touch and hold for other options."))
+                if model.videoBackup == .automatic {
+                    Note(tr("Если TikTok не предоставит файл, JerkTok автоматически обратится к DrummerDuck.",
+                            "If TikTok can’t provide a copy, JerkTok will automatically ask DrummerDuck."))
+                }
                 Button {
                     model.enableCleanVideoShortcut()
                     UIAccessibility.post(notification:.announcement,

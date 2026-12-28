@@ -94,7 +94,7 @@ struct DockView: View {
                 }
                 VStack(spacing:1) {
                     if isCreate {
-                        createIcon.scaleEffect(min(1.13,scale))
+                        createIcon
                     } else {
                         let custom = (config.tabIcons ?? .original).symbol(item.name)
                         Image(systemName:custom ?? TokTab.symbol(item.name)).symbolVariant(custom == nil && active ? .fill:.none)
@@ -121,7 +121,7 @@ struct DockView: View {
 }
 
 func ordered(_ items:[DockItem],_ config:Settings) -> [DockItem] {
-    let hidden = Set(config[.hiddenTabs].map(TokTab.key))
+    let hidden = TokTab.hidden(config[.hiddenTabs],among:items.map(\.name))
     let order = config[.tabOrder].map(TokTab.key)
     let visible = items.filter { !hidden.contains(TokTab.key($0.name)) }
     guard !visible.isEmpty else { return items }

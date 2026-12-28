@@ -38,7 +38,8 @@ enum TokTab {
         case "друзья","friends": return "friends"
         case "входящие","сообщения","inbox","messages": return "inbox"
         case "профиль","я","profile","me": return "profile"
-        case "+","создать","добавить видео","создать видео","отправить видео","create","create a video","post","upload","record": return "+"
+        case "+","создать","добавить видео","создать видео","создать публикацию","отправить видео",
+             "create","create a video","create post","create a post","post","upload","record": return "+"
         case "магазин","tiktok shop","shop": return "shop"
         case "интересное","explore","discover","обзор","найти": return "explore"
         case "подписки","following": return "following"
@@ -93,7 +94,42 @@ enum TokTab {
     }
     static func unique(_ names:[String]) -> [String] {
         var seen = Set<String>()
-        return names.filter { seen.insert(key($0)).inserted && !key($0).isEmpty }
+        return names.filter {
+            let id = key($0)
+            return !id.isEmpty && seen.insert(id).inserted
+        }
+    }
+
+    // Imported preferences and a change of region can hide every route.
+    // The creation button opens a composer, not a way back to the feed.
+    static func hidden(_ requested:[String],among names:[String]) -> Set<String> {
+        var result = Set(requested.map(key))
+        let routes = names.map(key).filter { $0 != "+" }
+        if let first = routes.first, routes.allSatisfy(result.contains) {
+            let fallback = routes.contains("profile") ? "profile":(routes.contains("for you") ? "for you":first)
+            result.remove(fallback)
+        }
+        return result
+    }
+
+    // A user may have Shop on one account and Friends on another. Rearrange
+    // only the edited entries, keeping slots belonging to the other account.
+    static func mergedOrder(_ edited:[String],preserving previous:[String]) -> [String] {
+        let choices = unique(edited)
+        let active = Set(choices.map(key))
+        var remaining = choices[...]
+        var available = max(0,500-choices.count)
+        var result = [String]()
+        for item in unique(previous) {
+            if active.contains(key(item)) {
+                if let next = remaining.popFirst() { result.append(next) }
+            } else if available > 0 {
+                result.append(item)
+                available -= 1
+            }
+        }
+        result.append(contentsOf:remaining)
+        return result
     }
     static let home = ["home","friends","+","inbox","profile"]
     static let header = ["for you","following","friends","shop","stem","explore","nearby","sports"]
@@ -143,6 +179,43 @@ private final class TabIndicator: UIView, JTDecoration {
         } else { center = point }
         active = button
         primed = true
+    }
+}
+
+/// Hiding Profile can remove the user's only route to TikTok settings. A
+/// two-finger tap on the tab bar and a VoiceOver action remain available only
+/// while Profile is hidden. Ordinary single-finger taps belong to TikTok.
+@MainActor
+private final class TabRecovery: NSObject {
+    private let gesture = UITapGestureRecognizer()
+    private weak var tab: UIView?
+    private weak var shortcut: UIAccessibilityCustomAction?
+    private let hadActions: Bool
+    init(bar:UIView,tab:UIView) {
+        self.tab = tab
+        hadActions = tab.accessibilityCustomActions != nil
+        super.init()
+        gesture.numberOfTouchesRequired = 2
+        gesture.addTarget(self,action:#selector(tapped))
+        bar.addGestureRecognizer(gesture)
+        let action = UIAccessibilityCustomAction(name:tr("Настройки JerkTok","JerkTok settings"),
+                                                target:self,selector:#selector(open))
+        tab.accessibilityCustomActions = (tab.accessibilityCustomActions ?? []) + [action]
+        shortcut = action
+    }
+    @objc private func tapped() { _ = open() }
+    @objc private func open() -> Bool {
+        guard gesture.view?.displayed == true, Host.instance.presented == nil,
+              Model.shared.config[.dock] else { return false }
+        Host.instance.present()
+        return Host.instance.presented != nil
+    }
+    func remove() {
+        gesture.view?.removeGestureRecognizer(gesture)
+        guard let tab, let shortcut, let actions = tab.accessibilityCustomActions,
+              actions.contains(where:{ $0 === shortcut }) else { return }
+        let remaining = actions.filter { $0 !== shortcut }
+        tab.accessibilityCustomActions = !hadActions && remaining.isEmpty ? nil:remaining
     }
 }
 
@@ -282,6 +355,12 @@ extension Effect {
             let line = TabIndicator(bar,tint:UIColor(c.tint))
             install(line,in:parent)
             apply.append { [weak line] in line?.update() }
+        }
+        if c[.hiddenTabs].contains(where:{ TokTab.key($0) == "profile" }),
+           !visible.contains(where:{ TokTab.key($0.name) == "profile" }),
+           let first = visible.first(where:{ TokTab.key($0.name) != "+" }) {
+            let recovery = TabRecovery(bar:bar,tab:buttons[first.id])
+            rollback.append { recovery.remove() }
         }
         identity = TabLayout.signature(bar)
         reflow = { for action in apply { action() } }

@@ -103,39 +103,37 @@ struct SettingsPage<Content:View>: View {
                     .frame(maxWidth:730).frame(maxWidth:.infinity)
             }
             .background(CanvasColor())
-            .onAppear { focus(target,reader) }
-            .onChange(of:target) { id in focus(id,reader) }
+            .task(id:target) {
+                guard let target else { return }
+                // Allow the pushed page and any newly enabled rows to settle.
+                // Navigating away cancels the pending scroll.
+                do { try await Task.sleep(nanoseconds:240_000_000) } catch { return }
+                withAnimation(reduced ? nil:.easeInOut(duration:0.24)) { reader.scrollTo(target,anchor:.center) }
+            }
         }
     }
-    private func focus(_ id:String?,_ reader:ScrollViewProxy) {
-        guard let id else { return }
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.24) {
-            withAnimation(reduced ? nil:.easeInOut(duration:0.24)) { reader.scrollTo(id,anchor:.center) }
-        }
+}
+
+private struct SearchHighlight: View {
+    @Environment(\.accessibilityReduceMotion) var reduced
+    @State private var marked = true
+    var body: some View {
+        RoundedRectangle(cornerRadius:10,style:.continuous).fill(Model.shared.config.readableTint)
+            .opacity(marked ? 0.13:0)
+            .padding(.horizontal,-8).allowsHitTesting(false).accessibilityHidden(true)
+            .task {
+                marked = true
+                do { try await Task.sleep(nanoseconds:2_100_000_000) } catch { return }
+                withAnimation(reduced ? nil:.easeOut(duration:0.35)) { marked = false }
+            }
     }
 }
 
 private struct IndexedRow: ViewModifier {
     let key: String
     @Environment(\.settingsTarget) var target
-    @Environment(\.accessibilityReduceMotion) var reduced
-    @State private var marked = false
     func body(content: Content) -> some View {
-        content
-            .background {
-                if marked {
-                    RoundedRectangle(cornerRadius:10,style:.continuous).fill(Model.shared.config.readableTint.opacity(0.13))
-                        .padding(.horizontal,-8).allowsHitTesting(false)
-                }
-            }
-            .onAppear {
-                guard target == key else { return }
-                marked = true
-                DispatchQueue.main.asyncAfter(deadline:.now()+2.1) {
-                    withAnimation(reduced ? nil:.easeOut(duration:0.35)) { marked = false }
-                }
-            }
-            .id(key)
+        content.background { if target == key { SearchHighlight() } }.id(key)
     }
 }
 

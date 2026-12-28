@@ -4,7 +4,14 @@ import UIKit
 @MainActor
 enum Playback {
     static weak var current: NSObject?
-    static weak var pipComponent: NSObject?
+    private static weak var currentPost: NSObject?
+    fileprivate static weak var awaitingPiP: Effect?
+    static weak var pipComponent: NSObject? {
+        didSet {
+            if pipComponent != nil { awaitingPiP?.connectPiP() }
+            else if !Model.shared.config[.pip] { awaitingPiP = nil }
+        }
+    }
     // During a swipe two cards can briefly be displayed. Never let a callback
     // for the next card take over the current card's native progress policy.
     private static let progressByPost = NSMapTable<NSObject,NSObject>(
@@ -51,18 +58,26 @@ enum Playback {
         guard !adjusting, Model.shared.config.wantsPlayer, let owner = Host.instance.post, let root = owner.viewIfLoaded, root.displayed,
               let post = obj(owner,"model"), !yes(post,"isLive"), !yes(post,"isAds"),
               obj(post,"photoAlbum") == nil, belongs(player,to:post,in:root) else { return }
-        apply(player)
+        // A single play can be reported by both the card's controller and
+        // its nested player. Keep one rate baseline and one background owner.
+        if let outer = obj(owner,"videoController"), outer !== player,
+           matches(outer,"TTKMediaVideoPlayerController"), belongs(outer,to:post,in:root) {
+            apply(outer,to:post)
+        } else { apply(player,to:post) }
     }
-    static func apply(_ player: NSObject) {
+    static func apply(_ player: NSObject,to post: NSObject) {
         let c = Model.shared.config
         if current !== player { restore(); current = player }
+        currentPost = post
         if c.speed == 1 { resetRate(); return }
         guard let value = number(player,"playbackRate")?.doubleValue, value.isFinite,
-              value > 0, abs(value-c.speed) > 0.0001 else { return }
+              (0.25...3).contains(value), abs(value-c.speed) > 0.0001 else { return }
         adjusting = true
         defer { adjusting = false }
         if JTPlaybackRate(player,c.speed) {
-            if original == nil { original = value }
+            // A native speed change since our previous write is now the
+            // user's baseline. Do not roll it back to a much older setting.
+            if original == nil || applied.map({ abs($0-value) > 0.0001 }) == true { original = value }
             applied = c.speed
         }
     }
@@ -74,7 +89,11 @@ enum Playback {
         defer { adjusting = false }
         _ = JTPlaybackRate(current,original)
     }
-    static func restore() { resetRate(); current = nil }
+    static func retire(_ player: NSObject?,from post: NSObject?) {
+        guard let player, player === current, currentPost === post else { return }
+        restore()
+    }
+    static func restore() { resetRate(); current = nil; currentPost = nil }
 }
 
 /// One lightweight timeline, connected only to the post's existing player.
@@ -93,6 +112,8 @@ private final class ProgressSlider: UIControl, JTDecoration {
     private weak var owner: NSObject?
     private var observer: Any?
     private var timer: Timer?
+    // Queued ticks from a previous attachment must not update a reused cell.
+    private var observationID = 0
     private var duration: Double = 0
     private var position: Double = 0
     private var target: Double?
@@ -141,16 +162,24 @@ private final class ProgressSlider: UIControl, JTDecoration {
 
     @objc private func observeTime() {
         guard timer == nil, observer == nil, window != nil, UIApplication.shared.applicationState == .active else { return }
+        let version = observationID
         if let player, let playerItem, player.currentItem === playerItem {
             observer = player.addPeriodicTimeObserver(forInterval:CMTime(value:1,timescale:4),queue:.main) { [weak self] value in
-                guard let self, let item = self.playerItem, self.player?.currentItem === item else { return }
-                self.display(value.seconds,duration:item.duration.seconds)
+                let elapsed = value.seconds
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.observationID == version else { return }
+                    guard let item = self.playerItem, self.player?.currentItem === item else { self.stop(); return }
+                    self.display(elapsed,duration:item.duration.seconds)
+                }
             }
             display(player.currentTime().seconds,duration:playerItem.duration.seconds)
         } else if native != nil || matches(owner,"AWEAwemeBaseViewController") {
             let clock = Timer(timeInterval:0.25,repeats:true) { [weak self] timer in
-                guard let self, self.window != nil, self.owner != nil else { timer.invalidate(); return }
-                self.tick()
+                guard self != nil else { timer.invalidate(); return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.observationID == version, self.timer != nil else { return }
+                    self.tick()
+                }
             }
             clock.tolerance = 0.06
             timer = clock
@@ -160,12 +189,14 @@ private final class ProgressSlider: UIControl, JTDecoration {
         }
     }
     @objc private func suspend() {
+        observationID &+= 1
         if let observer { player?.removeTimeObserver(observer) }
         observer = nil
         timer?.invalidate()
         timer = nil
         target = nil
         time.isHidden = true
+        isHidden = true
     }
     func stop() { suspend(); NotificationCenter.default.removeObserver(self) }
     deinit {
@@ -174,8 +205,9 @@ private final class ProgressSlider: UIControl, JTDecoration {
     }
 
     private func tick() {
-        guard target == nil, let post, obj(owner,"model") === post else { return }
-        if let model = obj(native,"model"), model !== post { isHidden = true; return }
+        guard window != nil, let post, obj(owner,"model") === post else { stop(); return }
+        if let model = obj(native,"model"), model !== post { stop(); return }
+        guard target == nil else { return }
         // AWEAwemeBaseViewController in 483034 also exposes playback time
         // when the protocol-typed videoController is a wrapper. durationS
         // provides seconds without guessing the units of the raw duration.
@@ -191,14 +223,22 @@ private final class ProgressSlider: UIControl, JTDecoration {
         display(seconds,duration:length)
     }
     private func canSeek(_ post: NSObject) -> Bool {
-        guard seekCapable, yes(post,"progressBarDraggable"), native != nil || player != nil else { return false }
+        guard seekCapable, Model.shared.config[.progress], let owner, owner === Host.instance.post,
+              obj(owner,"model") === post, yes(post,"progressBarDraggable") else { return false }
+        if let native {
+            // The same native player can be handed to the next cell between
+            // touch-down and release, before the old cell has been retired.
+            guard obj(native,"model") === post, (number(native,"duration")?.doubleValue ?? 0) > 0 else { return false }
+        } else {
+            guard let player, let playerItem, player.currentItem === playerItem else { return false }
+        }
         guard let manager = Playback.progress(for:post) else { return true }
         return !yes(manager,"isNotAllowSeek") && number(manager,"allowsDraggableProgressbar")?.boolValue != false
     }
     private func display(_ seconds: Double,duration: Double) {
         guard target == nil, window != nil, UIApplication.shared.applicationState == .active else { return }
-        guard let post, obj(owner,"model") === post,
-              duration.isFinite, duration > 0, seconds.isFinite else { isHidden = true; return }
+        guard let post, obj(owner,"model") === post else { stop(); return }
+        guard duration.isFinite, duration > 0, seconds.isFinite else { isHidden = true; return }
         if let manager = Playback.progress(for:post) {
             // TikTok can bring back its own timeline mid-playback. Leave its
             // gestures and visuals alone while it is actually on screen.
@@ -264,6 +304,7 @@ private final class ProgressSlider: UIControl, JTDecoration {
         return true
     }
     override func continueTracking(_ touch: UITouch,with event: UIEvent?) -> Bool {
+        guard let post, canSeek(post) else { cancelTracking(with:event); return false }
         let p = touch.location(in:self)
         if abs(p.y-startPoint.y) > 42 && abs(p.x-startPoint.x) < 14 {
             cancelTracking(with:event)
@@ -309,18 +350,21 @@ private final class BackgroundWatch: NSObject {
     weak var player: NSObject?
     weak var root: UIView?
     weak var post: NSObject?
+    weak var owner: NSObject?
     private var wasPlaying = false
 
     @objc func leaving() {
         wasPlaying = false
-        guard let player, let root, root.displayed, let post, obj(player,"model") === post,
-              obj(Host.instance.post,"model") === post, yes(player,"isBackgroundPlayEnabled") else { return }
+        guard Model.shared.config[.background], let player, player === Playback.current,
+              let root, root.displayed, let post, obj(player,"model") === post,
+              let owner, owner === Host.instance.post, obj(owner,"model") === post,
+              yes(player,"isBackgroundPlayEnabled") else { return }
         wasPlaying = yes(player,"isPlaying")
     }
     @objc func background() {
         defer { wasPlaying = false }
-        guard wasPlaying, let player, root?.window != nil, Model.shared.config[.background],
-              let post, obj(player,"model") === post, obj(Host.instance.post,"model") === post,
+        guard wasPlaying, let player, player === Playback.current, root?.window != nil, Model.shared.config[.background],
+              let owner, owner === Host.instance.post, let post, obj(player,"model") === post, obj(owner,"model") === post,
               yes(player,"isBackgroundPlayEnabled") else { return }
         JTBackground(player)
     }
@@ -328,9 +372,11 @@ private final class BackgroundWatch: NSObject {
 
 extension Effect {
     func attachPlayer(_ root: UIView,post: NSObject,attempt: Int = 0) {
-        guard let owner, obj(owner,"model") === post, root.displayed, !yes(post,"isLive"), !yes(post,"isAds"),
-              obj(post,"photoAlbum") == nil else { return }
         let c = Model.shared.config
+        // Will-display includes a preloaded neighbour during a partial swipe.
+        // Host sends settledPost again once that card actually takes over.
+        guard c.wantsPlayer, let owner, owner === Host.instance.post, obj(owner,"model") === post,
+              root.displayed, !yes(post,"isLive"), !yes(post,"isAds"), obj(post,"photoAlbum") == nil else { return }
         let native = [obj(owner,"videoController"),Playback.current].compactMap { $0 }
             .first { Playback.belongs($0,to:post,in:root) }
         let focus = c[.focusMode] && PostTools.focus
@@ -342,13 +388,14 @@ extension Effect {
             return
         }
         if let native {
-            Playback.apply(native)
-            rollback.append { [weak native] in if Playback.current === native { Playback.restore() } }
+            Playback.apply(native,to:post)
+            rollback.append { [weak native,weak post] in Playback.retire(native,from:post) }
             if c[.background], matches(native,"TTKMediaVideoPlayerController") {
                 let watch = BackgroundWatch()
                 watch.player = native
                 watch.root = root
                 watch.post = post
+                watch.owner = owner
                 NotificationCenter.default.addObserver(watch,selector:#selector(BackgroundWatch.leaving),
                     name:UIApplication.willResignActiveNotification,object:nil)
                 NotificationCenter.default.addObserver(watch,selector:#selector(BackgroundWatch.background),
@@ -388,16 +435,29 @@ extension Effect {
         if c[.pip], AVPictureInPictureController.isPictureInPictureSupported() {
             if let component = Playback.pipComponent, JTPictureInPicture(component,post,false) {
                 systemPiP(component,in:root,post:post)
-            } else if native == nil, let (surface,player) = av {
-                avPiP(surface,player:player,in:root)
             } else {
-                later(0.85) { [weak root,weak post] effect,owner in
-                    guard let root, let post, obj(owner,"model") === post, root.displayed,
-                          let component = Playback.pipComponent, JTPictureInPicture(component,post,false) else { return }
-                    effect.systemPiP(component,in:root,post:post)
+                // Only use AVKit for an independent AVPlayer surface. A native
+                // component for this post owns its own eligibility decision.
+                if native == nil, obj(Playback.pipComponent,"currentPlayingAweme") !== post,
+                   let (surface,player) = av, avPiP(surface,player:player,in:root,post:post) { return }
+                // Readiness can arrive well after the initial layout on a
+                // slow connection. Keep a weak subscription to the feed's
+                // existing ready event instead of extending a polling loop.
+                Playback.awaitingPiP = self
+                rollback.append { [weak self] in
+                    if Playback.awaitingPiP === self { Playback.awaitingPiP = nil }
                 }
+                later(0.85) { effect,_ in effect.connectPiP() }
             }
         }
+    }
+    fileprivate func connectPiP() {
+        guard Playback.awaitingPiP === self, Model.shared.config[.pip], let owner,
+              owner === Host.instance.post, let root = (owner as? UIViewController)?.viewIfLoaded, root.displayed,
+              let post = obj(owner,"model"), identity == string(post,"itemID"),
+              let component = Playback.pipComponent, JTPictureInPicture(component,post,false) else { return }
+        Playback.awaitingPiP = nil
+        systemPiP(component,in:root,post:post)
     }
     private func configureRate(_ rate: Float,player: AVPlayer,item: AVPlayerItem) {
         let old = player.rate
@@ -415,7 +475,8 @@ extension Effect {
             let version = revision
             let resume = player.observe(\.timeControlStatus,options:[.new]) { [weak self,weak item] player,_ in
                 DispatchQueue.main.async { [weak self,weak player,weak item] in
-                    guard let self, self.revision == version, self.owner != nil, let player, let item, player.currentItem === item,
+                    guard let self, self.revision == version, let owner = self.owner, owner === Host.instance.post,
+                          self.identity == string(obj(owner,"model"),"itemID"), let player, let item, player.currentItem === item,
                           player.timeControlStatus == .playing, player.rate > 0, player.rate != rate,
                           Float(Model.shared.config.speed) == rate else { return }
                     player.rate = rate
@@ -447,24 +508,35 @@ extension Effect {
     }
     private func systemPiP(_ component: NSObject,in root: UIView,post: NSObject) {
         let button = pipButton(in:root)
-        button.addAction(UIAction { [weak component,weak post,weak button] _ in
-            guard let post, let component, let button, button.displayed else { return }
-            if !JTPictureInPicture(component,post,true) {
+        button.addAction(UIAction { [weak component,weak post,weak button,weak owner = owner] _ in
+            guard let button, button.displayed, Model.shared.config[.pip] else { return }
+            let latest = Playback.pipComponent.flatMap { obj($0,"currentPlayingAweme") === post ? $0:nil }
+            guard let post, let owner, owner === Host.instance.post, obj(owner,"model") === post,
+                  let active = latest ?? component, JTPictureInPicture(active,post,true) else {
                 Notice.show(tr("PiP недоступен для этого ролика","PiP isn’t available for this video"),in:button)
+                return
             }
         },for:.touchUpInside)
     }
-    private func avPiP(_ surface: UIView,player: AVPlayer,in root: UIView) {
-        guard let layer = ([surface.layer]+(surface.layer.sublayers ?? [])).compactMap({$0 as? AVPlayerLayer}).first(where:{$0.player === player}),
-              let pip = AVPictureInPictureController(playerLayer:layer) else { return }
+    private func avPiP(_ surface: UIView,player: AVPlayer,in root: UIView,post: NSObject) -> Bool {
+        guard let item = player.currentItem,
+              let layer = ([surface.layer]+(surface.layer.sublayers ?? [])).compactMap({$0 as? AVPlayerLayer}).first(where:{$0.player === player}),
+              let pip = AVPictureInPictureController(playerLayer:layer) else { return false }
         let button = pipButton(in:root)
-        let observer = pip.observe(\.isPictureInPicturePossible,options:[.initial,.new]) { [weak button] object,_ in
-            DispatchQueue.main.async { button?.isHidden = !object.isPictureInPicturePossible }
+        button.isHidden = true
+        let observer = pip.observe(\.isPictureInPicturePossible,options:[.initial,.new]) { [weak button] _,change in
+            let possible = change.newValue == true
+            DispatchQueue.main.async { [weak button] in button?.isHidden = !possible }
         }
-        button.addAction(UIAction { _ in
+        button.addAction(UIAction { [weak owner = owner,weak post,weak button,weak player,weak item,weak layer] _ in
+            guard let button, button.displayed, Model.shared.config[.pip] else { return }
             if pip.isPictureInPictureActive { pip.stopPictureInPicture() }
-            else if pip.isPictureInPicturePossible { pip.startPictureInPicture() }
+            else if let owner, owner === Host.instance.post, let post, obj(owner,"model") === post,
+                    let item, let player, layer?.player === player, player.currentItem === item,
+                    pip.isPictureInPicturePossible { pip.startPictureInPicture() }
+            else { Notice.show(tr("PiP недоступен для этого ролика","PiP isn’t available for this video"),in:button) }
         },for:.touchUpInside)
         rollback.append { observer.invalidate(); if pip.isPictureInPictureActive { pip.stopPictureInPicture() } }
+        return true
     }
 }

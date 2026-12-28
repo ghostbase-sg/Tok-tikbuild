@@ -35,6 +35,7 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleShortVersionString</key><string>1.0.0</string>
 <key>CFBundleVersion</key><string>5</string>
 <key>MinimumOSVersion</key><string>15.0</string>
+<key>NSPhotoLibraryAddUsageDescription</key><string>Check local media exports in the CI simulator.</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
 <key>UIDeviceFamily</key><array><integer>1</integer></array>
 <key>UILaunchScreen</key><dict/>
@@ -57,41 +58,66 @@ echo "Testing $udid"
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"
 root="$(xcrun simctl get_app_container "$udid" "$id" data)/Documents"
+touch build/started
 report() {
   for image in "$root"/*.png; do
-    test ! -f "$image" || cp "$image" build/previews/
+    if test -f "$image" && test "$image" -nt build/started; then cp "$image" build/previews/; fi
   done
-  for file in build/record.err build/recover.err build/recover.out; do
-    test ! -s "$file" || tail -55 "$file"
+  for stage in ui record recover; do
+    for file in "build/$stage.err" "build/$stage.out"; do
+      if test -s "$file" && test "$file" -nt build/started; then tail -45 "$file"; fi
+    done
   done
 }
 trap report EXIT
-# Wait for scene activation before testing a stalled main queue. Keep only the
-# test process's own console output, with no simulator-wide log collection.
-xcrun simctl launch --stdout="$PWD/build/record.out" --stderr="$PWD/build/record.err" "$udid" "$id" --record
-for n in {1..125}; do
-  if test -f "$root/recorded.txt"; then break; fi
-  sleep 1
-done
-if ! grep -q '^PASS' "$root/recorded.txt"; then
-  tail -30 build/record.err
-  exit 1
+
+# Keep the independent UI and export checks observable even if the simulator
+# fails to start the diagnostic recorder. All stages must still pass.
+run_stage() {
+  local stage="$1" result="$root/$2" seconds="$3"
+  shift 3
+  echo "Simulator · $stage"
+  xcrun simctl launch --stdout="$PWD/build/$stage.out" --stderr="$PWD/build/$stage.err" "$udid" "$id" "--$stage" "$@"
+  while (( seconds > 0 )); do
+    if test -s "$result" && test "$result" -nt build/started; then
+      cat "$result"
+      echo
+      grep -q '^PASS' "$result" || return 1
+      xcrun simctl terminate "$udid" "$id"
+      return 0
+    fi
+    if test -s "build/$stage.err" && grep -Eq 'Fatal error:|Precondition failed|Assertion failed' "build/$stage.err"; then
+      echo "Simulator assertion failed during $stage"
+      return 1
+    fi
+    sleep 1
+    seconds=$((seconds - 1))
+  done
+  echo "Simulator timed out during $stage"
+  return 1
+}
+if [[ "${GITHUB_ACTIONS:-}" == "true" && "${RUNNER_ENVIRONMENT:-}" == "github-hosted" ]]; then
+  # Never write test media to a developer's personal simulator.
+  xcrun simctl privacy "$udid" grant photos-add "$id"
+  run_stage ui result.txt 300 --write-photos
+else
+  run_stage ui result.txt 300
 fi
-xcrun simctl terminate "$udid" "$id"
-xcrun simctl launch --stdout="$PWD/build/recover.out" --stderr="$PWD/build/recover.err" "$udid" "$id" --recover
-for n in {1..210}; do
-  if test -f "$root/result.txt"; then
-    cat "$root/result.txt"
-    echo
-    grep -q '^PASS' "$root/result.txt"
-    for name in light dark privacy messages player downloads downloadsEN comments overlays appearance confirmation feed preferences \
-                firstDownload firstDownloadEN quickDownload audioOnly compact compactDownloads largeText largeDownloads; do
-      test -s "$root/$name.png"
-    done
-    exit 0
-  fi
-  sleep 1
-done
-echo "Simulator timed out"
-tail -30 build/recover.err
-exit 1
+python3 - "$root" <<'PYTHON'
+import os, pathlib, re, sys
+source = pathlib.Path('Tests/Capture.swift').read_text().split('private var pages:',1)[1].split('func scene(',1)[0]
+names = re.findall(r'\("([A-Za-z0-9]+)",(?:nil|\.[A-Za-z]+),\.(?:light|dark),\.(?:ru|en)\)', source)
+if len(names) < 46 or len(names) != len(set(names)):
+    raise SystemExit("Expected distinct settings captures")
+for name in names:
+    p = pathlib.Path(sys.argv[1]) / (name + ".png")
+    if p.stat().st_mtime_ns <= os.stat("build/started").st_mtime_ns or p.stat().st_size < 15000:
+        raise SystemExit("Stale or incomplete capture: " + name)
+    with p.open('rb') as f:
+        if f.read(8) != b"\x89PNG\r\n\x1a\n":
+            raise SystemExit("Invalid capture: " + name)
+print(f"PASS · {len(names)} fresh screen captures")
+PYTHON
+# Only this isolated process's own console output is inspected.
+run_stage record recorded.txt 175
+run_stage recover recovered.txt 90

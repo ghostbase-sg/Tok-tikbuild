@@ -30,10 +30,52 @@ extension Settings {
     }
 }
 
+// Export and file callbacks can need a localized error outside the UI actor.
+// Keep just the resolved language under a lock, separate from the live model.
+private final class TextLanguage: @unchecked Sendable {
+    static let current = TextLanguage()
+    private let lock = NSLock()
+    private var russian = systemRussian
+    private static var systemRussian: Bool {
+        let primary = Locale.preferredLanguages.first ?? "en"
+        return primary == "ru" || primary.hasPrefix("ru-") || primary.hasPrefix("ru_")
+    }
+
+    @discardableResult
+    func update(_ choice: LocaleChoice) -> Bool {
+        let resolved = choice == .ru || (choice == .auto && Self.systemRussian)
+        lock.lock()
+        defer { lock.unlock() }
+        guard russian != resolved else { return false }
+        russian = resolved
+        return true
+    }
+
+    var isRussian: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return russian
+    }
+}
+
+enum VideoBackup: String, CaseIterable, Sendable { case ask, automatic, never }
+
+@MainActor
 final class Model: ObservableObject {
     static let shared = Model()
     private let defaults = UserDefaults.standard
     private let key = "sg.ghostbase.JerkTok.v1"
+    // Permission to share public links belongs to this installation. A
+    // third-party preset must never be able to grant it through import.
+    private static let consentKey = "sg.ghostbase.JerkTok.publicVideo.drummerDuck.v1"
+    @Published var videoBackup: VideoBackup {
+        didSet {
+            guard oldValue != videoBackup else { return }
+            if videoBackup == .ask { defaults.removeObject(forKey:Self.consentKey) }
+            else { defaults.set(videoBackup.rawValue,forKey:Self.consentKey) }
+            NotificationCenter.default.post(name:.jtVideoBackupChanged,object:nil)
+        }
+    }
     @Published private var stored: Settings
     var config: Settings {
         get { stored }
@@ -49,6 +91,7 @@ final class Model: ObservableObject {
                 return
             }
             defaults.set(data,forKey:key)
+            if oldValue.language != newValue.language { TextLanguage.current.update(newValue.language) }
             stored = newValue
             rules.update(newValue)
             var comparable = oldValue
@@ -58,15 +101,23 @@ final class Model: ObservableObject {
         }
     }
     private(set) var rules: FilterRules
-    var ru: Bool {
-        config.language == .ru || (config.language == .auto && (Locale.preferredLanguages.first ?? "").hasPrefix("ru"))
-    }
-    func t(_ ru: String,_ en: String) -> String { self.ru ? ru : en }
+    var ru: Bool { TextLanguage.current.isRussian }
     init() {
         var c = defaults.data(forKey:key).flatMap { try? Settings.decode($0) } ?? Settings()
         if !c[.remember] { c.speed = 1 }
         stored = c
         rules = FilterRules(c)
+        videoBackup = VideoBackup(rawValue:defaults.string(forKey:Self.consentKey) ?? "") ?? .ask
+        TextLanguage.current.update(c.language)
+        NotificationCenter.default.addObserver(self,selector:#selector(refreshLanguage),
+                                               name:NSLocale.currentLocaleDidChangeNotification,object:nil)
+    }
+    @objc nonisolated private func refreshLanguage() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.config.language == .auto, TextLanguage.current.update(.auto) else { return }
+            self.objectWillChange.send()
+            NotificationCenter.default.post(name:.jtChanged,object:nil)
+        }
     }
     func toggle(_ flag: Flag) -> Binding<Bool> {
         Binding(get:{self.config[flag]},set:{self.config[flag] = $0})
@@ -81,7 +132,7 @@ final class Model: ObservableObject {
     }
 }
 
-func tr(_ ru: String,_ en: String) -> String { Model.shared.t(ru,en) }
+func tr(_ ru: String,_ en: String) -> String { TextLanguage.current.isRussian ? ru : en }
 
 struct Payload: FileDocument {
     static var readableContentTypes: [UTType] { [.json] }
@@ -108,7 +159,10 @@ func readLocal(_ url: URL, max: Int) throws -> Data {
     return bytes
 }
 
-extension Notification.Name { static let jtChanged = Notification.Name("sg.ghostbase.JerkTok.settings") }
+extension Notification.Name {
+    static let jtChanged = Notification.Name("sg.ghostbase.JerkTok.settings")
+    static let jtVideoBackupChanged = Notification.Name("sg.ghostbase.JerkTok.videoBackupChanged")
+}
 
 @MainActor
 enum TypeScale {

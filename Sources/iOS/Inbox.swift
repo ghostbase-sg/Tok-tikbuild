@@ -12,9 +12,14 @@ private func token(_ components: String...) -> String {
     return String(decoding:code,as:UTF8.self)
 }
 
+// Reject placeholder IDs and separators before forming a compound cache key.
+private func isChatID(_ value: String) -> Bool {
+    !value.isEmpty && value != "0" && value != "-1" && !value.utf8.contains { $0 <= 0x20 || $0 == 0x7f }
+}
+
 private func threadID(_ conversation: NSObject?) -> String? {
     guard let user = string(conversation,"currentUserID"), let chat = string(conversation,"conversationID"),
-          user != "0", user != "-1", chat != "0", chat != "-1" else { return nil }
+          isChatID(user), isChatID(chat) else { return nil }
     return token(user,chat)
 }
 
@@ -143,9 +148,11 @@ final class ChatLock: NSObject {
     private final class InboxBinding {
         let scope: String
         let fingerprint: String
-        init(_ scope: String,id: String) {
+        weak var source: NSObject?
+        init(_ scope: String,id: String,source: NSObject) {
             self.scope = scope
             fingerprint = token(id)
+            self.source = source
         }
     }
     private static var bindings: NSMapTable<NSObject,InboxBinding>?
@@ -173,7 +180,7 @@ final class ChatLock: NSObject {
     private static func bindInbox(_ wrapper: NSObject?,scope: String) {
         guard any, let wrapper, matches(wrapper,"AWEIMMessageConversation"),
               let conversation = obj(wrapper,"con"), let id = string(wrapper,"conversationID"),
-              id != "0", id != "-1", string(conversation,"conversationID") == id,
+              isChatID(id), string(conversation,"conversationID") == id,
               threadID(wrapper) == scope else { return }
         if let user = string(conversation,"currentUserID"), token(user,id) != scope {
             bindings?.removeObject(forKey:conversation)
@@ -183,23 +190,29 @@ final class ChatLock: NSObject {
             bindings = NSMapTable<NSObject,InboxBinding>(keyOptions:[.weakMemory,.objectPointerPersonality],
                                                         valueOptions:.strongMemory)
         }
-        bindings?.setObject(InboxBinding(scope,id:id),forKey:conversation)
+        bindings?.setObject(InboxBinding(scope,id:id,source:wrapper),forKey:conversation)
     }
     private static func inboxScope(_ chat: NSObject) -> String? {
         guard matches(chat,"AWEIMChatModel"), let conversation = obj(chat,"conversation"),
-              let id = string(conversation,"conversationID"), id != "0", id != "-1" else { return nil }
+              let id = string(conversation,"conversationID"), isChatID(id) else { return nil }
         if let user = string(conversation,"currentUserID") {
-            guard user != "0", user != "-1" else { return nil }
+            guard isChatID(user) else { return nil }
             let scope = token(user,id)
             if any, let binding = bindings?.object(forKey:conversation), binding.scope != scope {
                 bindings?.removeObject(forKey:conversation)
             }
             return scope
         }
-        // Without any locks this ID is used only to coalesce a user-initiated
-        // read action. Never use an unscoped ID to make a protection decision.
-        if !any { return token("",id) }
+        // Some list models have no account ID. Coalesce only actions on that
+        // same object, never rows of another account with the same group ID.
+        // This fallback cannot be used to make a protection decision.
+        if !any { return token("",id,String(describing:ObjectIdentifier(conversation))) }
         guard let binding = bindings?.object(forKey:conversation) else { return nil }
+        if let source = binding.source,
+           obj(source,"con") !== conversation || threadID(source) != binding.scope {
+            bindings?.removeObject(forKey:conversation)
+            return nil
+        }
         guard binding.fingerprint == token(id) else {
             bindings?.removeObject(forKey:conversation)
             return nil
@@ -245,8 +258,9 @@ final class ChatLock: NSObject {
         guard let id = inboxScope(chat), !locks.contains(id) else { return nil }
         return id
     }
-    static func protectedPreview(_ chat: NSObject) -> Bool {
-        guard any, let id = inboxScope(chat) else { return false }
+    static func protectedPreview(_ chat: NSObject) -> Bool? {
+        guard any else { return false }
+        guard let id = inboxScope(chat) else { return nil }
         return locks.contains(id)
     }
     private static func session(_ id: String,in cell: UIView) -> ChatLock? {
@@ -399,18 +413,21 @@ final class ChatLock: NSObject {
             return
         }
         context = request
-        let identity = ObjectIdentifier(request)
+        // LocalAuthentication replies on a private queue. Keep both weak
+        // references isolated to the main actor and match the actual request
+        // even if the previous context was cancelled and its address reused.
+        let finish: @MainActor @Sendable (Bool) -> Void = { [weak self,weak request] ok in
+            guard let self, let request, self.context === request else { return }
+            self.context = nil
+            guard ok, UIApplication.shared.applicationState != .background else { return }
+            self.verified = locking
+            self.completeAuthentication()
+        }
         request.localizedFallbackTitle = ""
         request.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
             localizedReason:locking ? tr("Защитить этот диалог","Protect this conversation"):
-                tr("Доступ к этому диалогу","Access this conversation")) { [weak self] ok,_ in
-            DispatchQueue.main.async {
-                guard let self, self.context.map(ObjectIdentifier.init) == identity else { return }
-                self.context = nil
-                guard ok, UIApplication.shared.applicationState != .background else { return }
-                self.verified = locking
-                self.completeAuthentication()
-            }
+                tr("Доступ к этому диалогу","Access this conversation")) { ok,_ in
+            DispatchQueue.main.async { finish(ok) }
         }
     }
     @objc private func completeAuthentication() {
@@ -562,14 +579,14 @@ final class ChatLock: NSObject {
 extension Effect {
     private func localKeys(_ message: NSObject,_ thread: String) -> [String] {
         [string(message,"messageID"),string(message,"serverMessageID")].compactMap { $0 }
-            .filter { $0 != "0" && $0 != "-1" }.map { token(thread,$0) }
+            .filter(isChatID).map { token(thread,$0) }
     }
 
     // Both the controller and a cell's mutable model can be reused during a
     // deferred capture or a disk lookup. Recheck scope and message IDs; a
     // newly assigned server ID is fine if the original local ID is still here.
-    private func boundKeys(_ cell: UIView,message: NSObject,thread: String,expected: [String]) -> [String]? {
-        guard Model.shared.config[.keepText], cell.displayed, obj(cell,"message") === message,
+    func boundKeys(_ cell: UIView,message: NSObject,thread: String,expected: [String],requiring flag: Flag = .keepText) -> [String]? {
+        guard Model.shared.config[flag], cell.displayed, obj(cell,"message") === message,
               threadID(message) == thread, ChatLock.visible(thread,in:cell),
               number(message,"isDisappearingMessage")?.boolValue == false,
               number(message,"hasMessageExpiredOnServer")?.boolValue == false else { return nil }
@@ -630,8 +647,12 @@ extension Effect {
         guard safe, c[.keepText] || c[.voiceNotes],
               let thread = threadID(obj(cell,"conversation")), threadID(message) == thread,
               ChatLock.visible(thread,in:cell) else { return }
-        if c[.voiceNotes], !recalled, matches(cell,"AWEIMVoiceMessageCellView") {
-            voiceAction(cell,thread:thread,message:message,outgoing:outgoing,stamp:label)
+        if !recalled, matches(cell,"AWEIMVoiceMessageCellView") {
+            guard c[.voiceNotes] else { return }
+            let ids = localKeys(message,thread)
+            guard !ids.isEmpty else { return }
+            voiceAction(cell,thread:thread,message:message,ids:ids,outgoing:outgoing,stamp:label)
+            return
         }
         guard c[.keepText] else { return }
         let historyRevision = ChatLock.historyRevision
@@ -706,6 +727,34 @@ private struct InboxRead: Hashable {
     }
 }
 
+// One confirmation and one cancellable pass per visible inbox. Do not resume
+// a delayed bulk action after the app has left the foreground.
+@MainActor
+private final class InboxReadBatch: NSObject {
+    weak var button: UIButton?
+    weak var prompt: UIAlertController?
+    var operation: Task<Void,Never>?
+    private(set) var version: UInt64 = 0
+    init(_ button: UIButton) {
+        self.button = button
+        super.init()
+        NotificationCenter.default.addObserver(self,selector:#selector(cancel),
+            name:UIApplication.willResignActiveNotification,object:nil)
+    }
+    @objc func cancel() {
+        operation?.cancel()
+        if prompt?.presentingViewController != nil { prompt?.dismiss(animated:false) }
+        finish()
+    }
+    func finish() {
+        version &+= 1
+        operation = nil
+        prompt = nil
+        button?.isEnabled = true
+        button?.accessibilityValue = nil
+    }
+}
+
 extension Effect {
     // Explicit bulk action. Never fetch extra conversations or mark a newly arrived row.
     func readAll(_ section:NSObject,_ view:UIView) {
@@ -720,24 +769,31 @@ extension Effect {
         button.layer.cornerRadius = 22
         button.translatesAutoresizingMaskIntoConstraints = false
         install(button,in:view)
+        let batch = InboxReadBatch(button)
+        retained = batch
+        rollback.append { [weak batch] in batch?.cancel() }
         NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant:44),button.heightAnchor.constraint(equalTo:button.widthAnchor),
             button.trailingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.trailingAnchor,constant:-17),
             button.bottomAnchor.constraint(equalTo:view.safeAreaLayoutGuide.bottomAnchor,constant:-22)])
-        button.addAction(UIAction { [weak section,weak vm,weak view,weak self,weak button] _ in
-            guard let vm, let section, let self, let button, button.isEnabled, let view, button.superview === view,
-                  view.displayed, Model.shared.config[.markRead], UIApplication.shared.applicationState == .active,
+        button.addAction(UIAction { [weak section,weak vm,weak view,weak self,weak button,weak batch] _ in
+            guard let vm, let section, let self, let batch, let button, button.isEnabled, let view, button.superview === view,
+                  view.displayed, let window = view.window, window.isKeyWindow,
+                  (obj(section,"viewController") as? UIViewController)?.viewIfLoaded === view,
+                  Model.shared.config[.markRead], UIApplication.shared.applicationState == .active,
                   let presenter = Host.instance.top, !(presenter is UIAlertController),
-                  presenter.presentedViewController == nil, !presenter.isBeingDismissed,
+                  presenter.viewIfLoaded?.window === window, presenter.presentedViewController == nil, !presenter.isBeingDismissed,
                   obj(section,"viewModel") === vm else { return }
             let revision = self.revision
+            let version = batch.version
             let now = CACurrentMediaTime()
             InboxRead.sent = InboxRead.sent.filter { now-$0.value < 15 }
             var seen = Set<String>()
             var awaitingRefresh = false
-            let rows = (obj(vm,"chatModels") as? [NSObject] ?? []).compactMap { row -> (NSObject,InboxRead)? in
-                guard let key = InboxRead(row), seen.insert(key.chat).inserted else { return nil }
+            let rows = (obj(vm,"chatModels") as? [NSObject] ?? []).compactMap { row -> (NSObject,NSObject,InboxRead)? in
+                guard let key = InboxRead(row), let conversation = obj(row,"conversation"),
+                      seen.insert(key.chat).inserted else { return nil }
                 if InboxRead.sent[key] != nil { awaitingRefresh = true; return nil }
-                return (row,key)
+                return (row,conversation,key)
             }
             let empty = awaitingRefresh ? tr("Уже передано TikTok. Подождите обновления списка.","Already sent to TikTok. Wait for the list to refresh."):
                 tr("Нет доступных непрочитанных диалогов","No available unread chats")
@@ -747,23 +803,23 @@ extension Effect {
             if ChatLock.any { detail += tr(" Защищённые чаты пропускаются."," Locked chats are skipped.") }
             let alert = UIAlertController(title:title,message:detail.isEmpty ? nil:detail,preferredStyle:.alert)
             button.isEnabled = false
-            alert.addAction(UIAlertAction(title:rows.isEmpty ? "OK":tr("Отмена","Cancel"),style:.cancel) { [weak button] _ in
-                button?.isEnabled = true
+            batch.prompt = alert
+            alert.addAction(UIAlertAction(title:rows.isEmpty ? "OK":tr("Отмена","Cancel"),style:.cancel) { _ in
+                if batch.version == version { batch.finish() }
             })
-            self.rollback.append { [weak alert] in
-                if alert?.presentingViewController != nil { alert?.dismiss(animated:false) }
-            }
             if !rows.isEmpty {
                 alert.addAction(UIAlertAction(title:tr("Прочитать все","Mark all as read"),style:.default) { _ in
-                    guard self.revision == revision, button.superview === view, Model.shared.config[.markRead] else { return }
+                    guard batch.version == version, self.revision == revision, batch.operation == nil else { return }
+                    batch.prompt = nil
                     var completed = 0
-                    let operation = Task {
-                        defer { button.isEnabled = true; button.accessibilityValue = nil }
-                        for (row,key) in rows {
-                            guard !Task.isCancelled, revision == self.revision, Model.shared.config[.markRead],
-                                  button.superview === view, view.displayed,
+                    batch.operation = Task {
+                        defer { if batch.version == version { batch.finish() } }
+                        for (row,conversation,key) in rows {
+                            guard !Task.isCancelled, batch.version == version, revision == self.revision, Model.shared.config[.markRead],
+                                  button.superview === view, view.displayed, view.window === window, window.isKeyWindow,
+                                  (obj(section,"viewController") as? UIViewController)?.viewIfLoaded === view,
                                   obj(section,"viewModel") === vm, UIApplication.shared.applicationState == .active else { break }
-                            guard InboxRead.sent[key] == nil, InboxRead(row) == key,
+                            guard InboxRead.sent[key] == nil, obj(row,"conversation") === conversation, InboxRead(row) == key,
                                   let loaded = obj(vm,"chatModels") as? NSArray,
                                   loaded.indexOfObjectIdentical(to:row) != NSNotFound else { continue }
                             if !JTReadInboxRow(vm,row) { break }
@@ -772,14 +828,15 @@ extension Effect {
                             button.accessibilityValue = "\(completed) / \(rows.count)"
                             if completed < rows.count { try? await Task.sleep(nanoseconds:220_000_000) }
                         }
-                        if view.displayed, revision == self.revision {
+                        if !Task.isCancelled, view.displayed, revision == self.revision, batch.version == version,
+                           obj(section,"viewModel") === vm, view.window === window, window.isKeyWindow {
                             Notice.show(tr("Передано TikTok — \(completed) из \(rows.count)","Sent to TikTok · \(completed) of \(rows.count)"),in:view)
                         }
                     }
-                    self.rollback.append { operation.cancel() }
                 })
             }
             presenter.present(alert,animated:true)
+            if alert.presentingViewController == nil { batch.finish() }
         },for:.touchUpInside)
     }
 }

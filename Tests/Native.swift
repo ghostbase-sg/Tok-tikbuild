@@ -2,6 +2,7 @@
 // SwiftUI settings, media validators and AVFoundation exporter with local inputs.
 import UIKit
 import AVFoundation
+import Photos
 
 @MainActor
 enum NativeChecks {
@@ -68,10 +69,29 @@ enum NativeChecks {
             presented.dismiss(animated:false) { done.resume() }
         }
         precondition(vc.presentedViewController == nil)
+        // A regional tab can disappear and reappear. Editing the two
+        // remaining destinations must keep its slot and one way out.
+        let routes = TokTab.hidden(["Главная","Профиль"],among:["home","+","profile"])
+        precondition(routes == ["home"])
+        let order = TokTab.mergedOrder(["Профиль","Главная"],preserving:["home","shop","profile"])
+        precondition(order.map(TokTab.key) == ["profile","shop","home"])
+        Model.shared.videoBackup = .ask
+        let untrusted = Data(String(decoding:try! Settings().encode(),as:UTF8.self).dropLast().utf8)
+            + Data(",\"videoBackup\":\"automatic\"}".utf8)
+        Model.shared.config = try! Settings.decode(untrusted)
+        precondition(Model.shared.videoBackup == .ask)
+        let page = PublicVideo(postID:"123",shareLink:URL(string:"https://www.tiktok.com/@jt/video/123?utm_campaign=x#fragment")!,duration:5)!
+        let request = try! VideoLookup.request(page)
+        precondition(request.httpMethod == "POST" && !request.httpShouldHandleCookies && request.url?.query == nil)
+        let payload = try! JSONDecoder().decode([String:String].self,from:request.httpBody!)
+        precondition(payload == ["url":"https://www.tiktok.com/@jt/video/123"])
         for locale in [LocaleChoice.ru,.en] {
             var c = Settings()
             c.language = locale
             Model.shared.config = c
+            let expected = locale == .ru ? "Сохранить":"Save"
+            let translated = await Task.detached { tr("Сохранить","Save") }.value
+            precondition(translated == expected && Model.shared.ru == (locale == .ru))
             Model.shared.setPinned(.saveMedia,true)
             Model.shared.setPinned(.saveMedia,true)
             precondition(Model.shared.config.pinned == [.saveMedia])
@@ -100,6 +120,7 @@ enum NativeChecks {
             precondition(quick.hasPostMenu && quick.videoCopy == .clean && quick[.saveMedia] && quick[.quickSave])
             precondition(quick.pinned == [.saveMedia] && !quick[.saveAudio] && !quick[.saveImages])
             precondition(SearchEntry.find("no watermark").contains { $0.target(quick) == "videoCopy" })
+            precondition(SearchEntry.find("DrummerDuck").contains { $0.target(quick) == "videoBackup" })
             precondition(SearchEntry.find("faceid").contains { $0.flag == .lockChats })
             precondition(SearchEntry.find("cookie").contains { $0.section == .look })
             let flags = Set(Panel.allCases.flatMap(\.flags))
@@ -155,7 +176,7 @@ enum ExportChecks {
         let writer = try AVAudioFile(forWriting:file,settings:format.settings)
         try writer.write(from:samples)
     }
-    static func media() async throws {
+    static func media(writePhotos: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -172,6 +193,31 @@ enum ExportChecks {
             _ = try MediaFiles.inspect(image,kind:.video,limit:10_000_000)
             throw JTError.invalid
         } catch TransferError.unsupported {}
+        if writePhotos {
+            // Only the ephemeral CI simulator grants add-only access. No
+            // library enumeration, fetch, deletion or a read permission prompt.
+            guard PHPhotoLibrary.authorizationStatus(for:.addOnly) == .authorized else {
+                throw TransferError.noPermission
+            }
+            let second = root.appendingPathComponent("second.png")
+            let secondBytes = await MainActor.run {
+                UIGraphicsImageRenderer(size:CGSize(width:64,height:36)).pngData { ctx in
+                    UIColor.systemIndigo.setFill()
+                    ctx.fill(CGRect(x:0,y:0,width:64,height:36))
+                }
+            }
+            try secondBytes.write(to:second,options:.atomic)
+            let album = try await MediaFiles.nameExports([image,second])
+            guard album.count == 2, album[0].lastPathComponent.hasSuffix("-001.png"),
+                  album[1].lastPathComponent.hasSuffix("-002.png"),
+                  try Data(contentsOf:album[0]) == bytes,
+                  try Data(contentsOf:album[1]) == secondBytes else { throw JTError.invalid }
+            do {
+                try await MediaFiles.addToPhotos(album,video:false,stillCurrent:{ false })
+                throw JTError.invalid
+            } catch TransferError.itemChanged {}
+            try await MediaFiles.addToPhotos(album,video:false,stillCurrent:{ true })
+        }
         for (w,h) in [(900,1600),(1600,900)] {
             let folder = root.appendingPathComponent(String(w),isDirectory:true)
             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
@@ -194,6 +240,10 @@ enum ExportChecks {
                 _ = try await MediaFiles.render(file,size:.source,audio:true) { _ in }
                 throw JTError.invalid
             } catch TransferError.missingTrack {}
+            if writePhotos {
+                let ready = try await MediaFiles.nameExports([w < h ? smaller:original])
+                try await MediaFiles.addToPhotos(ready,video:true,stillCurrent:{ true })
+            }
         }
         let source = root.appendingPathComponent("silence.caf")
         try silence(at:source)

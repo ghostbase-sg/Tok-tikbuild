@@ -8,7 +8,11 @@ enum TabLayout {
     // The settings sheet can obscure the original root. Look for an existing bar
     // without forcing off-screen controllers to load or walking every feed cell.
     static func discover() -> UIView? {
-        if let current = Host.instance.tabs, current.window != nil { return current }
+        if let current = Host.instance.tabs, current.window != nil,
+           let buttons = obj(current,"buttons") as? [UIView], (2...8).contains(buttons.count) {
+            names = titles(buttons)
+            return current
+        }
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .filter { $0.activationState == .foregroundActive }.flatMap { $0.windows }
         guard let window = windows.first(where:{ $0.isKeyWindow }),
@@ -142,10 +146,11 @@ extension Effect {
         }
         if !pairs.isEmpty { TabLayout.topNames = TokTab.unique(pairs.map { $0.1 }) }
         let c = Model.shared.config
-        let remove = pairs.filter {
-            let key = TokTab.key($0.1)
-            return hidden.contains(key) || (key == "live" && c[.hideLive]) || (key == "search" && c[.hideSearch])
-        }
+        var requested = Array(hidden)
+        if c[.hideLive] { requested.append("live") }
+        if c[.hideSearch] { requested.append("search") }
+        let effective = TokTab.hidden(requested,among:pairs.map { $0.1 })
+        let remove = pairs.filter { effective.contains(TokTab.key($0.1)) }
         guard !remove.isEmpty, remove.count < pairs.count else { return }
         for (item,_) in remove {
             if let indicator = obj(control,"indicatorView") as? UIView, indicator.isDescendant(of:control),

@@ -22,6 +22,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         ("downloads",.media,.light,.ru), ("downloadsEN",.media,.dark,.en),
         ("firstDownload",.media,.light,.ru), ("firstDownloadEN",.media,.dark,.en),
         ("quickDownload",.media,.dark,.ru), ("audioOnly",.media,.light,.ru),
+        ("backup",.media,.light,.ru), ("backupEN",.media,.dark,.en),
         ("overlays",.overlays,.dark,.ru), ("player",.player,.light,.en),
         ("playerRU",.player,.dark,.ru), ("commentsRU",.discussion,.light,.ru),
         ("feedRU",.feed,.dark,.ru), ("links",.links,.light,.ru),
@@ -50,7 +51,17 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene:UIScene) {
         guard !started else { return }
         started = true
-        DispatchQueue.main.asyncAfter(deadline:.now()+1) { self.exerciseDiagnostics() }
+        DispatchQueue.main.asyncAfter(deadline:.now()+1) {
+            if ProcessInfo.processInfo.arguments.contains("--ui") {
+                guard let window = self.window else { fatalError("Missing simulator window") }
+                Task { @MainActor in
+                    await NativeChecks.settings(window)
+                    self.next()
+                }
+            } else {
+                self.exerciseDiagnostics()
+            }
+        }
     }
 
     private func checkSaveControl() {
@@ -95,7 +106,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                     }
                 }
             }
-        } else {
+        } else if ProcessInfo.processInfo.arguments.contains("--recover") {
             journal.snapshotForExport { saved in
                 let document = DiagnosticText(saved)
                 let export = String(decoding:document.bytes,as:UTF8.self)
@@ -106,11 +117,11 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                 else { fatalError("Recovery or private export failed") }
                 Task { @MainActor in
                     try! await NativeChecks.verifyChat()
-                    await NativeChecks.settings(window)
-                    self.next()
+                    let result = "PASS · chat recovery, deletion, suppression of late writes and diagnostic log recovery"
+                    try! result.write(to:self.directory.appendingPathComponent("recovered.txt"),atomically:true,encoding:.utf8)
                 }
             }
-        }
+        } else { fatalError("Missing simulator test stage") }
     }
     private func awaitSignals(_ required: [LoginJournal.Signal], remaining: Int, ready: @escaping () -> Void) {
         let journal = LoginJournal.shared
@@ -127,11 +138,14 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         guard let window else { return }
         guard !pages.isEmpty else {
             let path = directory.appendingPathComponent("result.txt")
+            Model.shared.videoBackup = .ask
+            Model.shared.config = Settings()
             Task.detached(priority:.userInitiated) {
                 let result = LocalKeychain.check()
                 let status: String
+                let photos = ProcessInfo.processInfo.arguments.contains("--write-photos")
                 do {
-                    try await ExportChecks.media()
+                    try await ExportChecks.media(writePhotos:photos)
                     guard case .success(privateGroup:true,prefixChanged:false) = result else { throw JTError.unavailable }
                     status = "PASS"
                 } catch {
@@ -139,8 +153,9 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                     try? fail.write(to:path,atomically:true,encoding:.utf8)
                     return
                 }
-                let report = "\(status) · settings row, RU/EN search, one-tap preference, pinned switches, chat recovery and erase after relaunch, log recovery\n\(status) · portrait and landscape exports, no upscaling, missing audio and M4A\nSimulator Keychain · \(result)"
-                try? report.write(to:path,atomically:true,encoding:.utf8)
+                let report = "\(status) · settings row, RU/EN search, one-tap preference, pinned switches\n\(status) · portrait and landscape exports, no upscaling, missing audio and M4A\nSimulator Keychain · \(result)"
+                let saved = photos ? "\nPASS · Photos add-only, ordered pair of images, original and resized video, stale post rejection":""
+                try? (report + saved).write(to:path,atomically:true,encoding:.utf8)
             }
             return
         }
@@ -172,9 +187,11 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         }
         if page == .player { config.speed = 1.25; config[.speedMenu] = true; config[.progress] = true }
         Model.shared.config = config
+        Model.shared.videoBackup = file == "backupEN" ? .automatic:.ask
         if file == "quickDownload" { Model.shared.enableCleanVideoShortcut() }
         window.overrideUserInterfaceStyle = theme
-        let target = ["avatars":"shape","tabs":"tabOrder","toolPosition":"videoButton"][file]
+        let target = ["avatars":"shape","tabs":"tabOrder","toolPosition":"videoButton",
+                      "backup":"videoBackup","backupEN":"videoBackup"][file]
         var surface: UIView = window
         if file.hasPrefix("compact") || file.hasPrefix("large") {
             // Same shipping settings hierarchy, hosted at a compact width or

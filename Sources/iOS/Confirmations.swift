@@ -148,7 +148,9 @@ enum Confirmations {
         let name = string(user,"uniqueIDForShow").map { "@"+account($0) }.flatMap { Recognition.isHandle($0) ? $0:nil }
         let decision = PendingDecision()
         decision.onCommit = { [weak source,weak window] in
-            guard let source, let window, source.viewIfLoaded?.window === window, !source.isBeingDismissed,
+            guard let source, let window, window.isKeyWindow, Host.instance.top === source,
+                  source.viewIfLoaded?.window === window, source.viewIfLoaded?.displayed == true,
+                  !source.isBeingDismissed, !source.isMovingFromParent,
                   source.presentedViewController == nil, Model.shared.config[flag] else { return }
             let currentItem = subject(sender,flag)
             guard currentItem === item, identity(currentItem,flag) == targetID, actionState(currentItem,flag) == state else {

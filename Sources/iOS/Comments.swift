@@ -13,7 +13,7 @@ enum Discussion {
         guard Model.shared.config[.expand], matches(footer,"AWESubCommentFooterView"),
               let info = obj(footer,"subCommentInfo"), !opened.contains(info), footer.displayed,
               yes(footer,"shouldExpandWhenTapped"), !yes(footer,"isLoading"),
-              !yes(info,"isLoading"), !yes(info,"hasLoadedMore"),
+              !yes(info,"isLoading"), !yes(info,"hasExpanded"), !yes(info,"hasLoadedMore"),
               let button = obj(footer,"expandView") as? UIView, button.displayed else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let when = max(now+(retries == 6 ? 0.18:0.32),nextAttempt)
@@ -24,7 +24,7 @@ enum Discussion {
             guard let info else { return }
             guard Model.shared.config[.expand], UIApplication.shared.applicationState == .active,
                   let footer, footer.displayed, obj(footer,"subCommentInfo") === info,
-                  !yes(info,"isLoading"), !yes(info,"hasLoadedMore"),
+                  !yes(info,"isLoading"), !yes(info,"hasExpanded"), !yes(info,"hasLoadedMore"),
                   let list = footer.ancestor(UITableView.self), let button = obj(footer,"expandView") as? UIView,
                   button.displayed else {
                 opened.remove(info)
@@ -138,7 +138,8 @@ private final class CommentAccessory: UIView, JTDecoration {
         } else if let frame = available(width:36) ?? available(width:26) {
             image = Self.glyph
             button.frame = frame
-        } else if let time = nativeTime, !time.isHidden, !time.bounds.isEmpty {
+        } else if let time = nativeTime, time.isDescendant(of:cell), !time.isHidden,
+                  !time.isUserInteractionEnabled, !time.bounds.isEmpty {
             // In dense layouts the existing timestamp remains readable. Only
             // this small non-button label receives the additional menu target.
             let rect = time.convert(time.bounds,to:self)
@@ -271,17 +272,19 @@ extension Effect {
         accessory.button.accessibilityValue = full
         let version = revision
         let resolve: () -> (NSObject,UIView)? = { [weak cell,weak self,weak item] in
-            guard self?.revision == version, let cell, cell.displayed, let item, obj(cell,"commentModel") === item else { return nil }
+            guard self?.revision == version, let cell, cell.displayed, let item,
+                  obj(cell,"commentModel") === item, !yes(item,"commentFolded") else { return nil }
             return (item,cell)
         }
+        let reopen = tr("Откройте меню комментария ещё раз","Reopen the comment menu")
         let make: Media.Action = { name,icon,body in
             UIAction(title:name,image:UIImage(systemName:icon)) { _ in
-                guard let (item,cell) = resolve() else { return }
+                guard let (item,cell) = resolve() else { Notice.show(reopen); return }
                 body(item,cell)
             }
         }
         let content = UIDeferredMenuElement.uncached { done in
-            guard let (item,cell) = resolve() else { done([]); return }
+            guard let (item,cell) = resolve() else { done([Media.disabled(reopen,icon:"arrow.clockwise")]); return }
             var options: [UIMenuElement] = []
             if canCopy {
                 options.append(make(tr("Скопировать текст","Copy text"),"doc.on.doc") { current,cell in
@@ -302,7 +305,10 @@ extension Effect {
                 for picture in DiscussionAttachment.attachments(in:cell,comment:item,forMenu:true) {
                     picture.addOptions(&options,allowSave:permitted,action:make)
                 }
-                if options.count == count { options.append(Media.disabled(tr("Изображение ещё не загружено","Image not loaded yet"),icon:"photo")) }
+                if options.count == count {
+                    if !permitted && !Model.shared.config[.blockMedia] { options.append(Media.disabled(Media.noPermission)) }
+                    else { options.append(Media.disabled(tr("Изображение ещё не загружено","Image not loaded yet"),icon:"photo")) }
+                }
             }
             if canMute, let author {
                 let muted = Model.shared.rules.muted.contains(account(author))

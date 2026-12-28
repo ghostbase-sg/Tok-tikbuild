@@ -3,7 +3,7 @@ import UIKit
 extension Effect {
     /// Offer the host's Save command only when that exact action belongs to the
     /// menu for the visible, non-disappearing message. No audio cache is read.
-    func voiceAction(_ cell: UIView,thread: String,message: NSObject,outgoing: Bool,stamp: UIView?) {
+    func voiceAction(_ cell: UIView,thread: String,message: NSObject,ids: [String],outgoing: Bool,stamp: UIView?) {
         guard let surface = (obj(cell,"displayBubbleView") ?? obj(cell,"mainBubbleView")) as? UIView, surface.displayed,
               surface.isDescendant(of:cell), JTVoiceSave(cell,false) else { return }
         let bounds = cell.bounds.insetBy(dx:4,dy:1)
@@ -42,8 +42,8 @@ extension Effect {
         let generation = revision
         button.addAction(UIAction { [weak self,weak button,weak cell,weak message] _ in
             guard let self, self.revision == generation, let cell, let message, let button, button.displayed,
-                  UIApplication.shared.applicationState == .active, Model.shared.config[.voiceNotes],
-                  ChatLock.visible(thread,in:cell), obj(cell,"message") === message else { return }
+                  button.isEnabled, button.superview === cell,
+                  self.boundKeys(cell,message:message,thread:thread,expected:ids,requiring:.voiceNotes) != nil else { return }
             guard JTVoiceSave(cell,true) else {
                 Notice.show(tr("TikTok больше не предлагает сохранение","Saving is no longer available in TikTok"),in:cell)
                 return

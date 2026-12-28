@@ -30,7 +30,14 @@ struct SearchEntry: Identifiable {
         var list = [SearchEntry]()
         for panel in Panel.allCases {
             list.append(SearchEntry(panel,nil,panel.label))
-            for f in panel.flags { list.append(SearchEntry(panel,f.rawValue,f.label,f.terms,flag:f)) }
+            for f in panel.flags {
+                var terms = f.terms
+                if panel == .confirm { terms += " подтверждать подтвердить спросить перед confirm ask before" }
+                if [.ads,.live,.shop,.accounts,.ai,.reposts].contains(f) {
+                    terms += " пропускать скрыть скрывать блокировать hide skip block"
+                }
+                list.append(SearchEntry(panel,f.rawValue,f.label,terms,flag:f))
+            }
             for g in panel.groups {
                 let more: String
                 switch g {
@@ -39,7 +46,8 @@ struct SearchEntry: Identifiable {
                 case .words,.commentWords: more = "словарь фильтр ключевые слова phrases filter keywords"
                 case .blockedImages: more = "черный список фото стикеров sticker blacklist photos"
                 case .topTabs: more = "скрыть для вас подписки друзья hiding for you following friends"
-                case .hiddenTabs,.tabOrder: more = "изменить порядок переместить нижние вкладки reorder dock bar"
+                case .hiddenTabs: more = "скрыть показать вернуть главная друзья профиль вкладки двумя пальцами hide show tabs profile friends two fingers"
+                case .tabOrder: more = "изменить порядок переместить нижние вкладки перестановка reorder dock bar"
                 case .tags: more = "хэштег hashtags keywords"
                 case .exceptions: more = "разрешить исключения friends reposts exceptions"
                 default: more = ""
@@ -62,11 +70,13 @@ struct SearchEntry: Identifiable {
         add(.media,"videoBest","Лучшая доступная копия","Best available copy","автовыбор автоматически запасной вариант auto fallback")
         add(.media,"videoStandard","Обычная копия","Standard copy","стандартная копия TikTok original version")
         add(.media,"videoQuality","Качество видео","Video quality","разрешение размер скачать исходник 720p 1080p resolution original quality")
+        add(.media,"videoBackup","Резервная загрузка через DrummerDuck","DrummerDuck video fallback","drummer duck резервный сервис лимиты согласие только tiktok автоматически спрашивать ссылка ip адрес видео без водяного знака external service backup automatic ask privacy limits link no watermark")
         add(.media,"saveTo","Место сохранения","Save destination","фото файлы поделиться photos files share downloads")
         add(.media,"videoButton","Кнопка на видео","Post button","позиция отступ высота слева справа position height")
         add(.player,"speed","Скорость воспроизведения","Playback speed","ускорение замедлить 3x 3х")
         add(.player,"progressWidth","Толщина шкалы времени","Seek bar thickness","толщина полосы progress width")
-        add(.prefs,"language","Язык приложения","App language","настройки русский английский russian english auto ru en")
+        add(.prefs,"language","Язык JerkTok","JerkTok language","язык приложения настройки русский английский app language russian english auto ru en")
+        add(.prefs,"pins","Быстрый доступ","Quick access","закрепить открепить закрепления булавка пин избранные настройки pin unpin pinned shortcuts favourites favorites")
         add(.prefs,"installation","Установка и вход","Installation and sign-in","диагностика журнал подпись связка ключей login keychain diagnostic log bundle")
         add(.prefs,"transfer","Импорт и экспорт","Import and export","перенос сохранить настройки восстановить json backup")
         add(.prefs,"reset","Сброс настроек","Reset settings","сбросить restore defaults")
@@ -101,7 +111,7 @@ struct SearchEntry: Identifiable {
         case .media:
             if key == "videoButton" || flag == .toolsOnLeft { return c.hasPostMenu ? key:Flag.saveMedia.rawValue }
             if key == "saveTo", !c.hasMedia { return Flag.saveMedia.rawValue }
-            if key == "videoQuality", !c[.saveMedia] { return Flag.saveMedia.rawValue }
+            if key == "videoQuality" || key == "videoBackup", !c[.saveMedia] { return Flag.saveMedia.rawValue }
             if !c.downloadsVisualMedia {
                 if key == "videoCopy" { return "videoShortcut" }
                 if key == "videoBest" || key == "videoStandard" || flag == .quickSave { return Flag.saveMedia.rawValue }
@@ -150,13 +160,16 @@ struct SearchResults: View {
                     ForEach(results) { hit in
                         if hit.id != results.first?.id { Divider().padding(.leading,35) }
                         let prerequisite = hit.prerequisite(model.config)
-                        NavigationLink { PanelScreen(panel:hit.section,target:hit.target(model.config)) } label: {
+                        NavigationLink {
+                            if hit.key == "pins" { PinSettings() }
+                            else { PanelScreen(panel:hit.section,match:hit) }
+                        } label: {
                             HStack(spacing:12) {
-                                Image(systemName:hit.section.icon).font(.system(size:17,weight:.medium))
+                                Image(systemName:hit.key == "pins" ? "pin":hit.section.icon).font(.system(size:17,weight:.medium))
                                     .frame(width:22).accessibilityHidden(true)
                                 VStack(alignment:.leading,spacing:4) {
                                     Text(hit.flag?.quickLabel ?? hit.label.text).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
-                                    if hit.key != nil {
+                                    if hit.key != nil && hit.key != "pins" {
                                         Text(hit.section.title).font(.footnote).foregroundColor(.secondary)
                                     }
                                     if let prerequisite {

@@ -1,5 +1,10 @@
 import SwiftUI
 
+private var profileAccessHint: String {
+    tr("Профиль скрыт. Чтобы снова открыть настройки JerkTok, коснитесь нижней панели двумя пальцами.",
+       "Profile is hidden. Tap the tab bar with two fingers to reopen JerkTok settings.")
+}
+
 struct DockControls: View {
     @ObservedObject var model = Model.shared
     @Environment(\.accessibilityReduceMotion) var reduced
@@ -19,6 +24,7 @@ struct DockControls: View {
         Card(tr("Нижняя панель","Tab bar")) {
             SettingLine(.dock,symbol:"rectangle.bottomthird.inset.filled")
             if c[.dock] {
+                let hidden = TokTab.hidden(c[.hiddenTabs],among:tabs)
                 DockPreview(names:tabs,config:preview).padding(.bottom,5)
                 NavigationLink { TabEditor(header:false,source:tabs) } label: {
                     SettingValue {
@@ -28,7 +34,6 @@ struct DockControls: View {
                         }
                     } value: {
                         HStack(spacing:9) {
-                            let hidden = Set(c[.hiddenTabs].map(TokTab.key))
                             let visible = tabs.filter { !hidden.contains(TokTab.key($0)) }
                             Text("\(visible.isEmpty ? tabs.count:visible.count) / \(tabs.count)")
                                 .font(.subheadline.monospacedDigit()).foregroundColor(TokPalette.detail)
@@ -38,6 +43,9 @@ struct DockControls: View {
                         .padding(.vertical,7).frame(minHeight:54).contentShape(Rectangle())
                 }.buttonStyle(RowPress())
                     .indexed(target == Group.hiddenTabs.rawValue ? Group.hiddenTabs.rawValue:Group.tabOrder.rawValue)
+                if hidden.contains("profile") {
+                    Note(profileAccessHint).padding(.bottom,13)
+                }
                 Divider()
                 TabIconPicker().indexed("tabIcons")
                 Divider()
@@ -70,7 +78,7 @@ struct DockControls: View {
         return tr("На этой версии iOS доступно системное размытие.","This iOS version uses the system blur effect.")
     }
     private func discover() {
-        if TabLayout.names.isEmpty { _ = TabLayout.discover() }
+        _ = TabLayout.discover()
         names = TabLayout.names
     }
     private func percent(_ value:Double) -> String { "\(Int((value*100).rounded()))%" }
@@ -178,7 +186,19 @@ private struct TabEditor: View {
     @State private var custom = ""
     @FocusState private var typing:Bool
     private var kind:Group { header ? .topTabs:.hiddenTabs }
-    private var hidden:Set<String> { Set(model.config[kind].map(TokTab.key)) }
+    private var known:[String] {
+        header && !TabLayout.topNames.isEmpty ? TabLayout.topNames:source
+    }
+    private var hidden:Set<String> { TokTab.hidden(model.config[kind],among:known) }
+    private var last:String? {
+        let off = hidden
+        let routes = Set(known.map(TokTab.key)).subtracting(off).subtracting(["+"])
+        return routes.count == 1 ? routes.first:nil
+    }
+    private var requested:[String] {
+        let off = hidden
+        return model.config[kind].filter { off.contains(TokTab.key($0)) }
+    }
     private var entries:[String] {
         let all = TokTab.unique(source+model.config[kind])
         if header { return all }
@@ -191,9 +211,12 @@ private struct TabEditor: View {
     }
     private var canAdd:Bool {
         let key = TokTab.key(custom)
-        return !key.isEmpty && key.count <= 100 && !hidden.contains(key) && model.config[kind].count < 500
+        return !key.isEmpty && key.count <= 100 && !hidden.contains(key) && key != last && requested.count < 500
     }
+    private var mode:Binding<EditMode> { .constant(header ? .inactive:.active) }
     var body: some View {
+        let off = hidden
+        let finalRoute = last
         List {
             if header {
                 Section {
@@ -214,46 +237,53 @@ private struct TabEditor: View {
                 Section {
                     DockPreview(names:source,config:model.config).listRowInsets(EdgeInsets())
                 } footer: {
-                    Text(tr("Перетаскивайте за полоски справа. Глаз скрывает и возвращает вкладку.",
-                            "Drag the handles to reorder. Tap an eye to hide or show a tab."))
+                    VStack(alignment:.leading,spacing:7) {
+                        Text(tr("Тяните за полоски справа, чтобы менять порядок. Нажмите на глаз, чтобы скрыть или вернуть вкладку.",
+                                "Drag the handles to reorder. Tap an eye to hide or show a tab."))
+                        if off.contains("profile") { Text(profileAccessHint).foregroundColor(.primary) }
+                    }
                 }
             }
             Section {
-                ForEach(entries,id:\.self) { raw in
-                    row(raw)
-                }.onMove(perform:header ? nil:move)
+                if header {
+                    ForEach(entries,id:\.self) { row($0,hidden:off,lastRoute:finalRoute) }
+                } else {
+                    ForEach(entries,id:\.self) { row($0,hidden:off,lastRoute:finalRoute) }
+                        .onMove { offsets,index in move(offsets,index) }
+                }
             } footer: {
                 Text(header
                      ? tr("Вкладки зависят от аккаунта и региона. Скрытие меняет только верхнюю панель.",
                           "Tabs vary by account and region. Hiding them affects only the feed header.")
-                     : tr("Оставьте хотя бы одну вкладку. Отключение нижней панели сохранит выбранный порядок.",
-                          "Keep at least one tab visible. Turning customization off preserves your order."))
+                     : tr("Оставьте хотя бы одну вкладку помимо кнопки «+». Порядок сохранится, даже если отключить настройку панели.",
+                          "Keep at least one tab besides Create. Turning customization off preserves your order."))
             }
             Section {
-                Button(tr("Восстановить исходный вид","Restore default layout")) {
+                Button(header ? tr("Показать все вкладки","Show all tabs"):
+                                tr("Сбросить порядок и видимость","Reset order and visibility")) {
                     var config = model.config
-                    config[kind] = []
-                    if !header { config[.tabOrder] = [] }
+                    config.lists.removeValue(forKey:kind.rawValue)
+                    if !header { config.lists.removeValue(forKey:Group.tabOrder.rawValue) }
                     model.config = config
                 }.frame(minHeight:44).buttonStyle(.borderless)
+                    .disabled(model.config[kind].isEmpty && (header || model.config[.tabOrder].isEmpty))
             }
         }.listStyle(.insetGrouped)
-            .environment(\.editMode,.constant(header ? .inactive:.active))
+            .environment(\.editMode,mode)
             .navigationTitle(header ? tr("Верхние вкладки","Feed tabs"):tr("Нижние вкладки","Bottom tabs"))
             .navigationBarTitleDisplayMode(.inline)
     }
-    private func row(_ raw:String) -> some View {
+    private func row(_ raw:String,hidden:Set<String>,lastRoute:String?) -> some View {
         let key = TokTab.key(raw)
         let off = hidden.contains(key)
-        let sourceKeys = source.map(TokTab.key)
-        let last = sourceKeys.contains(key) && !off && sourceKeys.filter { !hidden.contains($0) }.count <= 1
+        let last = key == lastRoute
         return HStack(spacing:11) {
             Image(systemName:TokTab.symbol(raw)).font(.system(size:18,weight:.medium)).frame(width:23)
-            Text(TokTab.title(raw)).tokFont(16,weight:485)
+            Text(TokTab.title(raw)).tokFont(16,weight:485).fixedSize(horizontal:false,vertical:true)
             Spacer(minLength:4)
             Button {
                 withAnimation(reduced ? nil:.easeInOut(duration:0.18)) {
-                    var list = model.config[kind]
+                    var list = requested
                     if off { list.removeAll { TokTab.key($0) == key } }
                     else { list.append(raw) }
                     model.config[kind] = list
@@ -271,12 +301,13 @@ private struct TabEditor: View {
     }
     private func move(_ source:IndexSet,_ destination:Int) {
         var values = entries
+        guard (0...values.count).contains(destination), source.allSatisfy(values.indices.contains) else { return }
         values.move(fromOffsets:source,toOffset:destination)
-        model.config[.tabOrder] = values
+        model.config[.tabOrder] = TokTab.mergedOrder(values,preserving:model.config[.tabOrder])
     }
     private func add() {
         guard canAdd else { return }
-        model.config[kind].append(custom.trimmingCharacters(in:.whitespacesAndNewlines))
+        model.config[kind] = requested + [custom.trimmingCharacters(in:.whitespacesAndNewlines)]
         custom = ""
         typing = false
     }

@@ -2,7 +2,7 @@ import UIKit
 import SwiftUI
 
 @MainActor
-final class Privacy: ObservableObject {
+final class Privacy: NSObject, ObservableObject {
     enum Status { case pending, off, busy, on, unavailable, combined }
     static let shared = Privacy()
     @Published private(set) var marks: [Flag:Status] = [:]
@@ -17,11 +17,33 @@ final class Privacy: ObservableObject {
     }
     private var navigation: Navigation?
     private var separatePages: Bool?
+    private weak var settingsRoot: UIViewController?
 
     func sync(_ config: Settings) {
         let selection = config.wantsPrivacy
         guard selection != previous else { return }
         previous = selection
+        let center = NotificationCenter.default
+        center.removeObserver(self,name:UIApplication.willResignActiveNotification,object:nil)
+        if !selection.isEmpty {
+            center.addObserver(self,selector:#selector(interrupted),name:UIApplication.willResignActiveNotification,object:nil)
+        }
+        resetStatus()
+    }
+    @objc private func interrupted() {
+        generation &+= 1
+        navigation = nil
+        if marks.values.contains(.busy) { marks = marks.mapValues { $0 == .busy ? .pending:$0 } }
+    }
+    // A fresh settings controller may belong to another account. Display
+    // confirmations and throttle repeated toggles only within the same visit.
+    func bindSettings() {
+        guard let screen = Host.instance.settingsController, settingsRoot !== screen else { return }
+        settingsRoot = screen
+        separatePages = nil
+        resetStatus()
+    }
+    private func resetStatus() {
         generation &+= 1
         navigation = nil
         if !marks.isEmpty { marks = [:] }
@@ -92,7 +114,10 @@ final class Privacy: ObservableObject {
         }
     }
 
-    static func visit(_ cell: UIView) { shared.review(cell,attempt:0) }
+    static func visit(_ cell: UIView) {
+        shared.bindSettings()
+        shared.review(cell,attempt:0)
+    }
     private func review(_ cell: UIView,attempt: Int) {
         let c = Model.shared.config
         guard c[.ghost], !c.wantsPrivacy.isEmpty, UIApplication.shared.applicationState == .active,
@@ -130,10 +155,11 @@ final class Privacy: ObservableObject {
     private func retry(_ cell: UIView,row: Row,attempt: Int,delay: Double) {
         let revision = generation
         let key = row.key
-        DispatchQueue.main.asyncAfter(deadline:.now()+delay) { [weak cell,weak model = row.model] in
+        DispatchQueue.main.asyncAfter(deadline:.now()+delay) { [weak cell,weak model = row.model,weak control = row.control,weak window = cell.window] in
             guard self.generation == revision else { return }
-            guard let cell, let model, UIApplication.shared.applicationState == .active,
-                  let current = Row(cell), current.model === model, current.key == key else {
+            guard let cell, let model, let control, let window, cell.window === window,
+                  UIApplication.shared.applicationState == .active,
+                  let current = Row(cell), current.control === control, current.model === model, current.key == key else {
                 if key.required.contains(where:{ self.marks[$0] == .busy }) { self.record(key,.pending) }
                 return
             }
@@ -174,6 +200,7 @@ final class Privacy: ObservableObject {
     // Continue only the user's most recent tap and only one level into the
     // same navigation stack. A missing, ambiguous or stale row is left alone.
     static func continueNavigation(_ page: UIViewController,_ list: UITableView) {
+        shared.bindSettings()
         let request = shared.navigation
         shared.navigation = nil
         guard let vm = obj(page,"viewModel"),
@@ -202,6 +229,7 @@ final class Privacy: ObservableObject {
                 !labels.isDisjoint(with:PrivacyControl.posts.sections) { shared.separatePages = true }
         guard let request, ProcessInfo.processInfo.systemUptime-request.started < 5,
               request.destination.requested(in:Model.shared.config), let prior = request.from,
+              Host.instance.settingsController === prior,
               let nav = page.navigationController, nav.viewControllers.dropLast().last === prior,
               nav.visibleViewController === page, page.presentedViewController == nil,
               let window = request.window, window.isKeyWindow, list.window === window,
@@ -230,6 +258,7 @@ final class Privacy: ObservableObject {
     // localized title again after dismissing our sheet, never hard-code indexes.
     static func navigate(_ key: PrivacyControl) {
         let host = Host.instance
+        shared.bindSettings()
         shared.navigation = nil
         let guide: String
         switch key {
@@ -239,16 +268,24 @@ final class Privacy: ObservableObject {
         case .posts: guide = tr("Откройте «Просмотры публикаций» или «Зрители»","Open Post views or Viewers")
         case .viewers: guide = tr("Откройте «Зрители» или «Просмотры»","Open Viewers or Views")
         }
-        guard let screen = host.settingsController, let presented = host.presented,
+        guard key.requested(in:Model.shared.config), UIApplication.shared.applicationState == .active,
+              let screen = host.settingsController, let presented = host.presented,
               let source = presented.presentingViewController, !presented.isBeingDismissed,
               source === screen || source === screen.navigationController || source === screen.parent,
-              screen.navigationController?.visibleViewController == nil || screen.navigationController?.visibleViewController === screen,
+              screen.navigationController?.visibleViewController == nil || screen.navigationController?.visibleViewController === screen ||
+                screen.navigationController?.visibleViewController === presented,
               let list = obj(screen,"collectionView") as? UICollectionView else {
             Notice.show(guide,in:host.presented?.viewIfLoaded)
             return
         }
+        let revision = shared.generation
         presented.dismiss(animated:true) { [weak screen,weak list] in
-            guard let screen, let list, list.displayed, list.window?.isKeyWindow == true else { Notice.show(guide); return }
+            guard shared.generation == revision, key.requested(in:Model.shared.config),
+                  UIApplication.shared.applicationState == .active, let screen, host.settingsController === screen,
+                  !screen.isBeingDismissed, !screen.isMovingFromParent, screen.presentedViewController == nil,
+                  screen.navigationController?.visibleViewController == nil || screen.navigationController?.visibleViewController === screen,
+                  let list, obj(screen,"collectionView") === list, list.displayed, list.window?.isKeyWindow == true,
+                  !list.isTracking, !list.isDecelerating else { return }
             let titles = items(screen,list)
             guard let path = key.destination(in:titles,includeParent:true), path.section < list.numberOfSections,
                   path.item < list.numberOfItems(inSection:path.section) else { Notice.show(guide,in:list); return }
@@ -271,6 +308,8 @@ final class Privacy: ObservableObject {
                 Notice.show(guide,in:list)
                 return
             }
+            guard shared.generation == revision, list.cellForItem(at:path) === cell, cell.displayed,
+                  obj(cell,"itemModel") === model, list.window?.isKeyWindow == true else { return }
             if let title = titles[path], PrivacyControl.privacyTitles.contains(title) {
                 shared.navigation = Navigation(destination:key,started:ProcessInfo.processInfo.systemUptime,
                                                from:screen,window:list.window)
@@ -374,7 +413,8 @@ struct PrivacyView: View {
                         "This mode doesn’t hide Story views, reposts, Friends feed views or typing. These switches have no per-person exceptions."))
                     .font(.footnote).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true).padding(.vertical,13)
             }
-        }.animation(reduceMotion ? nil:.easeInOut(duration:0.22),value:model.config.wantsPrivacy)
+        }.onAppear { status.bindSettings() }
+        .animation(reduceMotion ? nil:.easeInOut(duration:0.22),value:model.config.wantsPrivacy)
         .animation(reduceMotion ? nil:.easeInOut(duration:0.22),value:enabled)
     }
     private func destination(_ key: PrivacyControl,_ title: String,_ symbol: String) -> some View {

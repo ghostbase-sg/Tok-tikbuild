@@ -135,6 +135,8 @@ precondition(!indexed.hasLegacyArtwork && indexed.blockedArt == ["s-abc"])
 let raw = "https://v1.tiktokcdn.com/path?arg=%2F&x=3"
 let mirror = MediaSource([raw,raw,"http://example.org/a","https://v2.tiktokcdn.com/file"],kind:.video)!
 precondition(mirror.mirrors.count == 2 && mirror.mirrors.first!.absoluteString == raw)
+let originOnly = MediaSource(Array(repeating:"",count:24) + [raw],kind:.video)
+precondition(originOnly?.mirrors == [URL(string:raw)!])
 let ordinary = MediaSource(["https://v3.tiktokcdn.com/file"],kind:.video)!
 func variants(_ allowed: Bool?,_ restriction: Int?,_ blocked: Bool,_ clean: Bool?,_ mark: Bool?,_ audio: Bool?) -> VideoRenditions {
     let policy = PostPermission(allow:allowed,restriction:restriction,blocked:blocked,clean:clean,creatorMark:mark,audio:audio)
@@ -155,6 +157,49 @@ precondition(MediaSource.fileType(Array("....ftypheic".utf8),kind:.video) == nil
 precondition(MediaSource.fileType(Array("....ftypheic".utf8),kind:.image) == "heic")
 precondition(MediaSource.fileType(Array("<html>404 not found".utf8),kind:.image) == nil)
 print("PASS: Build 4 import, creator exceptions, duration boundaries, permission and rendition selection")
+
+// A public resolver can send many encodings of one post. Never confuse the
+// ordinary "download" entry or a different post with the selected clean file.
+func checkPublicVideo() throws {
+    let id = "7412345678901234567"
+    let link = "https://www.tiktok.com/@jt_example/video/\(id)"
+    let original = PublicVideo(postID:id,shareLink:URL(string:link+"?sender_id=123#share")!,duration:12)!
+    precondition(original.url.absoluteString == link)
+    for bad in ["https://vm.tiktok.com/x",link+"1",link+"/extra",
+                "https://www.tiktok.com.e.invalid/@jt_example/video/\(id)",
+                "https://www.tiktok.com/@jt_example/photo/\(id)"] {
+        precondition(PublicVideo(postID:id,shareLink:URL(string:bad)!,duration:12) == nil)
+    }
+    let first = "https://v1.tiktokcdn.com/video/one"
+    let second = "https://v2.tiktokcdn.com/video/one"
+    let small = "https://v1.tiktokcdn.com/video/low"
+    let wrong = "https://v1.tiktokcdn.com/video/ordinary"
+    func item(_ source: String, _ w: Int = 1080,_ h: Int = 1920) -> [String:Any] {
+        ["quality":"\(h)p","width":w,"height":h,"url":source,"mimeType":"video/mp4",
+         "container":"mp4","bitrate":2400000,"size":3600000]
+    }
+    var flagged = item("https://v1.tiktokcdn.com/video/marked",1440,2560)
+    flagged["watermark"] = true
+    let variants = [item(first),item(second),item(first),item(small,720,1280),flagged,item(wrong),
+                    ["quality":"download","url":wrong],item("https://unrelated.invalid/video/one")]
+    func payload(_ clip: Any,_ data: [[String:Any]],_ ms: Int = 12000) throws -> Data {
+        let media: [String:Any] = ["type":"video","durationMs":ms,"variants":data]
+        let post: [String:Any] = ["id":clip,"url":link,"source":"tiktok","media":[media]]
+        return try JSONSerialization.data(withJSONObject:["ok":true,"data":post])
+    }
+    let preferred = try original.choices(from:payload(id,variants),size:.source)
+    precondition(preferred.count == 2 && preferred[0].mirrors.map(\.absoluteString) == [first,second])
+    let capped = try original.choices(from:payload(id,variants),size:.hd720)
+    precondition(capped.first?.mirrors.first?.absoluteString == small)
+    rejects { _ = try original.choices(from:payload("7412345678901234566",variants),size:.source) }
+    rejects { _ = try original.choices(from:payload(UInt64(id)!,variants),size:.source) }
+    rejects { _ = try original.choices(from:payload(id,variants,32101),size:.source) }
+    rejects { _ = try original.choices(from:payload(id,[flagged]),size:.source) }
+    rejects { _ = try original.choices(from:payload(id,[item(first+"?watermark=1")]),size:.source) }
+    rejects { _ = try original.choices(from:Data(count:524289),size:.source) }
+}
+try checkPublicVideo()
+print("PASS: public URL minimization, carousel/ID rejection, clean variant selection and mirror grouping")
 
 let viewer = PrivacyControl.recognize("История просмотров",page:"Зрители",subtitle:nil)
 precondition(viewer == .viewers)

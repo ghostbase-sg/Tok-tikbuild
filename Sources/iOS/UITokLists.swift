@@ -32,8 +32,8 @@ extension Group {
                                     "Keep posts by these creators even if they match a filter.")
         case .exceptions: return tr("Репосты этих людей остаются в ленте. Другие фильтры по-прежнему работают.",
                                     "Keep reposts by these people. Other filters still apply.")
-        case .mutedCommenters: return tr("Скройте ответы этих пользователей только в JerkTok.",
-                                         "Hide responses from these people in JerkTok only.")
+        case .mutedCommenters: return tr("Комментарии этих пользователей будут скрыты только в JerkTok.",
+                                         "Hide these users’ comments in JerkTok only.")
         case .tags: return tr("Совпадение по целому хештегу. «#море» не скроет «#морепродукты».",
                               "Matches the entire hashtag. #sea won’t hide #seafood.")
         case .blockedImages: return tr("Откройте меню комментария, чтобы добавить стикер или фото. Смахните запись влево, чтобы вернуть изображение.",
@@ -81,6 +81,7 @@ struct EditList: View {
         return key.isEmpty ? values:values.filter { normal($0).contains(key) }
     }
     private var additions: [String] {
+        guard !entry.isEmpty, values.count < 500 else { return [] }
         var seen = Set(values.map { group.normalized($0) })
         let chunks = entry.prefix(32000).split { $0 == "," || $0.isNewline }
         let unique = chunks.compactMap { group.entry(String($0)) }.filter { seen.insert(normal($0)).inserted }
@@ -88,6 +89,7 @@ struct EditList: View {
     }
     var body: some View {
         let rows = filtered
+        let pending = additions.count
         List {
             if group != .blockedImages {
                 Section {
@@ -96,16 +98,16 @@ struct EditList: View {
                             .textInputAutocapitalization(.never).disableAutocorrection(true)
                             .submitLabel(.done).onSubmit(add)
                         Button(action:add) {
-                            if additions.count > 1 {
-                                Text("+\(additions.count)").font(.system(size:17,weight:.bold)).monospacedDigit().frame(minWidth:44,minHeight:44)
+                            if pending > 1 {
+                                Text("+\(pending)").font(.system(size:17,weight:.bold)).monospacedDigit().frame(minWidth:44,minHeight:44)
                             } else {
                                 Image(systemName:"plus.circle.fill").font(.system(size:22)).frame(width:44,height:44)
                             }
-                        }.buttonStyle(.borderless).accessibilityLabel(tr("Добавить","Add")).disabled(additions.isEmpty)
+                        }.buttonStyle(.borderless).accessibilityLabel(tr("Добавить","Add")).disabled(pending == 0)
                     }
                 } footer: {
                     VStack(alignment:.leading,spacing:4) {
-                        if !normal(entry).isEmpty && additions.isEmpty {
+                        if !normal(entry).isEmpty && pending == 0 {
                             Text(values.count >= 500 ? tr("Достигнут лимит в 500 записей","The 500-entry limit has been reached"):
                                 tr("Проверьте формат или повтор в списке.","Check the format or look for a duplicate."))
                                 .foregroundColor(.red)
@@ -180,6 +182,7 @@ struct EditList: View {
         }
         c[group] = values + pending
         model.config = c
+        guard model.config[group] == c[group] else { return }
         entry = ""
         filter = ""
         focused = true
@@ -236,8 +239,8 @@ struct DataSettings: View {
                     catch { importFailure = false; fileFailed = true }
                 }.disabled(reading)
             }.indexed("transfer")
-            Note(tr("В файл входят настройки и списки фильтров. История чатов и блокировки остаются на устройстве.",
-                    "The file includes preferences and filter lists. Chat history and chat locks stay on this device."))
+            Note(tr("В файл входят настройки и фильтры. История чатов, блокировки и выбор режима DrummerDuck остаются на устройстве.",
+                    "The file includes preferences and filters. Chat history, chat locks and your DrummerDuck choice stay on this device."))
             Card {
                 NavigationLink { Installation() } label: {
                     HStack(spacing:12) {
@@ -282,11 +285,14 @@ struct DataSettings: View {
         }
         .confirmationDialog(tr("Сбросить настройки JerkTok?","Reset JerkTok settings?"),
                             isPresented:$reset,titleVisibility:.visible) {
-            Button(tr("Сбросить","Reset"),role:.destructive) { apply(Settings()) }
+            Button(tr("Сбросить","Reset"),role:.destructive) {
+                model.videoBackup = .ask
+                apply(Settings())
+            }
             Button(tr("Отмена","Cancel"),role:.cancel) {}
         } message: {
-            Text(tr("Фильтры и оформление вернутся к исходным. Локальная история и блокировки чатов сохранятся. Настройки аккаунта TikTok останутся прежними.",
-                    "Filters and appearance return to defaults. Local history, chat locks and TikTok account settings stay as they are."))
+            Text(tr("Настройки вернутся к исходным. Для DrummerDuck снова потребуется согласие перед каждой загрузкой. История, блокировки чатов и настройки аккаунта TikTok сохранятся.",
+                    "Preferences return to defaults. JerkTok will ask before each DrummerDuck request. Chat history, chat locks and TikTok account settings stay as they are."))
         }
         .alert(tr("Не удалось обработать файл","Couldn’t process file"),isPresented:$fileFailed) {
             Button("OK") {}

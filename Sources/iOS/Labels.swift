@@ -204,7 +204,7 @@ extension Panel {
         default: return []
         }
     }
-    @ViewBuilder func page() -> some View {
+    @MainActor @ViewBuilder func page() -> some View {
         switch self {
         case .look: AppearanceView()
         case .prefs: DataSettings()

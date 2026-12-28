@@ -10,26 +10,40 @@ final class MediaDownload: NSObject, URLSessionDownloadDelegate, @unchecked Send
     private let file: String
     private let kind: MediaSource.Kind
     private let limit: Int
+    private let backup: Bool
+    private weak var checkedResponse: HTTPURLResponse?
     private let report: @MainActor @Sendable (Int64,Int64) -> Void
     private var completion: CheckedContinuation<Output,Error>?
     private var result: Result<Output,Error>?
     private var lastUpdate: TimeInterval = 0
     private var cancelled = false
     private var redirects = 0
+    // Read only after start() returns or throws. The serial delegate queue
+    // publishes this value before resuming the continuation, including on
+    // malformed files and partial responses.
+    private(set) var completedBytes = 0
 
-    init(folder: URL,index: Int,kind: MediaSource.Kind,limit: Int,
+    init(folder: URL,index: Int,kind: MediaSource.Kind,limit: Int,backup: Bool = false,
          report: @escaping @MainActor @Sendable (Int64,Int64) -> Void) {
         self.folder = folder
         self.file = String(format:"TikTok-%03d",index+1)
         self.kind = kind
         self.limit = min(limit,kind == .image ? MediaFiles.maxImageSize:limit)
+        self.backup = backup && kind == .video
         self.report = report
     }
+
+    private func allowed(_ url: URL) -> Bool {
+        backup ? PublicVideo.file(url.absoluteString) == url : MyPost.allowed(url)
+    }
+
     func start(_ url: URL,in session: URLSession) async throws -> Output {
         try Task.checkCancellation()
-        guard MyPost.allowed(url) else { throw TransferError.fileExpired }
+        guard allowed(url) else { throw TransferError.denied }
         guard limit > 12 else { throw JTError.tooLarge }
-        let task = session.downloadTask(with:url)
+        let request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,
+                                 timeoutInterval:session.configuration.timeoutIntervalForRequest)
+        let task = session.downloadTask(with:request)
         task.delegate = self
         let queue = session.delegateQueue
         return try await withTaskCancellationHandler(operation:{
@@ -51,21 +65,38 @@ final class MediaDownload: NSObject, URLSessionDownloadDelegate, @unchecked Send
     func urlSession(_ session: URLSession,task: URLSessionTask,willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,completionHandler: @escaping (URLRequest?) -> Void) {
         redirects += 1
-        guard !cancelled, redirects <= 6, let url = request.url, MyPost.allowed(url) else { completionHandler(nil); return }
-        completionHandler(URLRequest(url:url))
+        checkedResponse = nil
+        guard !cancelled, result == nil else { completionHandler(nil); return }
+        guard let url = request.url, allowed(url) else {
+            result = .failure(TransferError.denied)
+            completionHandler(nil)
+            return
+        }
+        guard redirects <= 6 else { completionHandler(nil); return }
+        completionHandler(URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,
+                                     timeoutInterval:session.configuration.timeoutIntervalForRequest))
     }
 
-    private func acceptable(_ task: URLSessionDownloadTask) -> Bool {
-        guard let response = task.response as? HTTPURLResponse, response.statusCode == 200,
-              let url = response.url, MyPost.allowed(url) else { return false }
-        return true
+    private func refusal(_ task: URLSessionDownloadTask) -> TransferError? {
+        guard let response = task.response as? HTTPURLResponse else { return .fileExpired }
+        // HTTPURLResponse is immutable. Do not parse a long video URL again
+        // for every chunk in the same response.
+        if response === checkedResponse { return nil }
+        guard let url = response.url, allowed(url) else { return .denied }
+        switch response.statusCode {
+        case 200: checkedResponse = response; return nil
+        case 401,403,407,451: return .denied
+        case 429: return .limited
+        default: return .fileExpired
+        }
     }
 
     func urlSession(_ session: URLSession,downloadTask task: URLSessionDownloadTask,
                     didWriteData written: Int64,totalBytesWritten bytes: Int64,totalBytesExpectedToWrite expected: Int64) {
         guard !cancelled, result == nil else { return }
-        guard acceptable(task) else {
-            result = .failure(TransferError.fileExpired)
+        completedBytes = max(completedBytes,Int(bytes))
+        if let error = refusal(task) {
+            result = .failure(error)
             task.cancel()
             return
         }
@@ -84,7 +115,7 @@ final class MediaDownload: NSObject, URLSessionDownloadDelegate, @unchecked Send
                     didFinishDownloadingTo location: URL) {
         guard !cancelled, result == nil else { return }
         result = Result {
-            guard acceptable(task) else { throw TransferError.fileExpired }
+            if let error = refusal(task) { throw error }
             let (ext,size) = try MediaFiles.inspect(location,kind:kind,limit:limit)
             let destination = folder.appendingPathComponent(file).appendingPathExtension(ext)
             let fm = FileManager.default
@@ -102,8 +133,14 @@ final class MediaDownload: NSObject, URLSessionDownloadDelegate, @unchecked Send
     func urlSession(_ session: URLSession,task: URLSessionTask,didCompleteWithError error: Error?) {
         guard let completion else { return }
         self.completion = nil
+        completedBytes = max(completedBytes,Int(task.countOfBytesReceived))
         if cancelled { completion.resume(throwing:CancellationError()); return }
         if case .failure(let failure) = result { completion.resume(throwing:failure); return }
+        if let download = task as? URLSessionDownloadTask, let refusal = refusal(download),
+           refusal == .denied || refusal == .limited {
+            completion.resume(throwing:refusal)
+            return
+        }
         if let error {
             if case .success(let output) = result { try? FileManager.default.removeItem(at:output.url) }
             completion.resume(throwing:error)

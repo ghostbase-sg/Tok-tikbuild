@@ -11,6 +11,36 @@ struct DiscussionAttachment {
     let key: String?
     let image: UIImage?
     let source: MediaSource?
+    // TikTok can update a comment's attachments in place. The outer cell and
+    // its commentModel alone are insufficient to identify a thumbnail.
+    private struct Reference {
+        enum Slot { case sticker, album(Int), detail, preview }
+        let slot: Slot
+        weak var item: NSObject?
+
+        @MainActor
+        func matches(_ comment: NSObject,cell: UIView,box: UIView) -> Bool {
+            guard let item, box.isDescendant(of:cell), box.displayed,
+                  obj(cell,"commentModel") === comment, !yes(comment,"commentFolded") else { return false }
+            switch slot {
+            case .sticker:
+                return obj(comment,"stickerData") === item
+            case .album(let index):
+                guard let list = obj(comment,"imageList") as? NSArray, index < list.count,
+                      (list[index] as? NSObject) === item else { return false }
+                if list.count > 1, let panel = loaded(cell,"ttk_loadedMultiPhotoPanelView","multiPhotoPanelView") {
+                    return JTCommentThumbnail(panel,index) === box
+                }
+                return true
+            case .detail:
+                guard let preview = singlePhoto(in:cell,comment:comment) else { return false }
+                return preview.data === item && preview.box === box
+            case .preview:
+                return preview(box) === item
+            }
+        }
+    }
+    private let reference: Reference
 
     private static let imageKeys = NSMapTable<UIImage,NSString>(keyOptions:[.weakMemory,.objectPointerPersonality],
                                                               valueOptions:.strongMemory)
@@ -96,15 +126,16 @@ struct DiscussionAttachment {
             let image = preview(box)
             let id = key(string(sticker,"stickerID").flatMap { $0 == "0" || $0.isEmpty ? nil:"s-"+digest("sticker|" + $0) },image)
             values.append(Self(box:box,title:tr("Стикер","Sticker"),icon:"face.smiling",key:id,image:image,
-                               source:wantsSource ? stickerSource(sticker):nil))
+                               source:wantsSource ? stickerSource(sticker):nil,reference:Reference(slot:.sticker,item:sticker)))
         }
         var photos = obj(comment,"imageList") as? [NSObject] ?? []
+        let fromAlbum = !photos.isEmpty
         let panel = loaded(cell,"ttk_loadedMultiPhotoPanelView","multiPhotoPanelView")
         let single = singlePhoto(in:cell,comment:comment)
         if photos.isEmpty, let data = single?.data { photos = [data] }
         if photos.isEmpty, let box = single?.box, let image = preview(box) {
             values.append(Self(box:box,title:tr("Фото","Photo"),icon:"photo",
-                               key:key(nil,image),image:image,source:nil))
+                               key:key(nil,image),image:image,source:nil,reference:Reference(slot:.preview,item:image)))
         }
         for (i,model) in photos.prefix(100).enumerated() {
             let box: UIView?
@@ -119,7 +150,8 @@ struct DiscussionAttachment {
             let id = key(mediaKey(original) ?? mediaKey(crop),image)
             let title = photos.count == 1 ? tr("Фото","Photo"):tr("Фото \(i+1)","Photo \(i+1)")
             let source = wantsSource ? Media.source(original) ?? Media.source(crop):nil
-            values.append(Self(box:box,title:title,icon:"photo",key:id,image:image,source:source))
+            let reference = Reference(slot:fromAlbum ? .album(i):.detail,item:model)
+            values.append(Self(box:box,title:title,icon:"photo",key:id,image:image,source:source,reference:reference))
         }
         return values
     }
@@ -142,15 +174,15 @@ struct DiscussionAttachment {
     func addOptions(_ options: inout [UIMenuElement],allowSave: Bool,action: Media.Action) {
         let c = Model.shared.config
         var entries = [UIMenuElement]()
+        let stale = tr("Изображение изменилось. Откройте меню заново.","The image changed. Reopen the menu.")
         if c[.saveImages], allowSave, source != nil || image != nil {
             let label = source != nil ? tr("Сохранить","Save"):tr("Сохранить превью","Save preview")
             entries.append(action(label,"arrow.down.circle") { comment,cell in
-                let current: Media.Validity = { [weak cell,weak comment,weak box] in
-                    guard let cell, let comment, let box, box.isDescendant(of:cell), box.displayed,
-                          obj(cell,"commentModel") === comment, !yes(comment,"commentFolded") else { return false }
+                let current: Media.Validity = { [weak cell,weak comment,weak box,reference] in
+                    guard let cell, let comment, let box, reference.matches(comment,cell:cell,box:box) else { return false }
                     return yes(comment,"allowDownloadPhoto") && Model.shared.config[.saveImages]
                 }
-                guard current() else { return }
+                guard current() else { Notice.show(stale,in:cell); return }
                 if let source { Transfer.start([source],from:cell,stillCurrent:current) }
                 else if let image { Transfer.image(image,from:cell,stillCurrent:current) }
             })
@@ -158,8 +190,9 @@ struct DiscussionAttachment {
         if c[.blockMedia], let key {
             let blocked = c[.blockedImages].contains(key)
             let label = blocked ? tr("Убрать из скрытых","Unblock"):tr("Скрывать в комментариях","Block in comments")
-            entries.append(action(label,blocked ? "eye":"eye.slash") { _,cell in
+            entries.append(action(label,blocked ? "eye":"eye.slash") { comment,cell in
                 guard Model.shared.config[.blockMedia] else { return }
+                guard let box, reference.matches(comment,cell:cell,box:box) else { Notice.show(stale,in:cell); return }
                 if blocked {
                     Self.unblock(key)
                     Notice.show(tr("Изображение снова видно","Image unblocked"),in:cell)
