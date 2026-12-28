@@ -111,7 +111,7 @@ private struct OverlayPreview: View {
             Button {
                 withAnimation(reduced ? nil:.easeInOut(duration:0.18)) { cleared.toggle() }
             } label: {
-                Label(cleared ? tr("Вернуть","Restore"):tr("Чистый экран","Clear display"),
+                Label(cleared ? tr("Вернуть в превью","Restore preview"):tr("Очистить превью","Clear preview"),
                       systemImage:cleared ? "eye":"eye.slash")
                     .font(.caption.weight(.medium)).foregroundColor(.white).padding(.horizontal,11).frame(height:31)
                     .background(.black.opacity(0.45),in:Capsule()).frame(minHeight:44)
@@ -135,29 +135,46 @@ struct OverlaySettings: View {
     var body: some View {
         let c = model.config
         SettingsPage {
-            OverlayPreview(settings:c)
+            OverlayPreview(settings:c).dynamicTypeSize(...DynamicTypeSize.xLarge)
             Card {
                 SettingLine(.focusMode,symbol:"eye.slash",hint:tr("Добавить действие в меню ролика. Коснитесь глаза на видео, чтобы вернуть интерфейс.",
                                                                 "Add this action to the video menu. Tap the eye to bring the controls back."))
             }
             Card(tr("Видимость в ленте","Visibility in the feed")) {
-                HStack(spacing:0) {
-                    Text(tr("Показывать","Show")).frame(maxWidth:.infinity,alignment:.leading)
-                    Text(tr("Кнопка","Button")).frame(width:72)
-                    Text(tr("Число","Count")).frame(width:72)
-                }.font(.caption.weight(.medium)).foregroundColor(.secondary).padding(.vertical,12)
-                ForEach(OverlayAction.all) { item in
-                    Divider()
+                if !size.isAccessibilitySize {
                     HStack(spacing:0) {
-                        HStack(spacing:9) {
-                            if !size.isAccessibilitySize {
-                                Image(systemName:item.icon).font(.system(size:16)).frame(width:19)
+                        Text(tr("Показывать","Show")).frame(maxWidth:.infinity,alignment:.leading)
+                        Text(tr("Кнопка","Button")).frame(width:72)
+                        Text(tr("Число","Count")).frame(width:72)
+                    }.font(.caption.weight(.medium)).foregroundColor(.secondary).padding(.vertical,12)
+                }
+                ForEach(OverlayAction.all) { item in
+                    if !size.isAccessibilitySize || item.id != OverlayAction.all.first?.id { Divider() }
+                    if size.isAccessibilitySize {
+                        VStack(alignment:.leading,spacing:6) {
+                            Text(item.name.text).font(.subheadline.weight(.semibold))
+                                .fixedSize(horizontal:false,vertical:true).accessibilityAddTraits(.isHeader)
+                            HStack {
+                                Text(tr("Кнопка","Button")).font(.footnote)
+                                Spacer()
+                                eye(item.hidden)
                             }
-                            Text(item.name.text).font(.subheadline.weight(.medium)).fixedSize(horizontal:false,vertical:true)
-                        }.frame(maxWidth:.infinity,alignment:.leading)
-                        eye(item.hidden)
-                        eye(item.counter)
-                    }.padding(.vertical,3)
+                            HStack {
+                                Text(tr("Число","Count")).font(.footnote)
+                                Spacer()
+                                eye(item.counter)
+                            }
+                        }.padding(.vertical,12)
+                    } else {
+                        HStack(spacing:0) {
+                            HStack(spacing:9) {
+                                Image(systemName:item.icon).font(.system(size:16)).frame(width:19)
+                                Text(item.name.text).font(.subheadline.weight(.medium)).fixedSize(horizontal:false,vertical:true)
+                            }.frame(maxWidth:.infinity,alignment:.leading)
+                            eye(item.hidden)
+                            eye(item.counter)
+                        }.padding(.vertical,3)
+                    }
                 }
             }
             Card(tr("Скрыть текст","Hide text")) { Switches([.author,.description,.music,.hideLocation]) }
@@ -182,8 +199,11 @@ struct OverlaySettings: View {
                 .background(hidden ? Color.secondary.opacity(0.07):model.config.readableTint.opacity(0.14),in:Capsule())
                 .frame(width:72,height:44).contentShape(Rectangle())
         }.buttonStyle(RowPress())
+            .accessibilityIdentifier("JerkTok.setting."+flag.rawValue)
             .accessibilityLabel(flag.title)
             .accessibilityValue(hidden ? tr("Скрыто","Hidden"):tr("Видно","Visible"))
+            .accessibilityHint(hidden ? tr("Показать","Show"):tr("Скрыть","Hide"))
+            .modifier(PinAction(flag:flag))
             .indexed(flag.rawValue)
     }
 }

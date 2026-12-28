@@ -1,5 +1,34 @@
 import UIKit
 
+extension TabIcons {
+    var title:String {
+        switch self {
+        case .original: return tr("Оригинал","Original")
+        case .outline: return tr("Контур","Outline")
+        case .solid: return tr("Заливка","Solid")
+        }
+    }
+
+    func symbol(_ raw:String) -> String? {
+        guard self != .original else { return nil }
+        let name:String
+        switch TokTab.key(raw) {
+        case "home": name = "house"
+        case "friends": name = "person.2"
+        case "inbox": name = "tray"
+        case "profile": name = "person.crop.circle"
+        case "shop": name = "bag"
+        case "explore": name = "safari"
+        case "following","subscriptions": name = "person.2.circle"
+        case "for you": name = "play.rectangle"
+        case "nearby": name = "map"
+        case "sports": name = "sportscourt"
+        default: return nil
+        }
+        return self == .solid ? name+".fill":name
+    }
+}
+
 /// Persist a stable name when the same tab has different EN/RU labels.
 /// Region-specific tabs that we don't recognize retain their original title.
 enum TokTab {
@@ -117,6 +146,54 @@ private final class TabIndicator: UIView, JTDecoration {
     }
 }
 
+/// Reuse the image slot so the native button, badge, accessibility, hit area and
+/// selection animation stay intact. The host can replace its image at any time.
+@MainActor
+private final class TabSymbol {
+    private weak var icon:UIImageView?
+    private weak var title:UILabel?
+    private let glyph:UIImage
+    private var native:UIImage?
+    private var applied:UIImage?
+    private var color:UIColor?
+    init?(_ name:String,style:TabIcons,icon:UIImageView,title:UILabel?) {
+        guard let symbol = style.symbol(name), let title, title.textColor != nil,
+              icon.subviews.isEmpty, icon.highlightedImage == nil,
+              icon.layer.cornerRadius == 0, icon.layer.mask == nil,
+              (12...44).contains(icon.bounds.width), (12...44).contains(icon.bounds.height),
+              let glyph = UIImage(systemName:symbol,withConfiguration:UIImage.SymbolConfiguration(pointSize:20,weight:.medium))
+        else { return nil }
+        self.icon = icon
+        self.title = title
+        self.glyph = glyph
+    }
+    func refresh() {
+        guard let icon, let current = icon.image, let title, let foreground = title.textColor,
+              !icon.isAnimating, icon.animationImages?.isEmpty != false, current.images == nil else { return }
+        let tone = foreground.resolvedColor(with:title.traitCollection)
+        if current === applied && color == tone { return }
+        if current !== applied { native = current }
+        guard let native, native.size.width.isFinite, native.size.height.isFinite,
+              (8...64).contains(native.size.width), (8...64).contains(native.size.height),
+              tone.cgColor.alpha > 0.15 else { return }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(1,min(3,icon.traitCollection.displayScale))
+        let size = native.size
+        let image = glyph.withTintColor(tone,renderingMode:.alwaysOriginal)
+        let scale = min(size.width/image.size.width,size.height/image.size.height)*0.92
+        let rect = CGRect(x:(size.width-image.size.width*scale)*0.5,y:(size.height-image.size.height*scale)*0.5,
+                          width:image.size.width*scale,height:image.size.height*scale)
+        let replacement = UIGraphicsImageRenderer(size:size,format:format).image { _ in image.draw(in:rect) }
+        color = tone
+        applied = replacement
+        icon.image = replacement
+    }
+    func restore() {
+        guard let icon, let applied, let native, icon.image === applied else { return }
+        icon.image = native
+    }
+}
+
 extension TabLayout {
     static func selected(_ bar:UIView,buttons:[UIView]) -> UIView? {
         let delegates = [obj(bar,"layoutDelegate"),obj(buttons.first,"actionDelegate"),bar.presenter]
@@ -182,7 +259,10 @@ extension Effect {
                     if abs(item.center.x-x) < 0.1 { item.center.x = oldX }
                 }
             }
-            adjustTabContents(item,scale:CGFloat(c.barScale ?? 1),hideTitle:c[.noTitles],apply:&apply)
+            if TokTab.key(names[i]) != "+" {
+                adjustTabContents(item,scale:CGFloat(c.barScale ?? 1),hideTitle:c[.noTitles],
+                                  icons:c.tabIcons ?? .original,apply:&apply)
+            }
         }
         if glass, let sample = visible.first.map({ buttons[$0.id] }) {
             let material: UIVisualEffect
@@ -208,8 +288,8 @@ extension Effect {
         reflow?()
     }
 
-    private func adjustTabContents(_ button:UIView,scale:CGFloat,hideTitle:Bool,apply:inout [() -> Void]) {
-        guard scale != 1 || hideTitle, let content = obj(button,"contentView") as? UIView,
+    private func adjustTabContents(_ button:UIView,scale:CGFloat,hideTitle:Bool,icons:TabIcons,apply:inout [() -> Void]) {
+        guard scale != 1 || hideTitle || icons != .original, let content = obj(button,"contentView") as? UIView,
               content.isDescendant(of:button) else { return }
         let label = obj(content,"textLabel") as? UILabel
         let labeled = label?.isHidden == false
@@ -217,10 +297,16 @@ extension Effect {
             hide(label)
             apply.append { [weak label] in if label?.isHidden == false { label?.isHidden = true } }
         }
+        let standard = NSStringFromClass(type(of:content)) == "TTKTabBarButtonDefaultContentView"
         var visited = Set<ObjectIdentifier>()
         for key in ["imageView","selectedImageView"] {
-            guard let icon = obj(content,key) as? UIView, icon.isDescendant(of:content),
+            guard let icon = obj(content,key) as? UIImageView, icon.isDescendant(of:content),
                   !icon.bounds.isEmpty, visited.insert(ObjectIdentifier(icon)).inserted else { continue }
+            if standard, icons != .original, let name = label?.text,
+               let symbol = TabSymbol(name,style:icons,icon:icon,title:label) {
+                apply.append { symbol.refresh() }
+                rollback.append { symbol.restore() }
+            }
             let original = icon.transform
             guard original.isIdentity else { continue }
             let offset = hideTitle && labeled ? content.bounds.midY-icon.convert(icon.bounds,to:content).midY:0

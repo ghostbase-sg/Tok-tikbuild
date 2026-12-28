@@ -42,7 +42,8 @@ enum TabLayout {
             lastTap = now
             UISelectionFeedbackGenerator().selectionChanged()
         }
-        if config[.tabIndicator], let bar = Host.instance.tabs, button.isDescendant(of:bar) {
+        if config[.tabIndicator] || (config.tabIcons ?? .original) != .original,
+           let bar = Host.instance.tabs, button.isDescendant(of:bar) {
             DispatchQueue.main.async { [weak bar] in
                 if let bar, bar.window != nil { Host.instance.receive(bar,"tabs") }
             }
@@ -52,7 +53,10 @@ enum TabLayout {
         guard let buttons = obj(bar,"buttons") as? [UIView] else { return "empty" }
         var result = "\(bar.bounds)_\(bar.traitCollection.userInterfaceStyle.rawValue)_\(bar.safeAreaInsets.left)"
         if let parent = buttons.first?.superview { result += "\(ObjectIdentifier(parent))\(parent.bounds)" }
-        for button in buttons { result += "\(ObjectIdentifier(button))|" }
+        for button in buttons {
+            result += "\(ObjectIdentifier(button))|"
+            if let content = obj(button,"contentView") { result += "\(ObjectIdentifier(content))|" }
+        }
         return result
     }
     static func title(_ item: UIView) -> String? {
@@ -192,7 +196,9 @@ extension Effect {
         guard me != nil || c.mine == c.others && (c.mine != .custom || c.myRadius == c.otherRadius) else { return }
         let own = me == true
         let kind = own ? c.mine:c.others
-        guard kind != .system && kind != .circle else { return }
+        guard kind != .system else { return }
+        if kind == .circle, image.layer.cornerRadius >= min(image.bounds.width,image.bounds.height)*0.5,
+           image.clipsToBounds { return }
         let shape = AvatarShape(kind:kind,radius:own ? c.myRadius:c.otherRadius)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -214,6 +220,7 @@ extension Effect {
                 parent = container.superview
             }
         }
+        guard kind != .circle else { return }
         for ring in Visible.nodes(root,budget:65) {
             if matches(ring,"TTKAvatarRingView") { storyRing(ring,shape:shape) }
             if matches(ring,"TTKAvatarLiveBreathLampRingView") { liveRing(ring,shape:shape) }

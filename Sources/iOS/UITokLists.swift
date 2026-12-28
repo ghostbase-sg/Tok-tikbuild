@@ -4,16 +4,19 @@ import UniformTypeIdentifiers
 struct ListLink: View {
     @ObservedObject var model = Model.shared
     let group: Group
-    init(_ group: Group) { self.group = group }
+    let title: String?
+    init(_ group: Group,title:String? = nil) { self.group = group; self.title = title }
     var body: some View {
         NavigationLink { EditList(group:group) } label: {
-            HStack(spacing:9) {
-                Text(group.title).multilineTextAlignment(.leading)
-                Spacer(minLength:4)
-                let count = model.config[group].count
-                Text(count == 0 ? (group == .blockedImages ? tr("Пусто","Empty"):tr("Добавить","Add")):String(count))
-                    .font(.subheadline).foregroundColor(.secondary).monospacedDigit()
-                NextArrow()
+            SettingValue {
+                Text(title ?? group.title).multilineTextAlignment(.leading)
+            } value: {
+                HStack(spacing:9) {
+                    let count = model.config[group].count
+                    Text(count == 0 ? (group == .blockedImages ? tr("Пусто","Empty"):tr("Добавить","Add")):String(count))
+                        .font(.subheadline).foregroundColor(TokPalette.detail).monospacedDigit()
+                    NextArrow()
+                }
             }.foregroundColor(.primary).padding(.vertical,8).frame(minHeight:52).contentShape(Rectangle())
         }.buttonStyle(RowPress()).indexed(group.rawValue)
     }
@@ -94,9 +97,9 @@ struct EditList: View {
                             .submitLabel(.done).onSubmit(add)
                         Button(action:add) {
                             if additions.count > 1 {
-                                Text("+\(additions.count)").font(.headline.weight(.bold)).monospacedDigit().frame(minWidth:42,minHeight:44)
+                                Text("+\(additions.count)").font(.system(size:17,weight:.bold)).monospacedDigit().frame(minWidth:44,minHeight:44)
                             } else {
-                                Image(systemName:"plus.circle.fill").font(.title2).frame(width:42,height:44)
+                                Image(systemName:"plus.circle.fill").font(.system(size:22)).frame(width:44,height:44)
                             }
                         }.buttonStyle(.borderless).accessibilityLabel(tr("Добавить","Add")).disabled(additions.isEmpty)
                     }
@@ -128,26 +131,32 @@ struct EditList: View {
                 }
                 ForEach(rows,id:\.self) { s in
                     if group == .blockedImages {
-                        HStack(spacing:12) {
-                            if let thumb = Visible.blockedPreviews.object(forKey:s as NSString) {
-                                Image(uiImage:thumb).resizable().scaledToFit().frame(width:42,height:42).cornerRadius(7)
-                            } else {
-                                Image(systemName:"photo").foregroundColor(.secondary)
-                                    .frame(width:42,height:42).background(Color.secondary.opacity(0.1),in:RoundedRectangle(cornerRadius:7))
+                        SettingValue {
+                            HStack(spacing:12) {
+                                if let thumb = Visible.blockedPreviews.object(forKey:s as NSString) {
+                                    Image(uiImage:thumb).resizable().scaledToFit().frame(width:42,height:42).cornerRadius(7)
+                                } else {
+                                    Image(systemName:"photo").font(.system(size:18)).foregroundColor(.secondary)
+                                        .frame(width:42,height:42).background(Color.secondary.opacity(0.1),in:RoundedRectangle(cornerRadius:7))
+                                }
+                                let rank = (values.firstIndex(of:s) ?? 0)+1
+                                Text(tr("Изображение \(rank)","Image \(rank)"))
                             }
-                            let rank = (values.firstIndex(of:s) ?? 0)+1
-                            Text(tr("Изображение \(rank)","Image \(rank)"))
-                            Spacer()
-                            Button(tr("Вернуть","Unblock")) { remove([s]) }.buttonStyle(.borderless)
+                        } value: {
+                            Button { remove([s]) } label: {
+                                Text(tr("Вернуть","Unblock")).frame(minHeight:44)
+                            }.buttonStyle(.borderless)
                         }
                     } else { Text(s) }
                 }.onDelete { indexes in remove(indexes.map { rows[$0] }) }
             } header: {
-                HStack {
+                SettingValue {
                     Text("\(values.count) / 500").monospacedDigit()
-                    Spacer()
+                } value: {
                     if !values.isEmpty {
-                        Button(tr("Очистить","Clear"),role:.destructive) { clear = true }.textCase(nil)
+                        Button(role:.destructive) { clear = true } label: {
+                            Text(tr("Очистить","Clear")).textCase(nil).frame(minHeight:44)
+                        }
                     }
                 }
             }
@@ -204,10 +213,10 @@ struct DataSettings: View {
                     let selected = option == model.config.language
                     Button { model.config.language = option } label: {
                         HStack(spacing:12) {
-                            if option == .auto { Image(systemName:"globe").frame(width:22) }
+                            if option == .auto { Image(systemName:"globe").font(.system(size:17)).frame(width:22) }
                             Text(language(option))
                             Spacer()
-                            if selected { Image(systemName:"checkmark").font(.body.weight(.semibold)).foregroundColor(model.config.readableTint) }
+                            if selected { Image(systemName:"checkmark").font(.system(size:17,weight:.semibold)).foregroundColor(model.config.readableTint) }
                         }.frame(minHeight:51).foregroundColor(.primary).contentShape(Rectangle())
                     }.buttonStyle(RowPress()).accessibilityAddTraits(selected ? .isSelected:[])
                 }
@@ -232,7 +241,7 @@ struct DataSettings: View {
             Card {
                 NavigationLink { Installation() } label: {
                     HStack(spacing:12) {
-                        Image(systemName:"key").frame(width:22)
+                        Image(systemName:"key").font(.system(size:17)).frame(width:22)
                         Text(tr("Установка и вход","Installation and sign-in"))
                         Spacer()
                         NextArrow()
@@ -242,7 +251,7 @@ struct DataSettings: View {
             Card {
                 Button(role:.destructive) { reset = true } label: {
                     HStack(spacing:12) {
-                        Image(systemName:"arrow.counterclockwise").frame(width:22)
+                        Image(systemName:"arrow.counterclockwise").font(.system(size:17)).frame(width:22)
                         Text(tr("Сбросить настройки","Reset settings"))
                         Spacer()
                     }.frame(minHeight:52).foregroundColor(.red).contentShape(Rectangle())
@@ -318,7 +327,7 @@ struct DataSettings: View {
     private func row(_ title: String,symbol: String,run: @escaping () -> Void) -> some View {
         Button(action:run) {
             HStack(spacing:12) {
-                Image(systemName:symbol).frame(width:22)
+                Image(systemName:symbol).font(.system(size:17)).frame(width:22)
                 Text(title)
                 Spacer()
             }.frame(minHeight:52).foregroundColor(.primary).contentShape(Rectangle())

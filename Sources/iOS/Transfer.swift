@@ -3,7 +3,56 @@ import Photos
 import UIKit
 import ImageIO
 
-enum TransferError: Error { case noPermission, fileExpired, missingTrack, unsupported, photos, noSpace }
+enum TransferError: Error { case noPermission, fileExpired, missingTrack, unsupported, photos, noSpace, itemChanged }
+
+/// AVAssetExportSession is not Sendable. Keep construction, progress reads,
+/// cancellation and the final status check on one actor. The system completion
+/// callback only resumes a continuation and never touches the session.
+private actor MediaEncoder {
+    private let session: AVAssetExportSession
+    private var running = false
+
+    init(asset: AVURLAsset,preset: String,type: AVFileType,output: URL) throws {
+        guard let session = AVAssetExportSession(asset:asset,presetName:preset),
+              session.supportedFileTypes.contains(type) else { throw TransferError.unsupported }
+        session.outputURL = output
+        session.outputFileType = type
+        session.shouldOptimizeForNetworkUse = true
+        self.session = session
+    }
+
+    func run(_ report: @escaping @MainActor @Sendable (Float) -> Void) async throws {
+        try Task.checkCancellation()
+        let monitor = Task { await self.observeProgress(report) }
+        await withCheckedContinuation { (done: CheckedContinuation<Void,Never>) in
+            guard !Task.isCancelled else { done.resume(); return }
+            running = true
+            session.exportAsynchronously { done.resume() }
+        }
+        running = false
+        monitor.cancel()
+        await monitor.value
+        try Task.checkCancellation()
+        guard session.status == .completed else { throw TransferError.unsupported }
+    }
+
+    private func observeProgress(_ report: @escaping @MainActor @Sendable (Float) -> Void) async {
+        while !Task.isCancelled {
+            do { try await Task.sleep(nanoseconds:300_000_000) } catch { return }
+            guard running else { return }
+            if session.status == .exporting {
+                let progress = session.progress
+                await report(progress)
+            }
+        }
+    }
+
+    func cancel() {
+        guard running else { return }
+        running = false
+        session.cancelExport()
+    }
+}
 
 /// All I/O and media probing is outside the main actor. No host cookies, account
 /// headers, query rewriting, or background tasks survive the export.
@@ -90,30 +139,14 @@ enum MediaFiles {
         let preset = audio ? AVAssetExportPresetAppleM4A :
             (size == .hd1080 ? AVAssetExportPreset1920x1080:AVAssetExportPreset1280x720)
         let type: AVFileType = audio ? .m4a:.mp4
-        guard try await asset.load(.isExportable), let session = AVAssetExportSession(asset:asset,presetName:preset),
-              session.supportedFileTypes.contains(type) else { throw TransferError.unsupported }
+        guard try await asset.load(.isExportable) else { throw TransferError.unsupported }
         let output = file.deletingLastPathComponent().appendingPathComponent(audio ? "TikTok-audio.m4a":"TikTok-video.mp4")
-        session.outputURL = output
-        session.outputFileType = type
-        session.shouldOptimizeForNetworkUse = true
-        try Task.checkCancellation()
-        let monitor = Task {
-            while !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds:300_000_000) } catch { break }
-                if session.status == .exporting { await progress(session.progress) }
-            }
-        }
-        defer { monitor.cancel() }
-        await withTaskCancellationHandler(operation:{
-            await withCheckedContinuation { (done: CheckedContinuation<Void,Never>) in
-                session.exportAsynchronously { done.resume() }
-                if Task.isCancelled { session.cancelExport() }
-            }
-        },onCancel:{ session.cancelExport() })
-        monitor.cancel()
-        await monitor.value
-        try Task.checkCancellation()
-        guard session.status == .completed else { throw TransferError.unsupported }
+        let encoder = try MediaEncoder(asset:asset,preset:preset,type:type,output:output)
+        try await withTaskCancellationHandler(operation:{
+            try await encoder.run(progress)
+        },onCancel:{
+            Task { await encoder.cancel() }
+        })
         return output
     }
 
@@ -140,11 +173,12 @@ enum MediaFiles {
             return renamed
         }
     }
-    static func addToPhotos(_ urls: [URL],video: Bool) async throws {
+    static func addToPhotos(_ urls: [URL],video: Bool,stillCurrent: Media.Validity?) async throws {
         guard Bundle.main.object(forInfoDictionaryKey:"NSPhotoLibraryAddUsageDescription") != nil else {
             throw TransferError.noPermission
         }
         let status = await PHPhotoLibrary.requestAuthorization(for:.addOnly)
+        if let stillCurrent, !(await stillCurrent()) { throw TransferError.itemChanged }
         guard status == .authorized || status == .limited else { throw TransferError.noPermission }
         try Task.checkCancellation()
         do {
@@ -292,7 +326,21 @@ private final class FileExport: NSObject, UIDocumentPickerDelegate, UIAdaptivePr
 @MainActor
 enum Transfer {
     private static var task: Task<Void,Never>?
+    private static weak var fallback: UIAlertController?
     private static var swept = false
+    private static func mayUpdate(_ note: Notice,_ stillCurrent: Media.Validity?) -> Bool {
+        guard let window = note.window, note.cancel.isEnabled else { return false }
+        guard stillCurrent?() != false else {
+            // Cancel this transfer while bytes or video frames are still
+            // arriving. A recycled post must not unexpectedly open a picker.
+            note.cancel.isEnabled = false
+            note.removeFromSuperview()
+            task?.cancel()
+            Notice.show(message(TransferError.itemChanged),in:window)
+            return false
+        }
+        return true
+    }
     private static func folder() throws -> URL {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("sg.ghostbase.jerktok.exports",isDirectory:true)
@@ -308,13 +356,14 @@ enum Transfer {
         return dir
     }
     static func start(_ files: [MediaSource],from view: UIView,size: VideoSize = .source,
-                      audio: Bool = false,clean: Bool? = nil,destination: SaveTo? = nil) {
+                      audio: Bool = false,clean: Bool? = nil,destination: SaveTo? = nil,
+                      stillCurrent: Media.Validity? = nil) {
         guard let kind = files.first?.kind, files.allSatisfy({ $0.kind == kind }) else { return }
         let copy = clean.map { $0 ? tr("Без водяного знака","No watermark"):tr("Обычная копия","Standard copy") }
         let label = audio ? tr("Загрузка видео","Downloading video"):copy ?? tr("Сохраняем…","Saving…")
-        run(from:view,kind:kind,audio:audio,destination:destination,title:label) { folder,note in
+        run(from:view,kind:kind,audio:audio,destination:destination,title:label,stillCurrent:stillCurrent) { folder,note in
             var urls = try await MediaFiles.collect(files,into:folder) { n,count,bytes,expected in
-                guard note.cancel.isEnabled else { return }
+                guard mayUpdate(note,stillCurrent) else { return }
                 let part = expected > 0 ? min(1,max(0,Float(bytes)/Float(expected))):0
                 if count > 1 {
                     note.update(tr("Фото \(n) из \(count)","Photo \(n) of \(count)"),fraction:(Float(n-1)+part)/Float(count))
@@ -325,11 +374,12 @@ enum Transfer {
                     note.update(label + " · " + bytes.formatted(.byteCount(style:.file).locale(locale)))
                 }
             }
+            guard stillCurrent?() != false else { throw TransferError.itemChanged }
             if kind == .video, let input = urls.first {
                 let phase = audio ? tr("Извлекаем звук","Extracting audio"):tr("Готовим видео","Preparing video")
                 if audio || size != .source { note.update(phase) }
                 urls = [try await MediaFiles.render(input,size:size,audio:audio) { progress in
-                    guard note.cancel.isEnabled, progress.isFinite, (0...1).contains(progress) else { return }
+                    guard mayUpdate(note,stillCurrent), progress.isFinite, (0...1).contains(progress) else { return }
                     note.update(phase+" · \(Int(progress*100))%",fraction:progress)
                 }]
             }
@@ -345,8 +395,10 @@ enum Transfer {
         }
     }
     private static func run(from view: UIView,kind: MediaSource.Kind,audio: Bool,destination: SaveTo?,title: String?,
+                            stillCurrent: Media.Validity? = nil,
                             collect: @escaping @MainActor (URL,Notice) async throws -> [URL]) {
-        guard task == nil, !FileExport.active else {
+        guard task == nil, !FileExport.active, fallback?.presentingViewController == nil,
+              Media.sharing?.presentingViewController == nil else {
             Notice.show(tr("Дождитесь окончания сохранения","Finish the current download first"),in:view)
             return
         }
@@ -363,41 +415,54 @@ enum Transfer {
                 task = nil
             }
             do {
+                guard stillCurrent?() != false else { throw TransferError.itemChanged }
                 let folder = try folder()
                 temporary = folder
                 let urls = try await MediaFiles.nameExports(collect(folder,note))
                 try Task.checkCancellation()
                 guard let window, !urls.isEmpty else { return }
+                guard stillCurrent?() != false else { throw TransferError.itemChanged }
                 if target == .photos {
                     note.update(tr("Добавляем в «Фото»","Adding to Photos"))
                     note.cancel.isHidden = true
                     do {
-                        try await MediaFiles.addToPhotos(urls,video:kind == .video)
+                        try await MediaFiles.addToPhotos(urls,video:kind == .video,stillCurrent:stillCurrent)
                         note.removeFromSuperview()
                         Notice.show(tr("Сохранено в «Фото»","Saved to Photos"),in:window)
                         return
                     } catch let error as TransferError {
                         note.removeFromSuperview()
+                        guard error == .noPermission || error == .photos else { throw error }
                         guard let vc = await presenter(in:window) else { throw error }
+                        guard stillCurrent?() != false else { throw TransferError.itemChanged }
                         let title = error == .noPermission ? tr("Нет доступа к «Фото»","Photos access denied") :
                             tr("«Фото» не приняло файл","Photos couldn’t import this format")
                         let alert = UIAlertController(title:title,message:tr("Сохранить в «Файлы» без повторной загрузки?","Save to Files without downloading again?"),preferredStyle:.alert)
                         alert.addAction(UIAlertAction(title:tr("В «Файлы»","Save to Files"),style:.default) { _ in
-                            Task { @MainActor in
-                                if !(await deliver(urls,folder:folder,into:.files,window:window)) {
+                            guard task == nil else {
+                                try? FileManager.default.removeItem(at:folder)
+                                Notice.show(tr("Сохранение уже выполняется","A save is already in progress"),in:window)
+                                return
+                            }
+                            task = Task { @MainActor in
+                                defer { task = nil }
+                                if !(await deliver(urls,folder:folder,into:.files,window:window,stillCurrent:stillCurrent)) {
                                     try? FileManager.default.removeItem(at:folder)
-                                    Notice.show(message(JTError.unavailable),in:window)
+                                    let failure: Error = stillCurrent?() == false ? TransferError.itemChanged:JTError.unavailable
+                                    Notice.show(message(failure),in:window)
                                 }
                             }
                         })
                         alert.addAction(UIAlertAction(title:tr("Отмена","Cancel"),style:.cancel) { _ in try? FileManager.default.removeItem(at:folder) })
                         vc.present(alert,animated:true)
                         guard alert.presentingViewController != nil else { throw error }
+                        fallback = alert
                         handedOff = true
                         return
                     }
                 }
-                handedOff = await deliver(urls,folder:folder,into:target,window:window)
+                handedOff = await deliver(urls,folder:folder,into:target,window:window,stillCurrent:stillCurrent)
+                if !handedOff && stillCurrent?() == false { throw TransferError.itemChanged }
                 if !handedOff { throw JTError.unavailable }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -406,7 +471,7 @@ enum Transfer {
             }
         }
     }
-    private static func presenter(in window: UIWindow) async -> UIViewController? {
+    static func presenter(in window: UIWindow) async -> UIViewController? {
         // A permission sheet or the fallback alert may still be dismissing
         // when its callback runs. Wait for a real presentation opportunity.
         for _ in 0..<18 {
@@ -420,8 +485,9 @@ enum Transfer {
         }
         return nil
     }
-    private static func deliver(_ files: [URL],folder: URL,into destination: SaveTo,window: UIWindow) async -> Bool {
-        guard let top = await presenter(in:window) else { return false }
+    private static func deliver(_ files: [URL],folder: URL,into destination: SaveTo,window: UIWindow,
+                                stillCurrent: Media.Validity?) async -> Bool {
+        guard let top = await presenter(in:window), stillCurrent?() != false else { return false }
         if destination == .share {
             return Media.share(files,from:top.view) { try? FileManager.default.removeItem(at:folder) }
         }
@@ -440,6 +506,7 @@ enum Transfer {
         case TransferError.unsupported: return tr("Формат файла не поддерживается","Unsupported file format")
         case TransferError.noSpace: return tr("На устройстве недостаточно места","Not enough space on this device")
         case TransferError.noPermission: return tr("Нет доступа к «Фото»","Photos access denied")
+        case TransferError.itemChanged: return tr("Публикация сменилась. Сохранение отменено.","The post changed. Save cancelled.")
         case JTError.unavailable: return tr("Не удалось открыть окно сохранения","Couldn’t open the export sheet")
         case JTError.tooLarge: return tr("Файл слишком большой","File is too large")
         case is URLError: return tr("Не удалось загрузить файл. Проверьте соединение.","Download failed. Check your connection.")

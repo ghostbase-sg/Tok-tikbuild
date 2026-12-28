@@ -39,6 +39,7 @@ enum PrivacyControl: String, CaseIterable {
     }
     // Earlier settings layouts use two destinations. Prefer the selected one
     // before falling back to the combined viewer page.
+    static let privacyTitles = ["конфиденциальность","privacy"]
     var sections: [String] {
         let shared = ["зрители","просмотры","viewers","viewer history"]
         switch self {
@@ -46,7 +47,15 @@ enum PrivacyControl: String, CaseIterable {
         case .posts: return ["просмотры публикаций","post views","история просмотров публикаций","post view history"] + shared
         case .viewers: return shared
         case .read: return ["личные сообщения","direct messages","message settings","настройки сообщений"]
-        case .active: return ["конфиденциальность","privacy","статус активности","activity status","сетевой статус","статус в сети"]
+        case .active: return ["статус активности","activity status","сетевой статус","статус в сети"]
         }
+    }
+    func destination(in labels: [IndexPath:String],includeParent: Bool) -> IndexPath? {
+        // Never pick an arbitrary one of several equivalent destinations.
+        for title in sections + (includeParent ? Self.privacyTitles:[]) {
+            let paths = labels.filter { $0.value == title }
+            if !paths.isEmpty { return paths.count == 1 ? paths.keys.first:nil }
+        }
+        return nil
     }
 }

@@ -19,6 +19,7 @@ enum Group: String, CaseIterable {
     case alwaysShow, mutedCommenters
 }
 enum AvatarStyle: String, Codable, CaseIterable { case system, circle, square, soft, cookie, custom }
+enum TabIcons: String, Codable, CaseIterable { case original, outline, solid }
 enum LocaleChoice: String, Codable, CaseIterable { case auto, ru, en }
 enum Tint: String, Codable, CaseIterable { case rose, blue, mint, violet, amber }
 enum SaveTo: String, Codable, CaseIterable { case photos, files, share }
@@ -45,6 +46,7 @@ struct Settings: Codable, Equatable {
     var maxSeconds: Int?
     var barScale: Double?
     var barSpacing: Double?
+    var tabIcons: TabIcons?
     var toolPosition: Double?
     var progressWidth: Double?
     var customColor: Int?
@@ -112,7 +114,7 @@ struct FeedItem {
 }
 
 struct FilterRules {
-    let config: Settings
+    private(set) var config: Settings
     let authors: Set<String>, tags: Set<String>, exceptions: Set<String>, allowed: Set<String>, muted: Set<String>
     let words: [String], commentWords: [String]
     init(_ s: Settings) {
@@ -124,6 +126,13 @@ struct FilterRules {
         muted = Set(s[.mutedCommenters].map(account))
         words = s[.words].map(normal)
         commentWords = s[.commentWords].map(normal)
+    }
+    mutating func update(_ next: Settings) {
+        // Retain normalized keys and the matching index when changing a
+        // color, playback speed, privacy or the list of pinned settings.
+        let groups: [Group] = [.authors,.tags,.exceptions,.alwaysShow,.mutedCommenters,.words,.commentWords]
+        if groups.contains(where:{ config[$0] != next[$0] }) { self = FilterRules(next) }
+        else { config = next }
     }
     func reason(_ item: FeedItem) -> String? {
         if let name = item.author {
@@ -181,7 +190,10 @@ enum CleanLink {
         "is_from_webapp","is_copy_url","sender_device","sender_web_id","sender_id","share_app_id",
         "share_item_id","share_link_id","share_iid","share_author_id","_r","_t","tt_from",
         "ttclid","fbclid","gclid","igshid","social_share_type","timestamp","sec_user_id",
-        "refer","referer_url","referer_video_id","enter_from","ug_btm"
+        "refer","referer_url","referer_video_id","enter_from","ug_btm",
+        "web_id","share_user_id","share_user_sec_id","share_device_id","share_scene",
+        "sender_user_id","sender_user_sec_id","u_code","is_from_webapp_v1",
+        "share_from","ugbiz_name","ug_source","utm","_d"
     ]
     static func make(_ input: String) -> URL? {
         let s = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -206,7 +218,7 @@ enum MyPost {
               !url.absoluteString.contains("\\"), url.user == nil, url.password == nil, url.port == nil,
               url.absoluteString.utf8.count <= 8192 else { return false }
         return ["tiktok.com","tiktokcdn.com","tiktokv.com","tiktokcdn-us.com","tiktokcdn-eu.com","tiktokcdn-in.com",
-                "tiktokcdn-eu.net","tiktokcdn-us.net","tiktokcdn.net","tiktokv.us","tiktokv.eu",
+                "tiktokcdn-eu.net","tiktokv.us","tiktokv.eu",
                 "byteoversea.com","ibytedtos.com","ibyteimg.com","musical.ly"].contains {
             host == $0 || host.hasSuffix("."+$0)
         }

@@ -45,7 +45,7 @@ struct ThemeControls: View {
     var body: some View {
         let c = model.config
         Card(tr("Темы","Themes")) {
-            HStack(spacing:9) {
+            SettingChoices(spacing:9) {
                 ForEach(VisualTheme.allCases,id:\.self) { theme in
                     themeButton(theme,active:theme.applying(to:c) == c)
                 }
@@ -55,14 +55,14 @@ struct ThemeControls: View {
                 .padding(.bottom,14)
             Divider()
             VStack(alignment:.leading,spacing:9) {
-                HStack(spacing:8) {
+                SettingValue {
                     Text(tr("Цвет акцента","Accent color"))
-                    Spacer(minLength:2)
+                } value: {
                     if let hex = c.customColor {
                         Text(String(format:"#%06X",hex)).font(.footnote.monospaced()).foregroundColor(.secondary)
                     } else { Text(c.accent.title).font(.footnote).foregroundColor(.secondary) }
                 }
-                HStack(spacing:0) {
+                SettingChoices(columns:3,spacing:0) {
                     ForEach(Tint.allCases,id:\.self) { tint in
                         let selected = tint == c.accent && c.customColor == nil
                         Button {
@@ -150,6 +150,7 @@ private struct Swatch: View {
 /// Keep changes inside the sheet while dragging the system color picker.
 private struct AccentPicker: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var size
     @State private var value:String
     init(initial:Color) { _value = State(initialValue:Self.hex(initial)) }
     private static func hex(_ color:Color) -> String {
@@ -171,14 +172,17 @@ private struct AccentPicker: View {
                     ColorPicker(tr("Выбрать цвет","Pick a color"),selection:Binding(
                         get:{ preview.tint },set:{ value = Self.hex($0) }),supportsOpacity:false).frame(minHeight:56)
                     Divider()
-                    HStack(spacing:10) {
+                    SettingValue {
                         Text("HEX")
-                        Spacer()
-                        Text("#").foregroundColor(.secondary)
-                        TextField("FE2C55",text:Binding(get:{ value },set:{ input in
-                            value = String(input.uppercased().filter(\.isHexDigit).prefix(6))
-                        })).font(.body.monospaced()).frame(width:100).textInputAutocapitalization(.characters)
-                            .disableAutocorrection(true).accessibilityLabel(tr("Код цвета","Color code"))
+                    } value: {
+                        HStack(spacing:7) {
+                            Text("#").foregroundColor(.secondary)
+                            TextField("FE2C55",text:Binding(get:{ value },set:{ input in
+                                value = String(input.uppercased().filter(\.isHexDigit).prefix(6))
+                            })).font(.body.monospaced()).frame(width:size.isAccessibilitySize ? nil:100)
+                                .textInputAutocapitalization(.characters)
+                                .disableAutocorrection(true).accessibilityLabel(tr("Код цвета","Color code"))
+                        }
                     }.frame(minHeight:52)
                 }
                 Card(tr("Предпросмотр","Preview")) {

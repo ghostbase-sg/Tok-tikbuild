@@ -48,6 +48,17 @@ enum NativeChecks {
             precondition(Model.shared.config.pinned == [.saveMedia])
             Model.shared.toggle(.saveMedia).wrappedValue = true
             precondition(Model.shared.config.hasPostMenu)
+            let saved = Model().config
+            precondition(saved[.saveMedia] && saved.pinned == [.saveMedia] && saved.language == locale)
+            // A UI-only pin must not interrupt a video or close an active chat.
+            var change = saved
+            change.pinned = [.favorite]
+            precondition(!HostChanges(from:saved,to:change).refreshes("post"))
+            change[.exactTime] = true
+            let messageChange = HostChanges(from:saved,to:change)
+            precondition(!messageChange.refreshes("post") && messageChange.refreshes("message"))
+            change[.progress] = true
+            precondition(HostChanges(from:saved,to:change).refreshes("post"))
             Model.shared.toggle(.saveMedia).wrappedValue = false
             precondition(!Model.shared.config.changesFeed)
             for query in ["без водяного знака","no watermark"] {

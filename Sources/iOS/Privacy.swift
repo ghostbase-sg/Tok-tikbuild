@@ -9,12 +9,21 @@ final class Privacy: ObservableObject {
     private var lastAttempt: [PrivacyControl:TimeInterval] = [:]
     private var previous: [Flag] = []
     private var generation = 0
+    private struct Navigation {
+        let destination: PrivacyControl
+        let started: TimeInterval
+        weak var from: UIViewController?
+        weak var window: UIWindow?
+    }
+    private var navigation: Navigation?
+    private var separatePages: Bool?
 
     func sync(_ config: Settings) {
         let selection = config.wantsPrivacy
         guard selection != previous else { return }
         previous = selection
         generation &+= 1
+        navigation = nil
         if !marks.isEmpty { marks = [:] }
         lastAttempt = [:]
     }
@@ -44,8 +53,9 @@ final class Privacy: ObservableObject {
             if let list = control.ancestor(UIScrollView.self), list.isDragging || list.isDecelerating { return false }
             return number(control,"isEnabled")?.boolValue != false &&
             number(model,"enabled")?.boolValue != false &&
+            number(model,"isEnable")?.boolValue != false &&
             number(model,"userInteractionEnabled")?.boolValue != false &&
-            !["grayOut","switchDisabled","fakeDisable","disableUserInteraction"].contains { yes(model,$0) }
+            !["grayOut","switchDisabled","fakeDisable","disableUserInteraction","disableAccessory"].contains { yes(model,$0) }
         }
         @MainActor init?(_ cell: UIView) {
             guard cell.displayed else { return nil }
@@ -69,7 +79,7 @@ final class Privacy: ObservableObject {
                 stateKey = "isSwitchOn"
             } else { return nil }
             guard let vm, let control = toggle as? UIView, (matches(control,"TUXToggle") || control is UISwitch),
-                  control.isDescendant(of:cell),
+                  control.isDescendant(of:cell), control.displayed,
                   let title = string(vm,"title") ?? (obj(vm,"attributedTitle") as? NSAttributedString)?.string else { return nil }
             let page = obj(cell.presenter,"viewModel")
             let context = string(page,"pageTitle") ?? string(page,"viewTitle") ?? cell.presenter?.navigationItem.title ?? cell.presenter?.title
@@ -154,16 +164,73 @@ final class Privacy: ObservableObject {
     }
 
     static var splitViewers: Bool {
+        if let separate = shared.separatePages { return separate }
         guard let screen = Host.instance.settingsController, let list = obj(screen,"collectionView") as? UICollectionView else { return false }
         let titles = Set(items(screen,list).values)
         return titles.isDisjoint(with:PrivacyControl.viewers.sections)
             && !titles.isDisjoint(with:PrivacyControl.profiles.sections) && !titles.isDisjoint(with:PrivacyControl.posts.sections)
     }
 
+    // Continue only the user's most recent tap and only one level into the
+    // same navigation stack. A missing, ambiguous or stale row is left alone.
+    static func continueNavigation(_ page: UIViewController,_ list: UITableView) {
+        let request = shared.navigation
+        shared.navigation = nil
+        guard let vm = obj(page,"viewModel"),
+              let name = string(vm,"pageTitle") ?? page.navigationItem.title ?? page.title,
+              PrivacyControl.privacyTitles.contains(PrivacyControl.label(name)),
+              let adapter = obj(page,"tableViewAdaptor"),
+              matches(adapter,"PNSTableViewAdaptor"), obj(adapter,"tableView") === list,
+              let sections = obj(adapter,"sections") as? [NSObject],
+              sections.count == list.numberOfSections, sections.count <= 64 else { return }
+        var titles: [IndexPath:String] = [:]
+        var models: [IndexPath:NSObject] = [:]
+        for (index,section) in sections.enumerated() {
+            guard let items = obj(section,"items") as? [NSObject],
+                  items.count == list.numberOfRows(inSection:index), items.count <= 128 else { return }
+            for (row,item) in items.enumerated() {
+                guard matches(item,"PNSDisclosureCellViewModel") || matches(item,"PNSSwitchCellViewModel"),
+                      let title = string(item,"title") else { continue }
+                let path = IndexPath(row:row,section:index)
+                titles[path] = PrivacyControl.label(title)
+                models[path] = item
+            }
+        }
+        let labels = Set(titles.values)
+        if !labels.isDisjoint(with:PrivacyControl.viewers.sections) { shared.separatePages = false }
+        else if !labels.isDisjoint(with:PrivacyControl.profiles.sections) &&
+                !labels.isDisjoint(with:PrivacyControl.posts.sections) { shared.separatePages = true }
+        guard let request, ProcessInfo.processInfo.systemUptime-request.started < 5,
+              request.destination.requested(in:Model.shared.config), let prior = request.from,
+              let nav = page.navigationController, nav.viewControllers.dropLast().last === prior,
+              nav.visibleViewController === page, page.presentedViewController == nil,
+              let window = request.window, window.isKeyWindow, list.window === window,
+              list.displayed, !list.isTracking, !list.isDecelerating,
+              UIApplication.shared.applicationState == .active,
+              let path = request.destination.destination(in:titles,includeParent:false),
+              let model = models[path], !yes(model,"grayOut"),
+              number(model,"userInteractionEnabled")?.boolValue != false else { return }
+        list.scrollToRow(at:path,at:.middle,animated:false)
+        list.layoutIfNeeded()
+        guard let cell = list.cellForRow(at:path), cell.displayed, cell.isUserInteractionEnabled,
+              obj(cell,"viewModel") === model,
+              titles[path] == PrivacyControl.label(string(model,"title") ?? "") else { return }
+        if matches(cell,"PNSSwitchCell") { visit(cell); return }
+        guard matches(cell,"PNSDisclosureCell"), matches(model,"PNSDisclosureCellViewModel"),
+              let delegate = list.delegate, delegate === adapter,
+              delegate.responds(to:#selector(UITableViewDelegate.tableView(_:didSelectRowAt:))),
+              delegate.tableView?(list,shouldHighlightRowAt:path) != false else { return }
+        if delegate.responds(to:#selector(UITableViewDelegate.tableView(_:willSelectRowAt:))),
+           delegate.tableView?(list,willSelectRowAt:path) != path { return }
+        guard list.cellForRow(at:path) === cell, cell.displayed, obj(cell,"viewModel") === model else { return }
+        delegate.tableView?(list,didSelectRowAt:path)
+    }
+
     // Only navigate after an explicit tap in JerkTok. Resolve the visible
     // localized title again after dismissing our sheet, never hard-code indexes.
     static func navigate(_ key: PrivacyControl) {
         let host = Host.instance
+        shared.navigation = nil
         let guide: String
         switch key {
         case .read: guide = tr("Откройте «Личные сообщения» в настройках TikTok","Open Direct messages in TikTok settings")
@@ -183,16 +250,13 @@ final class Privacy: ObservableObject {
         presented.dismiss(animated:true) { [weak screen,weak list] in
             guard let screen, let list, list.displayed, list.window?.isKeyWindow == true else { Notice.show(guide); return }
             let titles = items(screen,list)
-            let candidates = titles.compactMap { path,title -> (IndexPath,Int)? in
-                guard let priority = key.sections.firstIndex(of:title) else { return nil }
-                return (path,priority)
-            }.sorted { $0.1 < $1.1 }
-            guard let path = candidates.first?.0, path.section < list.numberOfSections,
+            guard let path = key.destination(in:titles,includeParent:true), path.section < list.numberOfSections,
                   path.item < list.numberOfItems(inSection:path.section) else { Notice.show(guide,in:list); return }
             list.scrollToItem(at:path,at:.centeredVertically,animated:false)
             list.layoutIfNeeded()
-            guard let cell = list.cellForItem(at:path), let model = obj(cell,"itemModel"), cell.displayed,
+            guard let cell = list.cellForItem(at:path), let model = obj(cell,"itemModel"), cell.displayed, cell.isUserInteractionEnabled,
                   titles[path] == PrivacyControl.label(string(model,"title") ?? ""),
+                  number(model,"isEnable")?.boolValue != false,
                   !yes(model,"fakeDisable"), !yes(model,"disableUserInteraction"), !yes(model,"isCellLoading") else {
                 Notice.show(guide,in:list)
                 return
@@ -200,11 +264,16 @@ final class Privacy: ObservableObject {
             // A direct setting can be a switch, not a link. Selecting it as a
             // navigation row could turn a previously disabled option back on.
             if Row(cell) != nil { visit(cell); return }
-            guard !yes(model,"isSwitchOn"), !yes(model,"switchDisabled"), obj(model,"switchChangedBlock") == nil,
+            guard !yes(model,"isSwitchOn"), !yes(model,"switchDisabled"), JTSettingsLink(model),
+                  !Visible.nodes(cell,budget:64).contains(where:{ $0 is UISwitch || matches($0,"TUXToggle") }),
                   let delegate = list.delegate, delegate.collectionView?(list,shouldSelectItemAt:path) != false,
                   delegate.responds(to:#selector(UICollectionViewDelegate.collectionView(_:didSelectItemAt:))) else {
                 Notice.show(guide,in:list)
                 return
+            }
+            if let title = titles[path], PrivacyControl.privacyTitles.contains(title) {
+                shared.navigation = Navigation(destination:key,started:ProcessInfo.processInfo.systemUptime,
+                                               from:screen,window:list.window)
             }
             delegate.collectionView?(list,didSelectItemAt:path)
         }
@@ -241,11 +310,29 @@ struct PrivacyView: View {
         default: return tr("Отметка «Прочитано» в переписке","Read receipts in direct messages")
         }
     }
+    private func summary(_ requested: [Flag]) -> String {
+        let marks = requested.compactMap { status.marks[$0] }
+        let total = requested.count
+        let off = marks.filter { $0 == .off }.count
+        if marks.contains(.busy) {
+            return tr("Проверяем настройки TikTok…","Checking TikTok settings…")
+        }
+        if marks.isEmpty || marks.allSatisfy({ $0 == .pending }) {
+            return tr("Откройте разделы ниже, чтобы применить выбор.","Open the sections below to apply your choices.")
+        }
+        if marks.contains(.combined) {
+            return tr("В TikTok просмотры профиля и публикаций объединены.","TikTok combines profile and post views.")
+        }
+        if off == total {
+            return tr("При последней проверке всё выбранное было выключено.","All selected settings were off when last checked.")
+        }
+        return tr("В TikTok выключено \(off) из \(total). Проверьте остальные пункты.","\(off) of \(total) were off. Check the remaining settings.")
+    }
     var body: some View {
         let enabled = model.config[.ghost]
         SettingsPage {
             Card {
-                SettingLine(.ghost,symbol:"eye.slash.fill",hint:tr("Выключает выбранные переключатели, когда вы открываете их в TikTok.","Turns off selected switches when you open them in TikTok."))
+                SettingLine(.ghost,symbol:"eye.slash.fill",hint:tr("Отключает выбранные функции, когда вы открываете их настройки в TikTok.","Turns off your selections when you open their settings in TikTok."))
             }
             if enabled {
                 Card(tr("Что отключать","What to turn off")) {
@@ -261,9 +348,8 @@ struct PrivacyView: View {
                         HStack(spacing:10) {
                             Image(systemName:confirmed == requested.count ? "checkmark.circle.fill":"eye.slash")
                                 .foregroundColor(confirmed == requested.count ? .green:.secondary)
-                            Text(tr("При последней проверке выключено \(confirmed) из \(requested.count)",
-                                    "Last seen off · \(confirmed) of \(requested.count)"))
-                                .font(.subheadline).foregroundColor(.secondary)
+                            Text(summary(requested))
+                                .font(.subheadline).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                         }.padding(.vertical,12)
                         Divider()
                         if model.config[.profiles] && model.config[.posts] && !Privacy.splitViewers {

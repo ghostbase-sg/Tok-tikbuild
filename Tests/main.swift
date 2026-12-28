@@ -50,6 +50,8 @@ rejects { _ = try Settings.decode(Data("{}".utf8)) }
 let ratherLong = "https://www.tiktok.com/@demo/video/7300000000000000000?utm_medium=x&foo=a%2Bb&_t=42#hi"
 let cleaned = CleanLink.make(ratherLong)!
 precondition(cleaned.absoluteString == "https://www.tiktok.com/@demo/video/7300000000000000000?foo=a%2Bb#hi")
+let photoLink = "https://www.tiktok.com/@demo/photo/98765?share_user_id=78&%75_code=12&photo_id=2&share_scene=1&sender_user_sec_id=xyz&source=h5&foo=a%2Bb"
+precondition(CleanLink.make(photoLink)?.absoluteString == "https://www.tiktok.com/@demo/photo/98765?photo_id=2&source=h5&foo=a%2Bb")
 for bad in ["https://evil.test/?tiktok.com", "https://faketiktok.com", "http://tiktok.com", "https://x@tiktok.com", "file:///tmp/foo", "https://tiktok.com.evil.test"] {
     precondition(CleanLink.make(bad) == nil)
 }
@@ -73,6 +75,10 @@ for link in ["http://www.tiktok.com/file","https://tiktok.com.evil.com/movie","h
 let build4 = Data(##"{"schema":1,"language":"ru","enabled":["saveMedia","profiles"],"lists":{"tags":["#жара"]},"accent":"rose","mine":"system","others":"circle","myRadius":0.3,"otherRadius":0.3,"opacity":1,"speed":1.5}"##.utf8)
 var upgraded = try Settings.decode(build4)
 precondition(upgraded.hasPostMenu && upgraded[.tags] == ["#жара"] && upgraded.others == .circle && upgraded.saveTo == nil)
+precondition(upgraded.tabIcons == nil)
+upgraded.tabIcons = .outline
+let roundTrip = try Settings.decode(upgraded.encode())
+precondition(roundTrip.tabIcons == .outline)
 upgraded[.exactWords] = true
 upgraded[.words] = ["чай","no thanks"]
 upgraded[.alwaysShow] = ["@friend"]
@@ -121,6 +127,12 @@ precondition(PrivacyControl.recognize("Статус „Прочитано“",pa
 precondition(PrivacyControl.recognize("Статус «Прочитано»",page:nil,subtitle:nil) == .read)
 precondition(PrivacyControl.recognize("Viewer history",page:nil,subtitle:nil) == .viewers)
 precondition(PrivacyControl.recognize("Watch history",page:nil,subtitle:nil) == nil)
+let rootPrivacy = IndexPath(indexes:[1,0]), directPrivacy = IndexPath(indexes:[2,4])
+let sections = [rootPrivacy:"конфиденциальность",directPrivacy:"зрители"]
+precondition(PrivacyControl.posts.destination(in:sections,includeParent:true) == directPrivacy)
+precondition(PrivacyControl.read.destination(in:sections,includeParent:true) == rootPrivacy)
+precondition(PrivacyControl.read.destination(in:sections,includeParent:false) == nil)
+precondition(PrivacyControl.active.destination(in:[rootPrivacy:"activity status",directPrivacy:"activity status"],includeParent:true) == nil)
 var ghost = Settings()
 ghost[.profiles] = true
 ghost[.ghost] = true

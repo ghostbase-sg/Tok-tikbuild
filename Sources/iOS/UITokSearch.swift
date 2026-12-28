@@ -55,9 +55,10 @@ struct SearchEntry: Identifiable {
         add(.look,"shape","Форма аватаров","Avatar shape","скругление квадрат круг печенье радиус обводка cookie avatar radius stories live rings")
         add(.look,"tabScale","Масштаб значков","Icon size","размер нижние кнопки scale buttons")
         add(.look,"tabSpacing","Расстояние между вкладками","Tab spacing","отступы панель gap")
+        add(.look,"tabIcons","Значки нижних вкладок","Tab bar icons","стиль иконки контур заливка sf symbols original outline solid glyphs")
         add(.feed,"duration","Длительность видео","Video length","продолжительность короткие длинные секунды duration short long seconds")
         add(.discussion,"opacity","Прозрачность комментариев","Comment opacity","прозрачные прозрачность сдвиг transparency")
-        add(.media,"videoCopy","Копия без водяного знака","Watermark-free copy","вотермарка скачать без водяного знака no watermark")
+        add(.media,"videoCopy","Копия без водяного знака","Watermark-free copy","водяной знак вотермарка скачать без водяного знака no watermark")
         add(.media,"videoQuality","Качество видео","Video quality","разрешение размер скачать исходник 720p 1080p resolution original quality")
         add(.media,"saveTo","Место сохранения","Save destination","фото файлы поделиться photos files share downloads")
         add(.media,"videoButton","Кнопка на видео","Post button","позиция отступ высота слева справа position height")
@@ -74,10 +75,16 @@ struct SearchEntry: Identifiable {
         let word = words(String(text.prefix(100)))
         let parts = word.split(separator:" ").map(String.init)
         guard !parts.isEmpty else { return [] }
+        let needles = parts.map { part -> String in
+            // Russian endings change with case and number. Keep short words and
+            // literal acronyms intact; exact hits still sort before partial ones.
+            guard part.count >= 6, part.allSatisfy({ $0 >= "а" && $0 <= "я" }) else { return part }
+            return String(part.dropLast(2))
+        }
         var values = [(entry:SearchEntry,score:Int)]()
         for item in catalog {
-            guard parts.allSatisfy({ item.context.contains($0) }) else { continue }
-            let quality = item.title == word ? 100:(item.title.hasPrefix(word) ? 80:(item.title.contains(word) ? 70:20))
+            guard needles.allSatisfy({ item.context.contains($0) }) else { continue }
+            let quality = item.title.hasPrefix(word) ? 80:(item.title.contains(word) ? 70:(parts.allSatisfy({ item.context.contains($0) }) ? 30:15))
             let score = quality + parts.filter { item.title.contains($0) }.count * 4 + (item.key == nil ? 1:0)
             values.append((item,score))
         }
@@ -96,11 +103,27 @@ struct SearchEntry: Identifiable {
             if (key == "videoCopy" || flag == .quickSave) && !c[.saveMedia] && !c[.saveImages] { return Flag.saveMedia.rawValue }
             return key
         case .look:
-            let needsBar = ["tabScale","tabSpacing","hiddenTabs","tabOrder","glass","centered","noTitles","tabIndicator","tabHaptics"]
+            let needsBar = ["tabIcons","tabScale","tabSpacing","hiddenTabs","tabOrder","glass","centered","noTitles","tabIndicator","tabHaptics"]
             return !c[.dock] && needsBar.contains(key) ? Flag.dock.rawValue:key
         case .player: return key == "progressWidth" && !c[.progress] ? Flag.progress.rawValue:key
         default: return key
         }
+    }
+    func prerequisite(_ c:Settings) -> String? {
+        guard let key, let route = target(c), route != key,
+              let parent = Flag(rawValue:route) else { return nil }
+        if section == .media {
+            if key == "videoButton" || flag == .toolsOnLeft {
+                return tr("Включите действие для меню публикации.","Enable an action for the post menu first.")
+            }
+            if key == "saveTo" {
+                return tr("Сначала выберите тип загрузок.","Enable a download type first.")
+            }
+            if key == "videoCopy" || flag == .quickSave {
+                return tr("Сначала включите загрузку видео или фото.","Enable video or photo downloads first.")
+            }
+        }
+        return tr("Сначала включите «\(parent.title)».","Turn on “\(parent.title)” first.")
     }
 }
 
@@ -121,23 +144,30 @@ struct SearchResults: View {
                 LazyVStack(alignment:.leading,spacing:0) {
                     ForEach(results) { hit in
                         if hit.id != results.first?.id { Divider().padding(.leading,35) }
+                        let prerequisite = hit.prerequisite(model.config)
                         NavigationLink { PanelScreen(panel:hit.section,target:hit.target(model.config)) } label: {
                             HStack(spacing:12) {
-                                Image(systemName:hit.section.icon).frame(width:22).accessibilityHidden(true)
+                                Image(systemName:hit.section.icon).font(.system(size:17,weight:.medium))
+                                    .frame(width:22).accessibilityHidden(true)
                                 VStack(alignment:.leading,spacing:4) {
-                                    Text(hit.label.text).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+                                    Text(hit.flag?.quickLabel ?? hit.label.text).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                                     if hit.key != nil {
                                         Text(hit.section.title).font(.footnote).foregroundColor(.secondary)
                                     }
+                                    if let prerequisite {
+                                        Text(prerequisite).font(.footnote).foregroundColor(.secondary)
+                                            .fixedSize(horizontal:false,vertical:true)
+                                    }
                                 }
                                 Spacer(minLength:0)
-                                if let key = hit.flag, model.config[key] {
-                                    Image(systemName:"checkmark").font(.footnote.bold()).foregroundColor(model.config.readableTint)
+                                if prerequisite == nil, let key = hit.flag, model.config[key] {
+                                    Image(systemName:"checkmark").font(.system(size:14,weight:.bold)).foregroundColor(model.config.readableTint)
                                         .accessibilityLabel(tr("Включено","On"))
                                 }
                                 NextArrow()
-                            }.foregroundColor(.primary).padding(.vertical,12).frame(minHeight:53).contentShape(Rectangle())
-                        }.buttonStyle(RowPress())
+                            }.multilineTextAlignment(.leading).foregroundColor(.primary).padding(.vertical,12)
+                                .frame(minHeight:53).contentShape(Rectangle())
+                        }.buttonStyle(RowPress()).accessibilityIdentifier("JerkTok.result."+hit.id)
                     }
                 }
             }
@@ -155,11 +185,11 @@ struct PinSettings: View {
             SearchLine(placeholder:tr("Найти переключатель","Find a switch"),text:$query)
             if normal(query).isEmpty {
                 Card {
-                    HStack {
+                    SettingValue {
                         Text(tr("Закреплено","Pinned")).font(.headline)
-                        Spacer()
+                    } value: {
                         Text("\(pinned.count) / 5").foregroundColor(.secondary).monospacedDigit()
-                    }.frame(minHeight:52)
+                    }.padding(.vertical,8).frame(minHeight:52)
                     if pinned.isEmpty {
                         Note(tr("Выберите до пяти переключателей. Они появятся на главной странице JerkTok.",
                                 "Choose up to five switches for the JerkTok home screen.")).padding(.bottom,14)

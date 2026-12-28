@@ -11,11 +11,11 @@ struct AvatarControls: View {
         let c = model.config
         Card(tr("Форма аватаров","Avatar shapes")) {
             VStack(spacing:16) {
-                HStack(spacing:8) {
+                SettingChoices(spacing:8) {
                     face(true,mode:c.mine,radius:own ? draft ?? c.myRadius:c.myRadius)
                     face(false,mode:c.others,radius:!own ? draft ?? c.otherRadius:c.otherRadius)
                 }
-                let columns = Array(repeating:GridItem(.flexible(),spacing:6),count:size.isAccessibilitySize ? 2:3)
+                let columns = Array(repeating:GridItem(.flexible(),spacing:6),count:size >= .accessibility3 ? 1:(size.isAccessibilitySize ? 2:3))
                 LazyVGrid(columns:columns,spacing:7) {
                     ForEach(AvatarStyle.allCases,id:\.self) { style in
                         shapeButton(style)
@@ -28,15 +28,20 @@ struct AvatarControls: View {
             }
             Divider()
             NavigationLink { AvatarHandle() } label: {
-                HStack(spacing:10) {
-                    Image(systemName:"at").font(.body.weight(.medium)).frame(width:22)
-                    Text(tr("Мой аккаунт","My account")).fixedSize(horizontal:false,vertical:true)
-                    Spacer(minLength:4)
-                    let handle = c[.myHandle].first
-                    Text(handle.map { "@"+account($0) } ?? tr("Авто","Auto"))
-                        .font(.subheadline).foregroundColor(.secondary).lineLimit(1).truncationMode(.middle)
-                    NextArrow()
-                }.frame(minHeight:53).foregroundColor(.primary).contentShape(Rectangle())
+                SettingValue {
+                    HStack(spacing:10) {
+                        Image(systemName:"at").font(.system(size:17,weight:.medium)).frame(width:22)
+                        Text(tr("Мой аккаунт","My account")).fixedSize(horizontal:false,vertical:true)
+                    }
+                } value: {
+                    HStack(spacing:10) {
+                        let handle = c[.myHandle].first
+                        Text(handle.map { "@"+account($0) } ?? tr("Авто","Auto"))
+                            .font(.subheadline).foregroundColor(TokPalette.detail).lineLimit(size.isAccessibilitySize ? nil:1)
+                            .truncationMode(.middle)
+                        NextArrow()
+                    }
+                }.padding(.vertical,7).frame(minHeight:53).foregroundColor(.primary).contentShape(Rectangle())
             }.buttonStyle(RowPress()).indexed(Group.myHandle.rawValue)
         }
         .animation(reduced ? nil:.easeInOut(duration:0.22),value:own)
@@ -95,7 +100,7 @@ struct AvatarControls: View {
                     }
                 }.frame(width:23,height:23)
                 Text(style.title).font(.caption.weight(selected ? .semibold:.medium))
-                    .multilineTextAlignment(.center).lineLimit(size.isAccessibilitySize ? 3:2).minimumScaleFactor(0.76)
+                    .multilineTextAlignment(.center).lineLimit(size.isAccessibilitySize ? nil:2).minimumScaleFactor(0.76)
             }.padding(.vertical,7).padding(.horizontal,2).frame(maxWidth:.infinity,minHeight:72)
                 .foregroundColor(.primary)
                 .background(selected ? config.readableTint.opacity(0.11):Color.secondary.opacity(0.06),
@@ -133,7 +138,7 @@ private struct AvatarHandle: View {
                         .submitLabel(.done).onSubmit { if valid { save() } }
                     if !handle.isEmpty {
                         Button { handle = ""; focused = true } label: {
-                            Image(systemName:"xmark.circle.fill").frame(width:36,height:44).foregroundColor(.secondary)
+                            Image(systemName:"xmark.circle.fill").font(.system(size:18)).frame(width:44,height:44).foregroundColor(.secondary)
                         }.accessibilityLabel(tr("Очистить","Clear"))
                     }
                 }.frame(minHeight:54)

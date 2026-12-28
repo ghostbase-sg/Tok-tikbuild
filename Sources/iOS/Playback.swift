@@ -5,15 +5,45 @@ import UIKit
 enum Playback {
     static weak var current: NSObject?
     static weak var pipComponent: NSObject?
+    // During a swipe two cards can briefly be displayed. Never let a callback
+    // for the next card take over the current card's native progress policy.
+    private static let progressByPost = NSMapTable<NSObject,NSObject>(
+        keyOptions:[.weakMemory,.objectPointerPersonality],valueOptions:.weakMemory)
+    static weak var progressManager: NSObject? {
+        didSet {
+            if let progressManager, let post = obj(progressManager,"model") {
+                progressByPost.setObject(progressManager,forKey:post)
+            } else if !Model.shared.config[.progress] { progressByPost.removeAllObjects() }
+        }
+    }
+    static func retireProgress(_ manager: NSObject) {
+        if let post = obj(manager,"model"), progressByPost.object(forKey:post) === manager {
+            progressByPost.removeObject(forKey:post)
+        }
+        if progressManager === manager { progressManager = nil }
+    }
+    static func progress(for post: NSObject) -> NSObject? {
+        if let manager = progressByPost.object(forKey:post), obj(manager,"model") === post { return manager }
+        if let manager = progressManager, obj(manager,"model") === post { return manager }
+        return nil
+    }
     private static var original: Double?
     private static var applied: Double?
     private static var adjusting = false
 
     static func belongs(_ candidate: NSObject?,to post: NSObject,in root: UIView) -> Bool {
         guard let candidate, matches(candidate,"TTKMediaVideoPlayerController") || matches(candidate,"AWEVideoPlayerController") else { return false }
-        if let model = obj(candidate,"model"), model !== post { return false }
+        let model = obj(candidate,"model")
+        if let model, model !== post { return false }
         for field in ["playerView","view"] {
-            if let view = obj(candidate,field) as? UIView, view === root || view.isDescendant(of:root) { return true }
+            guard let view = obj(candidate,field) as? UIView else { continue }
+            if view === root || view.isDescendant(of:root) { return true }
+            // Some cells keep the playback surface behind the interaction
+            // root. Accept a sibling only with both ownership checks and the
+            // same on-screen video area, never a preloaded adjacent surface.
+            if model === post, let controller = root.presenter, obj(controller,"model") === post,
+               obj(controller,"videoController") === candidate, view.window === root.window, view.displayed,
+               view.convert(view.bounds,to:root).contains(CGPoint(x:root.bounds.midX,y:root.bounds.midY)) { return true }
         }
         return false
     }
@@ -55,6 +85,7 @@ private final class ProgressSlider: UIControl, JTDecoration {
     private let fill = UIView()
     private let thumb = UIView()
     private let time = Badge()
+    private let seekCapable: Bool
     private weak var native: NSObject?
     private weak var player: AVPlayer?
     private weak var playerItem: AVPlayerItem?
@@ -68,6 +99,7 @@ private final class ProgressSlider: UIControl, JTDecoration {
     private var startPoint: CGPoint = .zero
 
     init(player: AVPlayer?,native: NSObject?,owner: NSObject,post: NSObject,allowDrag: Bool) {
+        seekCapable = allowDrag
         super.init(frame:.zero)
         self.player = player
         self.playerItem = player?.currentItem
@@ -115,9 +147,9 @@ private final class ProgressSlider: UIControl, JTDecoration {
                 self.display(value.seconds,duration:item.duration.seconds)
             }
             display(player.currentTime().seconds,duration:playerItem.duration.seconds)
-        } else if native != nil {
+        } else if native != nil || matches(owner,"AWEAwemeBaseViewController") {
             let clock = Timer(timeInterval:0.25,repeats:true) { [weak self] timer in
-                guard let self, self.window != nil, self.native != nil else { timer.invalidate(); return }
+                guard let self, self.window != nil, self.owner != nil else { timer.invalidate(); return }
                 self.tick()
             }
             clock.tolerance = 0.06
@@ -142,19 +174,48 @@ private final class ProgressSlider: UIControl, JTDecoration {
     }
 
     private func tick() {
-        guard target == nil, let native,
-              let seconds = number(native,"currentPlaybackTime")?.doubleValue,
-              let length = number(native,"duration")?.doubleValue else { return }
+        guard target == nil, let post, obj(owner,"model") === post else { return }
+        if let model = obj(native,"model"), model !== post { isHidden = true; return }
+        // AWEAwemeBaseViewController in 483034 also exposes playback time
+        // when the protocol-typed videoController is a wrapper. durationS
+        // provides seconds without guessing the units of the raw duration.
+        guard let seconds = number(native,"currentPlaybackTime")?.doubleValue ??
+                number(owner,"currentPlaybackTime")?.doubleValue else { isHidden = true; return }
+        var length = number(native,"duration")?.doubleValue ?? 0
+        if !length.isFinite || length <= 0 {
+            length = number(obj(post,"video"),"durationS")?.doubleValue ?? 0
+        }
         if abs(seconds-position) < 0.001 && duration == length && !yes(native,"isPlaying") {
             timer?.fireDate = Date(timeIntervalSinceNow:0.75)
-            return
         }
         display(seconds,duration:length)
+    }
+    private func canSeek(_ post: NSObject) -> Bool {
+        guard seekCapable, yes(post,"progressBarDraggable"), native != nil || player != nil else { return false }
+        guard let manager = Playback.progress(for:post) else { return true }
+        return !yes(manager,"isNotAllowSeek") && number(manager,"allowsDraggableProgressbar")?.boolValue != false
     }
     private func display(_ seconds: Double,duration: Double) {
         guard target == nil, window != nil, UIApplication.shared.applicationState == .active else { return }
         guard let post, obj(owner,"model") === post,
               duration.isFinite, duration > 0, seconds.isFinite else { isHidden = true; return }
+        if let manager = Playback.progress(for:post) {
+            // TikTok can bring back its own timeline mid-playback. Leave its
+            // gestures and visuals alone while it is actually on screen.
+            let slider = (obj(manager,"progressSlider") as? UIView) ?? (obj(manager,"sliderView") as? UIView)
+            if yes(manager,"isDragging") ||
+                (slider?.window === window && (slider?.bounds.width ?? 0) > bounds.width*0.45 && slider?.displayed == true) {
+                isHidden = true
+                return
+            }
+        }
+        let enabled = canSeek(post)
+        if enabled != isUserInteractionEnabled {
+            isUserInteractionEnabled = enabled
+            thumb.isHidden = !enabled
+            accessibilityTraits = enabled ? .adjustable:.staticText
+        }
+        if !isHidden && self.duration == duration && position == seconds { return }
         self.duration = duration
         position = min(max(seconds,0),duration)
         isHidden = false
@@ -197,7 +258,7 @@ private final class ProgressSlider: UIControl, JTDecoration {
         return abs(p.y-bounds.midY) <= (nearThumb ? 22:12) && p.x >= -6 && p.x <= bounds.width+6
     }
     override func beginTracking(_ touch: UITouch,with event: UIEvent?) -> Bool {
-        guard duration > 0, let post, yes(post,"progressBarDraggable"), obj(owner,"model") === post else { return false }
+        guard duration > 0, let post, canSeek(post), obj(owner,"model") === post else { return false }
         startPoint = touch.location(in:self)
         preview(startPoint)
         return true
@@ -230,7 +291,7 @@ private final class ProgressSlider: UIControl, JTDecoration {
     override func accessibilityDecrement() { seek(to:position-min(5,duration/10)) }
     private func seek(to seconds: Double) {
         guard isUserInteractionEnabled, let post, obj(owner,"model") === post, duration > 0,
-              yes(post,"progressBarDraggable"), seconds.isFinite else { return }
+              canSeek(post), seconds.isFinite else { return }
         let target = min(duration,max(0,seconds))
         if let native {
             guard JTSeek(native,target) else { return }
@@ -274,11 +335,9 @@ extension Effect {
             .first { Playback.belongs($0,to:post,in:root) }
         let focus = c[.focusMode] && PostTools.focus
         let av = native == nil ? Visible.player(Visible.nodes(root,budget:390)):nil
-        if native == nil && av == nil {
-            if attempt < 2 {
-                later(attempt == 0 ? 0.3:0.65) { [weak root,weak post] state,_ in
-                    if let root, let post { state.attachPlayer(root,post:post,attempt:attempt+1) }
-                }
+        if native == nil && av == nil && attempt < 2 {
+            later(attempt == 0 ? 0.3:0.65) { [weak root,weak post] state,_ in
+                if let root, let post { state.attachPlayer(root,post:post,attempt:attempt+1) }
             }
             return
         }
@@ -311,7 +370,8 @@ extension Effect {
             }
         }
         guard !focus else { return }
-        if c[.progress] {
+        if c[.progress], native != nil || av != nil ||
+            (matches(owner,"AWEAwemeBaseViewController") && (number(obj(post,"video"),"durationS")?.doubleValue ?? 0) > 0) {
             let avPlayer = native == nil ? av?.1:nil
             let canDrag = yes(post,"progressBarDraggable") && (matches(native,"TTKMediaVideoPlayerController") || avPlayer != nil)
             let bar = ProgressSlider(player:avPlayer,native:native,owner:owner,post:post,allowDrag:canDrag)

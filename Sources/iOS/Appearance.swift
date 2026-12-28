@@ -96,8 +96,9 @@ struct DockView: View {
                     if isCreate {
                         createIcon.scaleEffect(min(1.13,scale))
                     } else {
-                        Image(systemName:TokTab.symbol(item.name)).symbolVariant(active ? .fill:.none)
-                            .font(.system(size:18.5,weight:active ? .semibold:.medium))
+                        let custom = (config.tabIcons ?? .original).symbol(item.name)
+                        Image(systemName:custom ?? TokTab.symbol(item.name)).symbolVariant(custom == nil && active ? .fill:.none)
+                            .font(.system(size:18.5,weight:active && custom == nil ? .semibold:.medium))
                             .scaleEffect(scale).frame(height:26)
                         if !config[.noTitles] {
                             Text(TokTab.title(item.name)).font(.system(size:9,weight:active ? .semibold:.regular))
@@ -146,7 +147,7 @@ struct AppearanceView: View {
             Card {
                 NavigationLink { PanelScreen(panel:.overlays) } label: {
                     HStack(spacing:12) {
-                        Image(systemName:Panel.overlays.icon).frame(width:22)
+                        Image(systemName:Panel.overlays.icon).font(.system(size:17)).frame(width:22)
                         Text(Panel.overlays.title)
                         Spacer(minLength:2)
                         NextArrow()

@@ -71,6 +71,8 @@ final class Effect {
     var revision = 0
     var identity: String?
     var awaitingDisplay = false
+    var awaitingCenter = false
+    var queued = false
     var reflow: (() -> Void)?
     var retained: AnyObject?
     func install(_ view: UIView, in host: UIView) {
@@ -90,6 +92,7 @@ final class Effect {
         reflow = nil
         identity = nil
         awaitingDisplay = false
+        awaitingCenter = false
     }
     func later(_ delay: Double,_ call: @escaping (Effect, NSObject) -> Void) {
         let version = revision
@@ -110,6 +113,7 @@ final class Host: NSObject {
             && NSClassFromString("TTKSettingsViewController") != nil
     }
     private var running = false
+    private var previous: Settings?
     private let effects = NSMapTable<NSObject,Effect>(keyOptions:[.weakMemory,.objectPointerPersonality],valueOptions:.strongMemory)
     weak var presented: UIViewController?
     weak var settingsController: UIViewController?
@@ -158,8 +162,10 @@ final class Host: NSObject {
             return c[f] || c[counter]
         case "post": return c.changesFeed
         case "commentCell","discussion": return c.changesComments
+        case "commentPhoto": return c[.saveImages]
         case "cover": return c[.profileStats]
         case "chat": return c.changesChat || ChatLock.any
+        case "chatPreview": return ChatLock.any || c[.lockChats]
         case "message": return c[.keepText] || c[.exactTime] || c[.voiceNotes]
         case "inbox": return c[.markRead]
         case "privacy","privacyPage": return !c.wantsPrivacy.isEmpty
@@ -173,17 +179,21 @@ final class Host: NSObject {
     }
     @objc private func changed() {
         let config = Model.shared.config
+        let changes = HostChanges(from:previous,to:config)
+        previous = config
         var roles = ["settings"]
-        let optional = ["privacy","commentCell","discussion","cover","avatar","header","replies","chat","message","inbox","tabs","likes","comments","saves","shares"]
+        let optional = ["privacy","commentCell","commentPhoto","discussion","cover","avatar","header","replies","chat","chatPreview","message","inbox","tabs","likes","comments","saves","shares"]
         roles += optional.filter { enabled($0) }
         Privacy.shared.sync(config)
         ChatLock.changed()
         if enabled("privacy") { roles.append("privacyPage") }
         if config.changesFeed || !config.enabled.isDisjoint(with:[.likeVideo,.favorite,.repost]) {
-            roles += ["feedCell","retireFeedCell","post","postChanged"]
+            roles += ["feedCell","settledCell","settledPost","retireFeedCell","post","postChanged"]
         }
         if !config[.focusMode] { PostTools.focus = false }
         if config.wantsPlayer { roles.append("player") }
+        if config[.progress] { roles += ["progressSource","progressRetire"] }
+        else { Playback.progressManager = nil }
         if config[.pip] { roles += ["pipSource","pipRetire"] }
         else { Playback.pipComponent = nil }
         if config[.noDouble] || config[.likeVideo] { roles.append("double") }
@@ -193,12 +203,14 @@ final class Host: NSObject {
         if enabled("commentCell") { roles += ["showComment","endComment"] }
         // A feed-only preference must not install callbacks in every message,
         // profile, avatar or comment cell. Keep reuse paired with each feature.
-        let reusable = ["post","message","inbox","avatar","cover","commentCell","discussion","comments","shares"]
+        let reusable = ["post","message","inbox","chatPreview","avatar","cover","commentCell","commentPhoto","discussion","comments","shares"]
         roles += reusable.filter { roles.contains($0) }.map { "retire." + $0 }
         roles += Panel.confirm.flags.filter { config[$0] }.map(\.rawValue)
         if config[.noRefresh] { roles.append("refresh") }
         if config[.noShift] { roles.append("noShift") }
-        if config[.dock] && (config[.tabHaptics] || config[.tabIndicator]) { roles.append("tabTapped") }
+        if config[.dock] && (config[.tabHaptics] || config[.tabIndicator] || (config.tabIcons ?? .original) != .original) {
+            roles.append("tabTapped")
+        }
         if config[.stopStories] { roles.append("stories") }
         JTConnect(roles, { receiver, role in Host.instance.receive(receiver,role) },
                   { receiver, action, next in Confirmations.route(receiver,action,next) })
@@ -207,6 +219,7 @@ final class Host: NSObject {
             guard let state = effects.object(forKey:item) else { continue }
             let role = state.role
             if enabled(role) {
+                if !changes.refreshes(role) { continue }
                 if role == "tabs" { state.identity = nil }
                 receive(item,role)
             } else {
@@ -233,7 +246,7 @@ final class Host: NSObject {
             while let controller = stack.popLast(), budget > 0 {
                 budget -= 1
                 guard let view = controller.viewIfLoaded, view.displayed else { continue }
-                if matches(controller,"AWEAwemeBaseViewController") {
+                if matches(controller,"AWEAwemeBaseViewController"), !isChatAttachment(controller) {
                     if let window = view.window, view.convert(view.bounds,to:window)
                         .contains(CGPoint(x:window.bounds.midX,y:window.bounds.midY)) {
                         post = controller
@@ -259,18 +272,45 @@ final class Host: NSObject {
         effects.removeObject(forKey:item)
         if item === post { post = nil }
     }
+    private func centered(_ view: UIView?) -> Bool {
+        guard let view, let window = view.window, view.displayed else { return false }
+        return view.convert(view.bounds,to:window).contains(CGPoint(x:window.bounds.midX,y:window.bounds.midY))
+    }
+    // Chat-room attachments can inherit the same base controller as posts.
+    // Never install public feed actions on an attachment viewer.
+    private func isChatAttachment(_ item: NSObject) -> Bool {
+        matches(item,"AWEIMChatRoomDMMediaDetailCellController")
+            || matches(item,"AWEIMChatRoomLivePhotoDetailCellController")
+            || matches(item,"AWEIMChatRoomPictureDetailCellController")
+            || matches(item,"AWEIMChatRoomVideoDetailCellController")
+            || matches(item,"TTKCanvasPlatformDMPictureDetailCellController")
+    }
+    private func learnedProfile(_ controller: NSObject) {
+        guard let id = string(obj(controller,"user"),"userID"), id != "0", id != TabLayout.me else { return }
+        TabLayout.me = id
+        guard enabled("avatar") else { return }
+        // The current profile often arrives a frame after the avatars.
+        // Refresh only live avatar bindings, leaving other feed effects alone.
+        for case let avatar as NSObject in effects.keyEnumerator().allObjects {
+            guard effects.object(forKey:avatar)?.role == "avatar",
+                  let view = obj(avatar,"view") as? UIView, view.displayed else { continue }
+            receive(avatar,"avatar")
+        }
+    }
     func receive(_ item: NSObject,_ role: String) {
         switch role {
         case "tabTapped": TabLayout.tapped(item); return
         case "account":
-            if let uid = string(obj(item,"user"),"userID") { TabLayout.me = uid }
+            learnedProfile(item)
             if enabled("profileSurface") { receive(item,"profileSurface") }
             return
         case "profile":
-            if yes(item,"isCurrentUser") { TabLayout.me = string(obj(item,"user"),"userID") }
+            if yes(item,"isCurrentUser") { learnedProfile(item) }
             if enabled("profileSurface") { receive(item,"profileSurface") }
             return
         case "player": Playback.didPlay(item); return
+        case "progressSource": Playback.progressManager = item; return
+        case "progressRetire": Playback.retireProgress(item); return
         case "pipSource": Playback.pipComponent = item; return
         case "pipRetire":
             if Playback.pipComponent === item { Playback.pipComponent = nil }
@@ -301,16 +341,31 @@ final class Host: NSObject {
             return
         case "chatHide": if let vc = item as? UIViewController { ChatLock.hide(vc) }; return
         case let ending where ending.hasPrefix("retire."): retire(item); return
-        case "feedCell":
-            if let vc = obj(item,"viewController") as? UIViewController { receive(vc,"post") }
+        case "feedCell","settledCell":
+            if let vc = obj(item,"viewController") as? UIViewController {
+                receive(vc,role == "settledCell" ? "settledPost":"post")
+            }
             return
         case "retireFeedCell":
             if let vc = obj(item,"viewController") as? UIViewController { retire(vc) }
             return
         case "postChanged":
-            if item === post { receive(item,"post") }
+            if item === post || effects.object(forKey:item)?.role == "post" { receive(item,"post") }
             return
-        case "post": post = item as? UIViewController
+        case "settledPost":
+            guard let vc = item as? UIViewController, !isChatAttachment(vc), centered(vc.viewIfLoaded) else { return }
+            post = vc
+            // Will-display may arrive while paging, before layout or before
+            // the new post has a model. Reconcile once at the end of the swipe.
+            if let state = effects.object(forKey:item), state.role == "post",
+               !state.awaitingDisplay, !state.awaitingCenter,
+               state.identity == string(obj(item,"model"),"itemID") { return }
+            receive(item,"post")
+            return
+        case "post":
+            guard !isChatAttachment(item) else { return }
+            if let vc = item as? UIViewController, item !== post,
+               !centered(post?.viewIfLoaded) || centered(vc.viewIfLoaded) { post = vc }
         case "tabs": tabs = item as? UIView
         default: break
         }
@@ -328,7 +383,17 @@ final class Host: NSObject {
         state.owner = item
         state.role = role
         effects.setObject(state,forKey:item)
-        state.later(0) { effect,owner in self.apply(effect,owner,attempt:0) }
+        if role == "chatPreview", let container = item as? UIView { state.chatPreview(container); return }
+        // The text bubble, its superclass and the list can all report the
+        // same display. Resolve only the most recent binding on the next turn.
+        guard !state.queued else { return }
+        state.queued = true
+        DispatchQueue.main.async { [weak state] in
+            guard let state else { return }
+            state.queued = false
+            guard let owner = state.owner, self.effects.object(forKey:owner) === state else { return }
+            self.apply(state,owner,attempt:0)
+        }
     }
     private func apply(_ state: Effect,_ item: NSObject,attempt: Int) {
         let ownerView = (item as? UIViewController)?.viewIfLoaded
@@ -346,8 +411,12 @@ final class Host: NSObject {
         state.awaitingDisplay = false
         switch state.role {
         case "likes","comments","shares","saves": state.rightButton(view)
-        case "post": state.feed(item,view)
+        case "post":
+            state.awaitingCenter = !centered(view)
+            if !state.awaitingCenter { post = item as? UIViewController }
+            state.feed(item,view)
         case "commentCell": state.comment(view)
+        case "commentPhoto": state.commentPhoto(item,in:view)
         case "discussion": state.discussion(item,view)
         case "replies": Discussion.expand(view)
         case "cover": state.cover(view)
@@ -362,6 +431,7 @@ final class Host: NSObject {
         case "privacy": Privacy.visit(view)
         case "privacyPage":
             if let table = obj(item,"tableView") as? UITableView {
+                if let screen = item as? UIViewController { Privacy.continueNavigation(screen,table) }
                 for cell in table.visibleCells where matches(cell,"PNSSwitchCell") { Privacy.visit(cell) }
             }
         default: break

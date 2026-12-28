@@ -11,6 +11,7 @@ typedef void (^JTDecision)(NSObject *receiver, NSString *action, JTContinuation 
 void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide);
 NSUInteger JTBoundCount(void);
 id _Nullable JTValue(NSObject * _Nullable receiver, NSString *field);
+BOOL JTSettingsLink(NSObject *model);
 NSIndexPath * _Nullable JTCommentIndex(NSObject *manager, NSObject *comment);
 NSObject * _Nullable JTCommentAtIndex(NSObject *manager, NSIndexPath *index);
 UIView * _Nullable JTCommentThumbnail(UIView *panel, NSInteger index);

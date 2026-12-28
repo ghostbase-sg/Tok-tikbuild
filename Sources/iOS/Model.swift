@@ -38,7 +38,10 @@ final class Model: ObservableObject {
         didSet {
             guard config != oldValue else { return }
             if let data = try? config.encode() { defaults.set(data,forKey:key) }
-            rules = FilterRules(config)
+            rules.update(config)
+            var comparable = oldValue
+            comparable.pinned = config.pinned
+            if comparable == config { return }
             NotificationCenter.default.post(name:.jtChanged,object:nil)
         }
     }
@@ -59,7 +62,7 @@ final class Model: ObservableObject {
     func setPinned(_ flag: Flag,_ on: Bool) {
         var values = config.pinned ?? []
         if on {
-            guard !values.contains(flag), values.count < 5 else { return }
+            guard flag.canPin, !values.contains(flag), values.count < 5 else { return }
             values.append(flag)
         } else { values.removeAll { $0 == flag } }
         config.pinned = values.isEmpty ? nil:values
@@ -103,10 +106,16 @@ enum TypeScale {
         for family in ["TikTok2026060101VF-Light","TikTokSans-Light"] {
             guard let variable = UIFont(name:family,size:size) else { continue }
             let variation = UIFontDescriptor.AttributeName(rawValue:kCTFontVariationAttribute as String)
-            let axes: [NSNumber:NSNumber] = [NSNumber(value:0x77676874):NSNumber(value:weight)]
+            // Both registered variable fonts expose optical size and weight.
+            let point = max(family == "TikTokSans-Light" ? 17:12,min(size,family == "TikTokSans-Light" ? 28:36))
+            let axes: [NSNumber:NSNumber] = [NSNumber(value:0x77676874):NSNumber(value:max(300,min(900,weight))),
+                                             NSNumber(value:0x6f70737a):NSNumber(value:Double(point))]
             let descriptor = variable.fontDescriptor.addingAttributes([variation:axes])
             return scale.scaledFont(for:UIFont(descriptor:descriptor,size:size))
         }
+        let face = weight >= 650 ? "Bold":(weight >= 500 ? "Medium":"Regular")
+        let fallback = (size > 18 ? "TikTokSansDisplay-":"TikTokSansText-") + face
+        if let font = UIFont(name:fallback,size:size) { return scale.scaledFont(for:font) }
         let level: UIFont.Weight = weight >= 600 ? .semibold:(weight > 400 ? .medium:.regular)
         return scale.scaledFont(for:.systemFont(ofSize:size,weight:level))
     }

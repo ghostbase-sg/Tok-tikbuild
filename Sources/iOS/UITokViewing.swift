@@ -12,13 +12,13 @@ struct PlayerSettings: View {
                 VStack(spacing:4) {
                     ValueSlider(title:tr("Скорость","Speed"),value:$model.config.speed,range:0.25...3,step:0.25,
                                 label:{ PostTools.speedTitle($0) },preview:{ rate = $0 })
-                    HStack(spacing:5) {
+                    SettingChoices(columns:3,spacing:5) {
                         ForEach([0.5,1.0,1.5,2.0,3.0],id:\.self) { value in
                             let on = abs((rate ?? c.speed)-value) < 0.001
                             Button { model.config.speed = value } label: {
                                 Text(PostTools.speedTitle(value))
                                     .font(.subheadline.monospacedDigit().weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
-                                    .frame(maxWidth:.infinity,minHeight:35)
+                                    .padding(.vertical,4).frame(maxWidth:.infinity,minHeight:35)
                                     .foregroundColor(on ? c.contrastOnTint:.primary)
                                     .background(on ? c.tint:Color.secondary.opacity(0.09),in:Capsule())
                                     .frame(minHeight:44).contentShape(Rectangle())
@@ -39,7 +39,7 @@ struct PlayerSettings: View {
                     VStack(spacing:0) {
                         TimelinePreview(width:CGFloat(thickness ?? c.progressWidth ?? 2),tint:c.tint)
                         ValueSlider(title:tr("Толщина шкалы","Bar thickness"),value:model.preference(\.progressWidth,2),
-                                    range:1...6,step:1,label:{ "\(Int($0)) pt" },preview:{ thickness = $0 })
+                                    range:1...6,step:1,label:{ tr("\(Int($0)) пт","\(Int($0)) pt") },preview:{ thickness = $0 })
                     }.indexed("progressWidth")
                 }
             }
@@ -82,7 +82,8 @@ private struct TimelinePreview: View {
                         })
                 }.frame(height:32)
             }.padding(.horizontal,14).padding(.bottom,4)
-        }.frame(height:105).clipShape(RoundedRectangle(cornerRadius:12,style:.continuous))
+        }.dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            .frame(height:105).clipShape(RoundedRectangle(cornerRadius:12,style:.continuous))
             .accessibilityElement(children:.combine)
             .accessibilityLabel(tr("Предпросмотр шкалы времени","Seek bar preview"))
             .accessibilityValue("\(Int(position*100))%")
@@ -101,8 +102,8 @@ struct CommentSettings: View {
         let c = model.config
         SettingsPage {
             Card {
-                SettingLine(.searchComments,symbol:"magnifyingglass",hint:tr("Ищите по автору и тексту в загруженных комментариях.",
-                                                                            "Find text or a creator in loaded comments."))
+                SettingLine(.searchComments,symbol:"magnifyingglass",hint:tr("Поиск по тексту и автору среди загруженных комментариев.",
+                                                                            "Search loaded comments by text or author."))
                 Divider().padding(.leading,34)
                 SettingLine(.expand,symbol:"arrowshape.turn.up.left",hint:tr("Открывать первую группу ответов в каждой видимой ветке.",
                                                                              "Load the first group of replies in each visible thread."))
@@ -113,7 +114,7 @@ struct CommentSettings: View {
                 SettingLine(.copyText,symbol:"doc.on.doc")
                 Divider().padding(.leading,34)
                 SettingLine(.commentAuthors,symbol:"person.crop.circle.badge.minus",
-                            hint:tr("Добавляет в меню пункт «Скрыть автора».","Add a mute option to the menu."))
+                            hint:tr("Скрывайте все комментарии автора через меню •••.","Mute all comments by an author from the ••• menu."))
                 Divider().padding(.leading,34)
                 SettingLine(.blockMedia,symbol:"photo",hint:tr("Скрывайте отдельные изображения, даже в подборках.",
                                                                "Hide an individual image, including one in a set."))
@@ -148,6 +149,7 @@ struct CommentSettings: View {
                             .background(TokPalette.surface(scheme).opacity(opacity ?? c.opacity),
                                         in:RoundedRectangle(cornerRadius:13,style:.continuous))
                     }
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
                     .frame(height:121).clipShape(RoundedRectangle(cornerRadius:12,style:.continuous))
                     .accessibilityHidden(true).padding(.top,12)
                     ValueSlider(title:tr("Непрозрачность фона","Background opacity"),value:$model.config.opacity,
@@ -187,8 +189,8 @@ struct PostSettings: View {
             Card(tr("В меню ролика","In the post menu")) {
                 SettingLine(.copyCaption,symbol:"doc.on.doc")
                 Divider().padding(.leading,34)
-                SettingLine(.links,symbol:"safari",hint:tr("Скопировать ссылку без меток отслеживания или открыть в окне Safari.",
-                                                           "Copy a link without tracking tags or open it in a Safari window."))
+                SettingLine(.links,symbol:"safari",hint:tr("Скопируйте ссылку без меток отслеживания, поделитесь ею или откройте в Safari.",
+                                                           "Copy, share or open a link in Safari without tracking tags."))
             }
             if c.hasPostMenu {
                 NavigationLink(destination:PanelScreen(panel:.media,target:"videoButton")) {

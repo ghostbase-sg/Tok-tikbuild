@@ -4,10 +4,11 @@ struct Root: View {
     @ObservedObject var model = Model.shared
     @Environment(\.dismiss) var dismiss
     var page: Panel? = nil
+    var initialQuery = ""
     var body: some View {
         NavigationView {
             SwiftUI.Group {
-                if let page { page.page() } else { MainPage() }
+                if let page { page.page() } else { MainPage(query:initialQuery) }
             }
             .navigationTitle(page?.title ?? "JerkTok")
             .navigationBarTitleDisplayMode(.inline)
@@ -18,10 +19,13 @@ struct Root: View {
                     }.accessibilityLabel(tr("Назад","Back"))
                 }
                 ToolbarItem(placement:.principal) {
-                    if page == nil {
+                    if let page {
+                        Text(page.title).font(Font(TypeScale.text(17,weight:650))).lineLimit(1).minimumScaleFactor(0.32)
+                            .accessibilityAddTraits(.isHeader)
+                    } else {
                         HStack(spacing:6) {
                             Signature().frame(width:22,height:23).accessibilityHidden(true)
-                            Text("JerkTok").font(Font(TypeScale.text(18,weight:730)))
+                            Text("JerkTok").font(Font(TypeScale.text(18,weight:730))).lineLimit(1).minimumScaleFactor(0.5)
                         }.accessibilityAddTraits(.isHeader)
                     }
                 }
@@ -83,8 +87,9 @@ struct PanelScreen: View {
 
 private struct MainPage: View {
     @ObservedObject var model = Model.shared
-    @State private var query = ""
+    @State private var query:String
     @Environment(\.sizeCategory) var typeSize
+    init(query:String) { _query = State(initialValue:query) }
     var body: some View {
         SettingsPage {
             SearchLine(placeholder:tr("Поиск по настройкам","Search settings"),text:$query)
@@ -115,7 +120,7 @@ private struct MainPage: View {
         }
     }
     @ViewBuilder private var featured: some View {
-        if typeSize.isAccessibilityCategory {
+        if typeSize.isAccessibilityCategory || typeSize == .extraExtraExtraLarge || typeSize == .extraExtraLarge {
             VStack(spacing:10) { FeatureTile(panel:.privacy); FeatureTile(panel:.media) }
         } else {
             HStack(spacing:11) { FeatureTile(panel:.privacy); FeatureTile(panel:.media) }
@@ -129,16 +134,21 @@ private struct MainPage: View {
                     HStack(spacing:13) {
                         Image(systemName:section.icon).font(.system(size:19,weight:.medium)).frame(width:22)
                             .accessibilityHidden(true)
-                        Text(section.title).multilineTextAlignment(.leading).layoutPriority(1)
+                        VStack(alignment:.leading,spacing:4) {
+                            Text(section.title).fixedSize(horizontal:false,vertical:true)
+                            if typeSize.isAccessibilityCategory, let detail = detail(section) {
+                                Text(detail).font(.footnote).foregroundColor(TokPalette.detail)
+                            }
+                        }.multilineTextAlignment(.leading).layoutPriority(1)
                         Spacer(minLength:0)
-                        if let detail = detail(section) {
+                        if !typeSize.isAccessibilityCategory, let detail = detail(section) {
                             Text(detail).font(.footnote).foregroundColor(.secondary)
                                 .lineLimit(1).minimumScaleFactor(0.82)
                         }
                         NextArrow()
                     }
                     .foregroundColor(.primary).padding(.vertical,9).frame(minHeight:53).contentShape(Rectangle())
-                }.buttonStyle(RowPress())
+                }.buttonStyle(RowPress()).accessibilityIdentifier("JerkTok.panel."+section.rawValue)
             }
         }
     }
@@ -178,7 +188,7 @@ private struct FeatureTile: View {
             if c.wantsPrivacy.isEmpty { return tr("Выберите пункты","Choose options") }
             return tr("Выбрано — \(c.wantsPrivacy.count) из 4","\(c.wantsPrivacy.count) of 4 selected")
         }
-        guard c.hasMedia else { return tr("Настроить","Set up") }
+        guard c.hasMedia else { return tr("Видео, фото, звук","Video, photos, audio") }
         let route = c.saveTo ?? .photos
         if !c[.saveMedia] && !c[.saveImages] && route == .photos { return SaveTo.files.title }
         return route.title
@@ -214,6 +224,6 @@ private struct FeatureTile: View {
             }
             .clipShape(RoundedRectangle(cornerRadius:16,style:.continuous))
             .accessibilityElement(children:.combine)
-        }.buttonStyle(RowPress())
+        }.buttonStyle(RowPress()).accessibilityIdentifier("JerkTok.panel."+panel.rawValue)
     }
 }

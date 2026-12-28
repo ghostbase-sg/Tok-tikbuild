@@ -14,7 +14,7 @@ private func token(_ components: String...) -> String {
 
 private func threadID(_ conversation: NSObject?) -> String? {
     guard let user = string(conversation,"currentUserID"), let chat = string(conversation,"conversationID"),
-          user != "0", chat != "0" else { return nil }
+          user != "0", user != "-1", chat != "0", chat != "-1" else { return nil }
     return token(user,chat)
 }
 
@@ -91,14 +91,72 @@ actor TextCache {
 final class ChatLock: NSObject {
     private static let key = "sg.ghostbase.JerkTok.locked"
     private static var sessions = NSMapTable<UIViewController,ChatLock>.weakToStrongObjects()
+    // The inbox may present the chat's wrapped conversation without its
+    // currentUserID. Only the exact object bound by an identified chat can
+    // supply that missing scope. Neither IDs nor references go to disk.
+    private final class InboxBinding {
+        let scope: String
+        let fingerprint: String
+        init(_ scope: String,id: String) {
+            self.scope = scope
+            fingerprint = token(id)
+        }
+    }
+    private static var bindings: NSMapTable<NSObject,InboxBinding>?
     private static var wasCaching = false
     private static var locks = Set(UserDefaults.standard.stringArray(forKey:key) ?? []) {
-        didSet { UserDefaults.standard.set(Array(locks),forKey:key) }
+        didSet {
+            guard oldValue != locks else { return }
+            if locks.isEmpty { bindings = nil }
+            UserDefaults.standard.set(Array(locks),forKey:key)
+            // The inbox may be retained under the conversation. Rebind the
+            // existing visible rows as well as future display callbacks.
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name:.jtChanged,object:nil)
+            }
+        }
     }
     static var any: Bool { !locks.isEmpty }
+    private static func bindInbox(_ wrapper: NSObject?,scope: String) {
+        guard any, let wrapper, matches(wrapper,"AWEIMMessageConversation"),
+              let conversation = obj(wrapper,"con"), let id = string(wrapper,"conversationID"),
+              id != "0", id != "-1", string(conversation,"conversationID") == id,
+              threadID(wrapper) == scope else { return }
+        if let user = string(conversation,"currentUserID"), token(user,id) != scope {
+            bindings?.removeObject(forKey:conversation)
+            return
+        }
+        if bindings == nil {
+            bindings = NSMapTable<NSObject,InboxBinding>(keyOptions:[.weakMemory,.objectPointerPersonality],
+                                                        valueOptions:.strongMemory)
+        }
+        bindings?.setObject(InboxBinding(scope,id:id),forKey:conversation)
+    }
+    private static func inboxScope(_ chat: NSObject) -> String? {
+        guard matches(chat,"AWEIMChatModel"), let conversation = obj(chat,"conversation"),
+              let id = string(conversation,"conversationID"), id != "0", id != "-1" else { return nil }
+        if let user = string(conversation,"currentUserID") {
+            guard user != "0", user != "-1" else { return nil }
+            let scope = token(user,id)
+            if any, let binding = bindings?.object(forKey:conversation), binding.scope != scope {
+                bindings?.removeObject(forKey:conversation)
+            }
+            return scope
+        }
+        // Without any locks this ID is used only to coalesce a user-initiated
+        // read action. Never use an unscoped ID to make a protection decision.
+        if !any { return token("",id) }
+        guard let binding = bindings?.object(forKey:conversation) else { return nil }
+        guard binding.fingerprint == token(id) else {
+            bindings?.removeObject(forKey:conversation)
+            return nil
+        }
+        return binding.scope
+    }
     static func attach(_ vc: UIViewController) {
         guard vc.isViewLoaded else { return }
-        guard let id = threadID(obj(vc,"conversation")) else {
+        let conversation = obj(vc,"conversation")
+        guard let id = threadID(conversation) else {
             if any { unknown(vc) }
             else {
                 sessions.object(forKey:vc)?.remove()
@@ -106,6 +164,7 @@ final class ChatLock: NSObject {
             }
             return
         }
+        if any { bindInbox(conversation,scope:id) }
         let current = sessions.object(forKey:vc)
         if current?.thread == id { current?.refresh(); return }
         current?.remove()
@@ -115,10 +174,12 @@ final class ChatLock: NSObject {
     }
     static func hide(_ vc: UIViewController) {
         guard let session = sessions.object(forKey:vc) else { return }
+        if any, !session.thread.isEmpty { bindInbox(obj(vc,"conversation"),scope:session.thread) }
         session.cancelAuthentication()
         session.obscure()
     }
     static func changed() {
+        if !Model.shared.config[.markRead], !InboxRead.sent.isEmpty { InboxRead.sent.removeAll() }
         let caching = Model.shared.config[.keepText]
         if wasCaching && !caching { Task { await TextCache.store.releaseMemory() } }
         wasCaching = caching
@@ -127,10 +188,13 @@ final class ChatLock: NSObject {
             sessions.removeAllObjects()
         }
     }
-    static func canMark(_ chat: NSObject) -> Bool {
-        guard any else { return true }
-        guard let id = threadID(obj(chat,"conversation")) else { return false }
-        return !locks.contains(id)
+    static func markableScope(_ chat: NSObject) -> String? {
+        guard let id = inboxScope(chat), !locks.contains(id) else { return nil }
+        return id
+    }
+    static func protectedPreview(_ chat: NSObject) -> Bool {
+        guard any, let id = inboxScope(chat) else { return false }
+        return locks.contains(id)
     }
     private static func session(_ id: String,in cell: UIView) -> ChatLock? {
         guard cell.window != nil else { return nil }
@@ -278,6 +342,7 @@ final class ChatLock: NSObject {
         if locking {
             guard Model.shared.config[.lockChats] else { return }
             Self.locks.insert(thread)
+            Self.bindInbox(obj(owner,"conversation"),scope:thread)
             for case let other as ChatLock in Self.sessions.objectEnumerator()?.allObjects ?? []
                 where other !== self && other.thread == thread { other.obscure() }
             Notice.show(tr("При следующем открытии понадобится Face ID","Face ID will be required next time"),in:root)
@@ -489,7 +554,8 @@ extension Effect {
                       text.displayed, let window = text.window, window.isKeyWindow,
                       obj(obj(text,"textLayout"),"truncatedLine") == nil,
                       let target = window.hitTest(text.convert(CGPoint(x:text.bounds.midX,y:text.bounds.midY),to:window),with:nil),
-                      let row = Visible.cell(cell), target.isDescendant(of:row), !(target is JTDecoration),
+                      let row = (obj(cell,"currentCell") as? UIView) ?? Visible.cell(cell),
+                      cell.isDescendant(of:row), target.isDescendant(of:row), !(target is JTDecoration),
                       let body = string(text,"text") ?? (obj(text,"attributedText") as? NSAttributedString)?.string else { return }
                 let version = effect.revision
                 let capture = Task { [weak cell,weak message,weak effect] in
@@ -504,10 +570,29 @@ extension Effect {
     }
 }
 
+@MainActor
+private struct InboxRead: Hashable {
+    let chat: String
+    let stamp: Int64
+    let unread: Int
+    // The host may refresh the same unread row before its local badge changes.
+    // No retry timer, persistence or message content is involved.
+    static var sent: [InboxRead:CFTimeInterval] = [:]
+    init?(_ row: NSObject) {
+        guard matches(row,"AWEIMChatModel"), let unread = number(row,"unreadCount")?.intValue, unread > 0,
+              let stamp = number(row,"latestMessageCreateTime")?.int64Value, stamp > 0,
+              let scope = ChatLock.markableScope(row) else { return nil }
+        chat = scope
+        self.stamp = stamp
+        self.unread = unread
+    }
+}
+
 extension Effect {
     // Explicit bulk action. Never fetch extra conversations or mark a newly arrived row.
     func readAll(_ section:NSObject,_ view:UIView) {
-        guard let vm = obj(section,"viewModel"), matches(vm,"AWEIMInboxDMSectionViewModel") else { return }
+        guard Model.shared.config[.markRead], let vm = obj(section,"viewModel"),
+              matches(vm,"AWEIMInboxDMSectionViewModel") else { return }
         let button = Control(type:.system)
         button.tintColor = .label
         button.backgroundColor = .secondarySystemGroupedBackground
@@ -521,41 +606,59 @@ extension Effect {
             button.trailingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.trailingAnchor,constant:-17),
             button.bottomAnchor.constraint(equalTo:view.safeAreaLayoutGuide.bottomAnchor,constant:-22)])
         button.addAction(UIAction { [weak section,weak vm,weak view,weak self,weak button] _ in
-            guard let vm, let section, let self, let button, let view, view.displayed,
-                  let presenter = Host.instance.top, obj(section,"viewModel") === vm else { return }
-            let rows = (obj(vm,"chatModels") as? [NSObject] ?? []).compactMap { row -> (NSObject,Int64,Int)? in
-                guard matches(row,"AWEIMChatModel"), let unread = number(row,"unreadCount")?.intValue, unread > 0,
-                      let stamp = number(row,"latestMessageCreateTime")?.int64Value, ChatLock.canMark(row) else { return nil }
-                return (row,stamp,unread)
+            guard let vm, let section, let self, let button, button.isEnabled, let view, button.superview === view,
+                  view.displayed, Model.shared.config[.markRead], UIApplication.shared.applicationState == .active,
+                  let presenter = Host.instance.top, !(presenter is UIAlertController),
+                  presenter.presentedViewController == nil, !presenter.isBeingDismissed,
+                  obj(section,"viewModel") === vm else { return }
+            let revision = self.revision
+            let now = CACurrentMediaTime()
+            InboxRead.sent = InboxRead.sent.filter { now-$0.value < 15 }
+            var seen = Set<String>()
+            var awaitingRefresh = false
+            let rows = (obj(vm,"chatModels") as? [NSObject] ?? []).compactMap { row -> (NSObject,InboxRead)? in
+                guard let key = InboxRead(row), seen.insert(key.chat).inserted else { return nil }
+                if InboxRead.sent[key] != nil { awaitingRefresh = true; return nil }
+                return (row,key)
             }
-            let title = rows.isEmpty ? tr("Нет доступных непрочитанных диалогов","No available unread chats")
-                : tr("Пометить диалоги прочитанными?","Mark conversations as read?")
+            let empty = awaitingRefresh ? tr("Уже передано TikTok. Подождите обновления списка.","Already sent to TikTok. Wait for the list to refresh."):
+                tr("Нет доступных непрочитанных диалогов","No available unread chats")
+            let title = rows.isEmpty ? empty:tr("Пометить диалоги прочитанными?","Mark conversations as read?")
             var detail = rows.isEmpty ? "":tr("Загружено диалогов — \(rows.count). TikTok может отправить уведомления о прочтении.",
                 "\(rows.count) loaded chats. TikTok may send read receipts.")
             if ChatLock.any { detail += tr(" Защищённые чаты пропускаются."," Locked chats are skipped.") }
             let alert = UIAlertController(title:title,message:detail.isEmpty ? nil:detail,preferredStyle:.alert)
-            alert.addAction(UIAlertAction(title:rows.isEmpty ? "OK":tr("Отмена","Cancel"),style:.cancel))
+            button.isEnabled = false
+            alert.addAction(UIAlertAction(title:rows.isEmpty ? "OK":tr("Отмена","Cancel"),style:.cancel) { [weak button] _ in
+                button?.isEnabled = true
+            })
+            self.rollback.append { [weak alert] in
+                if alert?.presentingViewController != nil { alert?.dismiss(animated:false) }
+            }
             if !rows.isEmpty {
                 alert.addAction(UIAlertAction(title:tr("Прочитать все","Mark all as read"),style:.default) { _ in
-                    let revision = self.revision
-                    button.isEnabled = false
+                    guard self.revision == revision, button.superview === view, Model.shared.config[.markRead] else { return }
                     var completed = 0
-                    Task {
-                        defer { button.isEnabled = true }
-                        for (row,stamp,count) in rows {
-                            guard revision == self.revision, Model.shared.config[.markRead], view.displayed,
+                    let operation = Task {
+                        defer { button.isEnabled = true; button.accessibilityValue = nil }
+                        for (row,key) in rows {
+                            guard !Task.isCancelled, revision == self.revision, Model.shared.config[.markRead],
+                                  button.superview === view, view.displayed,
                                   obj(section,"viewModel") === vm, UIApplication.shared.applicationState == .active else { break }
-                            guard ChatLock.canMark(row), (obj(vm,"chatModels") as? [NSObject])?.contains(where:{$0 === row}) == true,
-                                  number(row,"latestMessageCreateTime")?.int64Value == stamp,
-                                  number(row,"unreadCount")?.intValue == count else { continue }
+                            guard InboxRead.sent[key] == nil, InboxRead(row) == key,
+                                  let loaded = obj(vm,"chatModels") as? NSArray,
+                                  loaded.indexOfObjectIdentical(to:row) != NSNotFound else { continue }
                             if !JTReadInboxRow(vm,row) { break }
+                            InboxRead.sent[key] = CACurrentMediaTime()
                             completed += 1
-                            try? await Task.sleep(nanoseconds:220_000_000)
+                            button.accessibilityValue = "\(completed) / \(rows.count)"
+                            if completed < rows.count { try? await Task.sleep(nanoseconds:220_000_000) }
                         }
                         if view.displayed, revision == self.revision {
                             Notice.show(tr("Передано TikTok — \(completed) из \(rows.count)","Sent to TikTok · \(completed) of \(rows.count)"),in:view)
                         }
                     }
+                    self.rollback.append { operation.cancel() }
                 })
             }
             presenter.present(alert,animated:true)

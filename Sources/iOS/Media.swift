@@ -40,10 +40,18 @@ extension SaveTo {
 enum Media {
     static func source(_ model: NSObject?,_ kind: MediaSource.Kind = .image) -> MediaSource? {
         guard let model else { return nil }
-        if let string = model as? String { return MediaSource([string],kind:kind) }
-        let urls = (model as? [String]) ?? (obj(model,"URLList") as? [String]) ?? []
-        let origin = obj(model,"originURLList") as? [String] ?? []
-        return MediaSource(urls + origin,kind:kind)
+        func urls(_ object: NSObject?) -> [String] {
+            if let text = object as? String { return [text] }
+            if let url = object as? URL { return [url.absoluteString] }
+            guard let list = object as? NSArray else { return [] }
+            return list.prefix(12).compactMap { ($0 as? String) ?? ($0 as? URL)?.absoluteString }
+        }
+        // URLList is untyped on 48.3.0. Photo slide models also return
+        // NSURL directly. Never discard an entire list due to one NSNull.
+        if model is NSString || model is NSURL || model is NSArray { return MediaSource(urls(model),kind:kind) }
+        let primary = urls(obj(model,"URLList"))
+        let origin = urls(obj(model,"originURLList"))
+        return MediaSource(primary + origin,kind:kind)
     }
     static func permission(_ post: NSObject) -> PostPermission {
         let control = obj(post,"videoControl")
@@ -121,7 +129,8 @@ enum Media {
         guard c[.saveMedia], obj(post,"video") != nil else { return nil }
         return tr("Сохранить видео","Save video")
     }
-    static func quick(_ post: NSObject,from view: UIView) {
+    typealias Validity = @MainActor () -> Bool
+    static func quick(_ post: NSObject,from view: UIView,stillCurrent: @escaping Validity) {
         let p = permission(post)
         let c = Model.shared.config
         guard p.save else { Notice.show(noPermission,in:view); return }
@@ -130,23 +139,68 @@ enum Media {
             let wants = c.videoCopy ?? .best
             let originals = p.clean && wants != .standard && photos.count <= 100 ?
                 photos.compactMap { photo($0,clean:true) }:[]
-            if originals.count == photos.count { Transfer.start(originals,from:view,clean:true); return }
+            if originals.count == photos.count { Transfer.start(originals,from:view,clean:true,stillCurrent:stillCurrent); return }
             if wants == .clean { Notice.show(noClean,in:view); return }
             let standard = photos.prefix(100).compactMap { photo($0,clean:false) }
             guard standard.count == photos.count else { Notice.show(noPermission,in:view); return }
-            Transfer.start(standard,from:view,clean:false)
+            Transfer.start(standard,from:view,clean:false,stillCurrent:stillCurrent)
         } else if c[.saveMedia], photos.isEmpty {
             let option = c.videoCopy ?? .best
             guard let choice = videos(post,p).select(option) else {
                 Notice.show(option == .clean ? noClean:noPermission,in:view)
                 return
             }
-            Transfer.start([choice.file],from:view,size:c.videoSize ?? .source,clean:choice.clean)
+            Transfer.start([choice.file],from:view,size:c.videoSize ?? .source,clean:choice.clean,stillCurrent:stillCurrent)
         } else { Notice.show(tr("Удерживайте кнопку для выбора файла","Hold the button to choose a file"),in:view) }
     }
     typealias Action = (String,String,@escaping (NSObject,UIView) -> Void) -> UIAction
 
-    static func actions(_ post: NSObject,owner: NSObject?,_ action: Action) -> [UIMenuElement] {
+    private static func cleanLink(for post: NSObject) -> URL? {
+        guard !yes(post,"disableShare") else { return nil }
+        let expected = string(post,"itemID")
+        var fallback: URL?
+        // Different spellings on 48.3.0. Use only public URLs supplied by
+        // the post. Never resolve a short link with a background request.
+        for raw in [string(post,"shareURL"),string(obj(post,"shareInfo"),"shareUrl")] {
+            guard let raw, let url = CleanLink.make(raw) else { continue }
+            let parts = url.path.split(separator:"/")
+            guard let last = parts.last else { continue }
+            let page = last.hasSuffix(".html") ? last.dropLast(5):last
+            if parts.count >= 2, ["video","photo","v","story"].contains(parts[parts.count-2].lowercased()),
+               !page.isEmpty, page.allSatisfy(\.isNumber), let expected {
+                guard page == expected else { continue }
+                return url
+            }
+            if fallback == nil { fallback = url }
+        }
+        return fallback
+    }
+
+    private static func presentLink(_ link: URL,post: NSObject,from view: UIView,
+                                    shareLink: Bool,stillCurrent: @escaping Validity) {
+        // An in-flight context-menu dismissal can temporarily prevent another
+        // presentation. Recheck the exact post and its sharing policy after it.
+        Task { @MainActor [weak post,weak view] in
+            await Task.yield()
+            guard let window = view?.window, stillCurrent() else { return }
+            let presenter = await Transfer.presenter(in:window)
+            guard let post, let view, stillCurrent(), Model.shared.config[.links] else { return }
+            guard let vc = presenter, cleanLink(for:post) == link else {
+                Notice.show(tr("Ссылка сейчас недоступна","The link is unavailable right now"),in:view)
+                return
+            }
+            let shown: Bool
+            if shareLink { shown = share([link],from:view) }
+            else {
+                let browser = SFSafariViewController(url:link)
+                vc.present(browser,animated:true)
+                shown = browser.presentingViewController != nil
+            }
+            if !shown { Notice.show(tr("Не удалось открыть ссылку","Couldn’t open the link"),in:view) }
+        }
+    }
+
+    static func actions(_ post: NSObject,owner: NSObject?,stillCurrent: @escaping Validity,_ action: Action) -> [UIMenuElement] {
         let c = Model.shared.config
         var items: [UIMenuElement] = []
         if c[.copyCaption], let caption = string(post,"descriptionString"), !caption.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
@@ -155,18 +209,19 @@ enum Media {
                 Notice.show(tr("Описание скопировано","Caption copied"),in:view)
             })
         }
-        if c[.links], let link = string(post,"shareURL").flatMap(CleanLink.make) {
-            let copy = action(tr("Скопировать ссылку","Copy link"),"doc.on.doc") { _,view in
+        if c[.links], let link = cleanLink(for:post) {
+            let copy = action(tr("Скопировать чистую ссылку","Copy clean link"),"link") { current,view in
+                guard cleanLink(for:current) == link else { return }
                 UIPasteboard.general.string = link.absoluteString
                 Notice.show(tr("Ссылка скопирована","Link copied"),in:view)
             }
-            let open = action(tr("Открыть в Safari","Open in Safari"),"safari") { _,_ in
-                Host.instance.top?.present(SFSafariViewController(url:link),animated:true)
+            let open = action(tr("Открыть в Safari","Open in Safari"),"safari") { current,view in
+                presentLink(link,post:current,from:view,shareLink:false,stillCurrent:stillCurrent)
             }
-            let send = action(tr("Поделиться","Share"),"square.and.arrow.up") { _,view in
-                share([link],from:view)
+            let send = action(tr("Поделиться чистой ссылкой","Share clean link"),"square.and.arrow.up") { current,view in
+                presentLink(link,post:current,from:view,shareLink:true,stillCurrent:stillCurrent)
             }
-            items.append(UIMenu(title:tr("Чистая ссылка","Clean link"),image:UIImage(systemName:"link"),children:[copy,send,open]))
+            items.append(UIMenu(options:.displayInline,children:[copy,send,open]))
         }
         guard c.hasMedia else { return items }
         let policy = permission(post)
@@ -182,7 +237,7 @@ enum Media {
                 guard allowed.save, clean != true || allowed.clean, !audio || allowed.audio else {
                     Notice.show(noPermission,in:view); return
                 }
-                Transfer.start(files,from:view,size:size,audio:audio,clean:clean)
+                Transfer.start(files,from:view,size:size,audio:audio,clean:clean,stillCurrent:stillCurrent)
             }
             if #available(iOS 16.0,*) { item.subtitle = subtitle }
             else if let subtitle { item.title = title+" · "+subtitle }
@@ -266,7 +321,7 @@ enum Media {
             if postAvatar(post) != nil {
                 downloads.append(action(tr("Аватар автора","Creator avatar"),"person.crop.circle") { current,view in
                     guard permission(current).save, let picture = postAvatar(current) else { Notice.show(noPermission,in:view); return }
-                    Transfer.start([picture],from:view)
+                    Transfer.start([picture],from:view,stillCurrent:stillCurrent)
                 })
             }
         }
@@ -276,15 +331,25 @@ enum Media {
         let section = UIMenu(title:tr("Сохранить","Save")+" · "+target.title,options:.displayInline,children:downloads)
         return [section] + items
     }
+    private(set) static weak var sharing: UIActivityViewController?
     @discardableResult
     static func share(_ items:[Any],from view:UIView,completion:(() -> Void)? = nil) -> Bool {
-        guard let vc = Host.instance.top, !(vc is UIAlertController), view.displayed,
+        guard sharing?.presentingViewController == nil, let vc = Host.instance.top,
+              !(vc is UIAlertController || vc is UIActivityViewController), view.displayed,
               vc.viewIfLoaded?.window === view.window, !vc.isBeingDismissed, !vc.isBeingPresented else { return false }
         let sheet = UIActivityViewController(activityItems:items,applicationActivities:nil)
-        sheet.popoverPresentationController?.sourceView = view
-        sheet.popoverPresentationController?.sourceRect = CGRect(x:view.bounds.midX,y:view.bounds.midY,width:1,height:1)
-        sheet.completionWithItemsHandler = { _,_,_,_ in completion?() }
+        let anchor = view.subviews.first { $0.accessibilityIdentifier == "sg.ghostbase.jerktok.postTools" && $0.displayed } ?? view
+        sheet.popoverPresentationController?.sourceView = anchor
+        sheet.popoverPresentationController?.sourceRect = CGRect(x:anchor.bounds.midX,y:anchor.bounds.midY,width:1,height:1)
+        sheet.completionWithItemsHandler = { [weak window = view.window] _,_,_,error in
+            DispatchQueue.main.async {
+                completion?()
+                if error != nil { Notice.show(tr("Не удалось поделиться","Couldn’t share"),in:window) }
+            }
+        }
         vc.present(sheet,animated:true)
-        return sheet.presentingViewController != nil
+        guard sheet.presentingViewController != nil else { return false }
+        sharing = sheet
+        return true
     }
 }

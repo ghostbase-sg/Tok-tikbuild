@@ -28,6 +28,11 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         ("avatars",.look,.light,.ru), ("tabs",.look,.dark,.ru),
         ("toolPosition",.media,.dark,.ru), ("pinned",nil,.dark,.ru),
         ("appearanceEN",.look,.dark,.en),
+        ("compact",nil,.light,.ru), ("compactDownloads",.media,.dark,.ru),
+        ("compactLook",.look,.light,.ru), ("compactPlayer",.player,.dark,.ru),
+        ("largeText",nil,.dark,.en), ("largeDownloads",.media,.light,.ru),
+        ("largeOverlays",.overlays,.dark,.ru), ("largePlayer",.player,.dark,.en),
+        ("search",nil,.light,.ru), ("searchEN",nil,.dark,.en),
         ("preferences",.prefs,.light,.ru), ("installation",.prefs,.light,.ru),
         ("installationEN",.prefs,.dark,.en)
     ]
@@ -137,7 +142,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         config.language = language
         if page == .look {
             config.mine = .cookie; config.others = .soft; config[.dock] = true; config[.glass] = true
-            config[.tabIndicator] = true; config[.tabHaptics] = true
+            config[.tabIndicator] = true; config[.tabHaptics] = true; config.tabIcons = .outline
         }
         if page == .privacy { config[.ghost] = true; config[.active] = true; config[.profiles] = true; config[.posts] = true }
         if page == .feed { config[.reposts] = true; config[.ads] = true }
@@ -155,7 +160,30 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         Model.shared.config = config
         window.overrideUserInterfaceStyle = theme
         let target = ["avatars":"shape","tabs":"tabOrder","toolPosition":"videoButton"][file]
-        if file == "confirmation" || file == "confirmationEN" {
+        var surface: UIView = window
+        if file.hasPrefix("compact") || file.hasPrefix("large") {
+            // Same shipping settings hierarchy, hosted at a compact width or
+            // an accessibility content size category. No scaled screenshots.
+            let compact = file.hasPrefix("compact")
+            let frame = compact ? CGRect(x:0,y:0,width:320,height:568):window.bounds
+            let container = UIViewController()
+            window.rootViewController = container
+            let hosting = UIHostingController(rootView:Root(page:page))
+            container.addChild(hosting)
+            if !compact {
+                if #available(iOS 17,*) {
+                    hosting.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
+                } else {
+                    container.setOverrideTraitCollection(UITraitCollection(preferredContentSizeCategory:.accessibilityLarge),forChild:hosting)
+                }
+            }
+            hosting.view.frame = frame
+            container.view.addSubview(hosting.view)
+            hosting.didMove(toParent:container)
+            surface = hosting.view
+        } else if file.hasPrefix("search") {
+            window.rootViewController = UIHostingController(rootView:Root(initialQuery:language == .ru ? "без водяного знака":"read"))
+        } else if file == "confirmation" || file == "confirmationEN" {
             window.rootViewController = UIHostingController(rootView:
                 Root(page:.confirm).overlay(ConfirmationPanel(flag:.follow,creator:nil,decide:{ _ in })))
         } else if file.hasPrefix("installation") {
@@ -166,11 +194,14 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             window.rootViewController = UIHostingController(rootView:Root(page:page).environment(\.settingsTarget,target))
         }
         window.makeKeyAndVisible()
+        let visible = surface
         DispatchQueue.main.asyncAfter(deadline:.now()+(target != nil ? 2.8:1.10)) {
             window.layoutIfNeeded()
+            if file.hasPrefix("compact") { precondition(visible.bounds.width == 320) }
+            if file.hasPrefix("large") { precondition(visible.traitCollection.preferredContentSizeCategory.isAccessibilityCategory) }
             var rendered = false
-            let image = UIGraphicsImageRenderer(bounds:window.bounds).image { _ in
-                rendered = window.drawHierarchy(in:window.bounds,afterScreenUpdates:true)
+            let image = UIGraphicsImageRenderer(bounds:visible.bounds).image { _ in
+                rendered = visible.drawHierarchy(in:visible.bounds,afterScreenUpdates:true)
             }
             guard rendered, let data = image.pngData(), data.count > 15000 else { fatalError("Render failed") }
             try! data.write(to:self.directory.appendingPathComponent(file+".png"),options:.atomic)

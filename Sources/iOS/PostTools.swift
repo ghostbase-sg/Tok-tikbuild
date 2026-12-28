@@ -68,6 +68,7 @@ extension Effect {
             UIImage(systemName:name,withConfiguration:UIImage.SymbolConfiguration(pointSize:19,weight:.semibold))
         }
         button.tintColor = .white
+        button.accessibilityIdentifier = "sg.ghostbase.jerktok.postTools"
         button.backgroundColor = UIColor.black.withAlphaComponent(0.45)
         button.layer.cornerRadius = 22
         button.layer.borderWidth = 1 / max(1,view.traitCollection.displayScale)
@@ -90,6 +91,14 @@ extension Effect {
                   obj(owner,"model") === post, string(post,"itemID") == postID else { return nil }
             return (post,view)
         }
+        // A permission sheet may trigger the same post's view lifecycle again.
+        // Its new effect revision is fine; recycling the cell for a different
+        // model, a different ID or an off-screen post is not.
+        let current: Media.Validity = { [weak owner = owner,weak view,weak post] in
+            guard let owner, let post, let view, view.displayed, let postID,
+                  obj(owner,"model") === post, string(post,"itemID") == postID else { return false }
+            return true
+        }
         let make: Media.Action = { title,symbol,run in
             UIAction(title:title,image:UIImage(systemName:symbol)) { _ in
                 guard let (item,area) = resolve() else { return }
@@ -104,7 +113,7 @@ extension Effect {
         let content = UIDeferredMenuElement.uncached { [weak self] done in
             guard let (post,_) = resolve() else { done([]); return }
             let config = Model.shared.config
-            var items = Media.actions(post,owner:self?.owner,make)
+            var items = Media.actions(post,owner:self?.owner,stillCurrent:current,make)
             if config[.speedMenu], !yes(post,"isLive"), !yes(post,"isAds"),
                obj(post,"photoAlbum") == nil, obj(post,"video") != nil {
                 let rates = PostTools.speeds.map { rate in
@@ -133,7 +142,7 @@ extension Effect {
         if quick || focused {
             button.addAction(UIAction { _ in
                 guard let (post,view) = resolve() else { return }
-                if focused { toggle(post,view) } else { Media.quick(post,from:view) }
+                if focused { toggle(post,view) } else { Media.quick(post,from:view,stillCurrent:current) }
             },for:.primaryActionTriggered)
         }
         install(button,in:view)

@@ -45,6 +45,21 @@ id JTValue(NSObject *receiver, NSString *field) {
     return nil;
 }
 
+// A settings block has the distinct @? return type. JTValue intentionally
+// excludes it. Inspect presence only, never retain, expose or invoke a block.
+BOOL JTSettingsLink(NSObject *model) {
+    if (!NSThread.isMainThread || ![model isKindOfClass:NSClassFromString(@"AWESettingItemModel")]) return NO;
+    for (NSString *name in @[@"switchChangedBlock",@"chooseBeforeSwitchBlock"]) {
+        SEL key = NSSelectorFromString(name);
+        Method m = class_getInstanceMethod(object_getClass(model),key);
+        if (!m || strcmp(method_getTypeEncoding(m),"@?16@0:8")) return NO;
+        @try {
+            if (((id(*)(id,SEL))method_getImplementation(m))(model,key) != nil) return NO;
+        } @catch (NSException *exception) { return NO; }
+    }
+    return YES;
+}
+
 NSIndexPath *JTCommentIndex(NSObject *manager, NSObject *comment) {
     if (![manager isKindOfClass:NSClassFromString(@"AWECommentListManager")] || ![comment isKindOfClass:NSClassFromString(@"AWECommentModel")]) return nil;
     SEL key = NSSelectorFromString(@"getIndexPathForComment:");
@@ -277,6 +292,11 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
             if (decide) JTChoose(decide,owner,role,invoke);
             else { invoke(); if (update) update(owner,role); }
         });
+    } else if (update && !strcmp(types,"v24@0:8q16")) {
+        adapted = imp_implementationWithBlock(^(NSObject *owner, NSInteger reason) {
+            ((void(*)(id,SEL,NSInteger))original)(owner,sel,reason);
+            if (NSThread.isMainThread && [activeRoles containsObject:role]) update(owner,role);
+        });
     } else if (update && !strcmp(types,"v32@0:8@16@24")) {
         adapted = imp_implementationWithBlock(^(NSObject *owner, id first, id second) {
             ((void(*)(id,SEL,id,id))original)(owner,sel,first,second);
@@ -339,18 +359,47 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("TTKSettingsCollectionViewCell","setItemModel:","privacy");
     VIEW("PNSTableViewController","viewDidAppear:","privacyPage");
     VIEW("AWEFeedViewTemplateCell","containerWillDisplay","feedCell");
+    VIEW("AWEFeedViewTemplateCell","containerDidFullyDisplayWithReason:","settledCell");
     VIEW("AWEFeedViewTemplateCell","containerDidEndDisplaying","retireFeedCell");
     VIEW("TTKLivePreviewPageBaseViewController","containerWillDisplay","post");
+    VIEW("TTKLivePreviewPageBaseViewController","containerDidFullyDisplayWithReason:","settledPost");
+    VIEW("TTKLivePreviewPageBaseViewController","prepareForReuse","retire.post");
     VIEW("TTKLivePreviewPageBaseViewController","containerDidEndDisplaying","retire.post");
     VIEW("TTKFeedUserRecommendCardViewController","containerWillDisplay","post");
+    VIEW("TTKFeedUserRecommendCardViewController","containerDidFullyDisplayWithReason:","settledPost");
     VIEW("TTKFeedUserRecommendCardViewController","containerDidEndDisplaying","retire.post");
+    VIEW("TTKUserRecommendContainerViewController","containerWillDisplay","post");
+    VIEW("TTKUserRecommendContainerViewController","containerDidFullyDisplayWithReason:","settledPost");
+    VIEW("TTKUserRecommendContainerViewController","containerDidEndDisplaying","retire.post");
     VIEW("AWEAwemeBaseViewController","containerWillDisplay","post");
+    VIEW("AWEAwemeBaseViewController","containerDidFullyDisplayWithReason:","settledPost");
     VIEW("AWEAwemeBaseViewController","containerDidEndDisplaying","retire.post");
     VIEW("AWEAwemeBaseViewController","setModel:","postChanged");
+    VIEW("AWEAwemeDetailBaseViewController","containerWillDisplay","post");
+    VIEW("AWEAwemeDetailBaseViewController","setModel:","postChanged");
+    VIEW("AWEAwemeDetailCellViewController","containerWillDisplay","post");
+    VIEW("AWEAwemeDetailCellViewController","containerDidFullyDisplayWithReason:","settledPost");
+    VIEW("AWEAwemeDetailCellViewController","containerDidEndDisplaying","retire.post");
+    VIEW("AWEAwemeDetailCellViewController","prepareForReuse","retire.post");
+    VIEW("AWEAwemeDetailCellViewController","setModel:","postChanged");
+    VIEW("TTKPhotoAlbumFeedCellController","containerWillDisplay","post");
+    VIEW("TTKPhotoAlbumFeedCellController","containerDidFullyDisplayWithReason:","settledPost");
+    VIEW("TTKPhotoAlbumFeedCellController","containerDidEndDisplaying","retire.post");
+    VIEW("TTKPhotoAlbumFeedCellController","prepareForReuse","retire.post");
+    VIEW("TTKPhotoAlbumDetailCellController","containerWillDisplay","post");
+    VIEW("TTKPhotoAlbumDetailCellController","containerDidFullyDisplayWithReason:","settledPost");
+    VIEW("TTKPhotoAlbumDetailCellController","containerDidEndDisplaying","retire.post");
+    VIEW("TTKPhotoAlbumDetailCellController","prepareForReuse","retire.post");
+    VIEW("TTKPhotoAlbumDetailCellController","setModel:","postChanged");
+    VIEW("TTKPlayableCellViewController","containerDidFullyDisplayWithReason:","settledPost");
+    VIEW("TTKPlayableCellViewController","containerDidEndDisplaying","retire.post");
+    VIEW("TTKUserRecommendContainerViewController","setModel:","postChanged");
     VIEW("AWECommentPanelBaseCell","configWithComment:","commentCell");
     VIEW("AWECommentPanelBaseCell","prepareForReuse","retire.commentCell");
     VIEW("TTKCommentPanelViewController","viewDidAppear:","discussion");
     VIEW("TTKCommentPanelViewController","viewDidDisappear:","retire.discussion");
+    VIEW("TTKCommentPhotoDetailContainerViewController","viewDidAppear:","commentPhoto");
+    VIEW("TTKCommentPhotoDetailContainerViewController","viewDidDisappear:","retire.commentPhoto");
     VIEW("AWEUserWorkCollectionViewCell","setModel:","cover");
     VIEW("AWEUserWorkCollectionViewCell","prepareForReuse","retire.cover");
     VIEW("AWEIMMessageBaseViewController","setConversation:","chat");
@@ -361,6 +410,13 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("AWEIMMessageBaseCellView","didEndDisplaying","retire.message");
     VIEW("AWEIMUserMessageCellView","willDisplay","message");
     VIEW("AWEIMUserMessageCellView","didEndDisplaying","retire.message");
+    VIEW("AWEIMUserMessageCellView","prepareForReuse","retire.message");
+    VIEW("AWEIMTextMessageCellView","willDisplay","message");
+    VIEW("AWEIMTextMessageCellView","didEndDisplaying","retire.message");
+    VIEW("AWEIMTextMessageCellView","prepareForReuse","retire.message");
+    VIEW("AWEIMVoiceMessageCellView","prepareForReuse","retire.message");
+    VIEW("TikTokIMImplSwift.AWEIMRootMessageBaseCell","willDisplay","showMessage");
+    VIEW("TikTokIMImplSwift.AWEIMRootMessageBaseCell","didEndDisplaying","endMessage");
     VIEW("AWEIMMessageListViewController","collectionView:willDisplayCell:forItemAtIndexPath:","showMessage");
     VIEW("AWEIMMessageListViewController","collectionView:didEndDisplayingCell:forItemAtIndexPath:","endMessage");
     VIEW("TTKCommentListControllerComponent","tableView:willDisplayCell:forRowAtIndexPath:","showComment");
@@ -383,14 +439,26 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("TTKFeedInteractionPlayerContainerElement","disablePullToRefreshGestureRecognizer","refresh");
     VIEW("TTKMediaVideoPlayerController","play","player");
     VIEW("AWEVideoPlayerController","play","player");
+    VIEW("AWEPlayInteractionProgressManager","showProgressSliderWhenWillDisplay","progressSource");
+    VIEW("AWEPlayInteractionProgressManager","addProgressViewIfNeed","progressSource");
+    VIEW("AWEPlayInteractionProgressManager","containerDidFullyDisplayWithReason:","progressSource");
+    VIEW("AWEPlayInteractionProgressManager","containerDidEndDisplaying","progressRetire");
     VIEW("TTKFeedPictureInPictureComponent","containerViewDidAppear","pipSource");
     VIEW("TTKFeedPictureInPictureComponent","playerDidReadyForDisplay:itemInfo:","pipSource");
     VIEW("TTKFeedPictureInPictureComponent","containerViewDidDisappear","pipRetire");
     VIEW("TTKProfileHomeViewController","viewWillAppear:","account");
     VIEW("TTKProfileHomeViewController","viewDidAppear:","account");
+    VIEW("TTKProfileHomeViewController","didFinishUpdateAwemeUser","account");
     VIEW("TTKProfileOtherViewController","viewDidAppear:","profile");
+    VIEW("TTKProfileOtherViewController","didFinishUpdateAwemeUser","profile");
     VIEW("AWEIMInboxDMSectionController","viewControllerDidAppear:","inbox");
     VIEW("AWEIMInboxDMSectionController","viewControllerDidDisappear:","retire.inbox");
+    VIEW("AWEIMChatListCellContainerView","inboxCellDidConfigCell","chatPreview");
+    VIEW("AWEIMChatListCellContainerView","inboxCellWillDisplay","chatPreview");
+    VIEW("AWEIMChatListCellContainerView","inboxVCWillAppear","chatPreview");
+    VIEW("AWEIMChatListCellContainerView","inboxVCDidAppear","chatPreview");
+    VIEW("AWEIMChatListCellContainerView","inboxCellDidEndDisplay","retire.chatPreview");
+    VIEW("AWEIMChatListCellContainerView","inboxCellPrepareForReuse","retire.chatPreview");
     VIEW("TTKPlayInteractionLikeElement","containerWillDisplay","likes");
     VIEW("TTKPlayInteractionLikeElement","mountStateDidUpdate","likes");
     VIEW("AWEPlayInteractionCommentElement","containerWillDisplay","comments");
