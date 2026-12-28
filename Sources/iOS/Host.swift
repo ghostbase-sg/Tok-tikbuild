@@ -159,6 +159,7 @@ final class Host: NSObject {
         let optional = ["privacy","commentCell","discussion","cover","avatar","header","replies","chat","message","inbox","tabs","likes","comments","saves","shares"]
         roles += optional.filter { enabled($0) }
         Privacy.shared.sync(config)
+        ChatLock.changed()
         if enabled("privacy") { roles.append("privacyPage") }
         if config.changesFeed || !config.enabled.isDisjoint(with:[.likeVideo,.favorite,.repost]) {
             roles += ["feedCell","post","postChanged"]

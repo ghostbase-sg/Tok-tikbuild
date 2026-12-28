@@ -232,6 +232,10 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("AWEIMMessageBaseViewController","viewWillAppear:","chat");
     VIEW("AWEIMMessageBaseViewController","viewDidAppear:","chat");
     VIEW("AWEIMMessageBaseCellView","updateCellViewModel:","message");
+    VIEW("AWEIMMessageBaseCellView","willDisplay","message");
+    VIEW("AWEIMMessageBaseCellView","didEndDisplaying","retire");
+    VIEW("AWEIMUserMessageCellView","willDisplay","message");
+    VIEW("AWEIMUserMessageCellView","didEndDisplaying","retire");
     VIEW("AWEIMMessageListViewController","collectionView:willDisplayCell:forItemAtIndexPath:","showMessage");
     VIEW("AWEIMMessageListViewController","collectionView:didEndDisplayingCell:forItemAtIndexPath:","endMessage");
     VIEW("TTKCommentListControllerComponent","tableView:willDisplayCell:forRowAtIndexPath:","showComment");
@@ -268,6 +272,7 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     ACTION("TTKFeedInteractionLikeManager","onLikeButtonClickedWithEnterMethod:","likeVideo");
     ACTION("TTKFeedInteractionLikeManager","doubleTapLikeWithAnimation:","double");
     ACTION("TTKFeedInteractionFavoriteManager","favoriteButtonClicked","favorite");
+    ACTION("TTKFeedInteractionFavoriteManager","favoriteGuideButtonClicked","favorite");
     ACTION("AWECommentPanelBaseCell","onLikeAction:","likeComment");
     ACTION("TTKCommentInteractionLikeView","clickLikeButton","likeComment");
     ACTION("TTKRelationButtonViewModel","follow","follow");
@@ -275,6 +280,9 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     ACTION("AWEIMProfileRelationView","p_didTapFollowButton","follow");
     ACTION("AWEIMProfileRelationView","p_didTapUnfollowButton","unfollow");
     ACTION("TTKRepostButtonView","repostButtonTapped:","repost");
+    ACTION("TikTokUserProfileImpl.RepostButtonComponent","repostButtonAction:","repost");
+    ACTION("TTKUpvoteBubbleScrollerViewController","elementDidTapRepost:","repost");
+    ACTION("TTKUpvoteBubbleScrollerViewController","elementDidTapQuickRepostButton:","repost");
     ACTION("TikTokCommentImpl.CommentInputSendButtonViewComponent","didTapSendButton","comment");
     ACTION("TTKCommentQuickInputViewController","sendCommentButtonClicked:","comment");
     ACTION("TTKInternalSharePanelExtensionAdapterImpl","didPressSendFromCell:","send");

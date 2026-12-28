@@ -15,32 +15,27 @@ private func threadID(_ conversation: NSObject?) -> String? {
 
 // A bounded cache of previously rendered plain text. Never read an IM database or a message payload.
 actor TextCache {
-    struct Entry: Codable {
-        let body: String
-        let date: Date
-        let thread: String
-        var recalled: Bool
-    }
+    typealias Entry = MessageBook.Entry
     static let store = TextCache()
-    private var rows: [String:Entry]?
+    private var book: MessageBook?
     private var dirty = false
     private var path: URL {
         FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
             .appendingPathComponent("JerkTok",isDirectory:true).appendingPathComponent("visible.plist")
     }
     private func open() throws {
-        if rows != nil { return }
-        guard FileManager.default.fileExists(atPath:path.path) else { rows = [:]; return }
-        rows = try PropertyListDecoder().decode([String:Entry].self,from:Data(contentsOf:path))
+        if book != nil { return }
+        guard FileManager.default.fileExists(atPath:path.path) else { book = MessageBook(); return }
+        book = MessageBook(try PropertyListDecoder().decode([String:Entry].self,from:Data(contentsOf:path)))
     }
     private func save() throws {
-        guard dirty, let rows else { return }
+        guard dirty, let book else { return }
         var dir = path.deletingLastPathComponent()
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.protectionKey:FileProtectionType.complete])
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try dir.setResourceValues(values)
-        let data = try PropertyListEncoder().encode(rows)
+        let data = try PropertyListEncoder().encode(book.rows)
         try data.write(to:path,options:[.atomic,.completeFileProtection])
         dirty = false
     }
@@ -52,28 +47,33 @@ actor TextCache {
             flush()
         }
     }
-    func flush() { do { try save() } catch { dirty = false } }
-    func capture(_ id: String, thread: String, body: String, date: Date) {
-        guard !body.isEmpty, body.utf8.count <= 4096, (try? open()) != nil,
-              rows?[id]?.recalled != true, rows?[id]?.body != body else { return }
-        rows?[id] = Entry(body:body,date:date,thread:thread,recalled:false)
-        if let n = rows?.count, n > 1500, let sorted = rows?.sorted(by:{$0.value.date < $1.value.date}) {
-            for old in sorted.prefix(n-1400) { rows?.removeValue(forKey:old.key) }
-        }
-        mark()
+    func flush() { try? save() }
+    func releaseMemory() {
+        flush()
+        if !dirty { book = nil }
     }
-    func recall(_ id: String) -> String? {
-        guard (try? open()) != nil, let row = rows?[id] else { return nil }
-        if !row.recalled { rows?[id]?.recalled = true; mark() }
-        return row.body
+    func capture(_ ids: [String],thread: String,body: String,date: Date,outgoing: Bool) {
+        guard (try? open()) != nil else { return }
+        if book?.record(ids,thread:thread,body:body,date:date,outgoing:outgoing) == true { mark() }
+    }
+    func recall(_ ids: [String],thread: String) -> Entry? {
+        guard (try? open()) != nil, let (row,changed) = book?.recall(ids,thread:thread) else { return nil }
+        if changed { mark() }
+        return row
     }
     func history(_ thread: String) throws -> [Entry] {
         try open()
-        return (rows ?? [:]).values.filter { $0.thread == thread }.sorted { $0.date > $1.date }
+        return book?.history(thread) ?? []
+    }
+    func erase(_ thread: String) throws {
+        try open()
+        book?.erase(thread)
+        dirty = true
+        try save()
     }
     func erase() throws {
         if FileManager.default.fileExists(atPath:path.path) { try FileManager.default.removeItem(at:path) }
-        rows = [:]
+        book = MessageBook()
         dirty = false
     }
 }
@@ -103,7 +103,19 @@ final class ChatLock: NSObject {
         sessions.setObject(session,forKey:vc)
         session.refresh()
     }
-    static func hide(_ vc: UIViewController) { sessions.object(forKey:vc)?.obscure() }
+    static func hide(_ vc: UIViewController) {
+        guard let session = sessions.object(forKey:vc) else { return }
+        session.context?.invalidate()
+        session.context = nil
+        session.obscure()
+    }
+    static func changed() {
+        if !Model.shared.config.changesChat && !any {
+            for case let session as ChatLock in sessions.objectEnumerator()?.allObjects ?? [] { session.remove() }
+            sessions.removeAllObjects()
+            Task { await TextCache.store.releaseMemory() }
+        }
+    }
     static func visible(_ id: String) -> Bool {
         guard locks.contains(id) else { return true }
         return sessions.objectEnumerator()?.allObjects.compactMap { $0 as? ChatLock }.contains {
@@ -134,7 +146,7 @@ final class ChatLock: NSObject {
         observer.addObserver(self,selector:#selector(refresh),name:.jtChanged,object:nil)
         let host = vc.view!
         bar.translatesAutoresizingMaskIntoConstraints = false
-        bar.layer.cornerRadius = 17
+        bar.layer.cornerRadius = 22
         bar.backgroundColor = .secondarySystemGroupedBackground
         bar.tintColor = .label
         bar.showsMenuAsPrimaryAction = true
@@ -142,16 +154,22 @@ final class ChatLock: NSObject {
         host.addSubview(bar)
         NSLayoutConstraint.activate([bar.trailingAnchor.constraint(equalTo:host.safeAreaLayoutGuide.trailingAnchor,constant:-10),
             bar.topAnchor.constraint(equalTo:host.safeAreaLayoutGuide.topAnchor,constant:52),
-            bar.widthAnchor.constraint(equalToConstant:34),bar.heightAnchor.constraint(equalTo:bar.widthAnchor)])
+            bar.widthAnchor.constraint(equalToConstant:44),bar.heightAnchor.constraint(equalTo:bar.widthAnchor)])
         shield.backgroundColor = .systemBackground
         shield.frame = host.bounds
         shield.autoresizingMask = [.flexibleWidth,.flexibleHeight]
         shield.accessibilityViewIsModal = true
+        let title = Badge()
+        title.text = thread.isEmpty ? tr("Проверяем диалог","Checking conversation"):tr("Диалог заблокирован","Conversation locked")
+        title.font = TypeScale.text(20,weight:650)
+        title.textAlignment = .center
+        title.numberOfLines = 0
         let open = Control(type:.system)
         open.setTitle(tr("  Открыть с Face ID","  Open with Face ID"),for:.normal)
         open.setImage(UIImage(systemName:"faceid"),for:.normal)
         open.titleLabel?.font = .preferredFont(forTextStyle:.headline)
         open.tintColor = .label
+        open.isHidden = thread.isEmpty
         open.addAction(UIAction { [weak self] _ in self?.authenticate() },for:.touchUpInside)
         let back = Control(type:.system)
         back.setTitle(tr("Назад","Back"),for:.normal)
@@ -159,15 +177,30 @@ final class ChatLock: NSObject {
             if let nav = vc?.navigationController, nav.viewControllers.count > 1 { nav.popViewController(animated:true) }
             else { vc?.dismiss(animated:true) }
         },for:.touchUpInside)
-        let stack = UIStackView(arrangedSubviews:[open,back])
+        let stack = UIStackView(arrangedSubviews:[title,open,back])
         stack.axis = .vertical
         stack.spacing = 18
         stack.translatesAutoresizingMaskIntoConstraints = false
         shield.addSubview(stack)
-        NSLayoutConstraint.activate([stack.centerXAnchor.constraint(equalTo:shield.centerXAnchor),stack.centerYAnchor.constraint(equalTo:shield.centerYAnchor)])
+        NSLayoutConstraint.activate([stack.centerXAnchor.constraint(equalTo:shield.centerXAnchor),stack.centerYAnchor.constraint(equalTo:shield.centerYAnchor),
+            stack.widthAnchor.constraint(lessThanOrEqualTo:shield.widthAnchor,constant:-42),
+            open.heightAnchor.constraint(greaterThanOrEqualToConstant:44),back.heightAnchor.constraint(greaterThanOrEqualToConstant:44)])
+        if thread.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.65) { [weak vc,weak self] in
+                guard let self, let vc, self.shield.window != nil else { return }
+                Self.attach(vc)
+                if self.shield.window != nil {
+                    title.text = tr("Не удалось определить диалог. Откройте его заново.","Couldn’t identify this chat. Reopen it to try again.")
+                }
+            }
+        }
     }
     private func authenticate() {
-        guard context == nil, Self.faceID else { return }
+        guard context == nil else { return }
+        guard Self.faceID else {
+            Notice.show(tr("Face ID недоступен. Проверьте его в настройках iPhone.","Face ID unavailable. Check your iPhone settings."),in:shield)
+            return
+        }
         let request = LAContext()
         context = request
         let identity = ObjectIdentifier(request)
@@ -177,10 +210,15 @@ final class ChatLock: NSObject {
             DispatchQueue.main.async {
                 guard let self, self.context.map(ObjectIdentifier.init) == identity else { return }
                 self.context = nil
-                guard ok, self.owner?.viewIfLoaded?.window != nil,
+                guard ok, let owner = self.owner, owner.viewIfLoaded?.window != nil, threadID(obj(owner,"conversation")) == self.thread,
                       UIApplication.shared.applicationState != .background else { return }
                 self.unlocked = true
                 self.refresh()
+                if let root = owner.viewIfLoaded, Model.shared.config[.keepText] {
+                    for view in Visible.nodes(root,budget:700) where matches(view,"AWEIMMessageBaseCellView") {
+                        Host.instance.receive(view,"message")
+                    }
+                }
             }
         }
     }
@@ -191,6 +229,7 @@ final class ChatLock: NSObject {
         refresh()
     }
     func remove() {
+        closeHistory()
         NotificationCenter.default.removeObserver(self)
         context?.invalidate()
         context = nil
@@ -200,6 +239,7 @@ final class ChatLock: NSObject {
     @objc func refresh() {
         guard let host = owner?.viewIfLoaded else { return }
         if locked && !unlocked {
+            if host.window != nil { host.endEditing(true) }
             if shield.superview == nil { host.addSubview(shield) }
             host.bringSubviewToFront(shield)
             return
@@ -225,114 +265,136 @@ final class ChatLock: NSObject {
         bar.menu = UIMenu(children:actions)
         host.bringSubviewToFront(bar)
     }
-    private var history: UIView?
-    private var tableData: UITableViewDiffableDataSource<Int,Int>?
-    private func showHistory() {
-        Task {
-            guard let entries = try? await TextCache.store.history(thread),
-                  let host = owner?.viewIfLoaded, host.window != nil, !locked || unlocked,
-                  Model.shared.config[.keepText] else { return }
-            history?.removeFromSuperview()
-            let panel = PanelView(frame:host.bounds)
-            panel.backgroundColor = .systemBackground
-            panel.autoresizingMask = [.flexibleWidth,.flexibleHeight]
-            let close = Control(type:.system)
-            close.setTitle(tr("Вернуться в диалог","Back to conversation"),for:.normal)
-            close.addAction(UIAction { [weak self] _ in self?.closeHistory() },for:.touchUpInside)
-            let table = UITableView(frame:.zero,style:.plain)
-            table.rowHeight = UITableView.automaticDimension
-            if entries.isEmpty {
-                let info = UILabel()
-                info.textAlignment = .center
-                info.text = tr("Сообщений пока нет","No messages yet")
-                table.backgroundView = info
-            }
-            let stack = UIStackView(arrangedSubviews:[close,table])
-            stack.axis = .vertical
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            host.addSubview(panel)
-            panel.addSubview(stack)
-            NSLayoutConstraint.activate([stack.topAnchor.constraint(equalTo:panel.safeAreaLayoutGuide.topAnchor),
-                stack.leadingAnchor.constraint(equalTo:panel.leadingAnchor),stack.trailingAnchor.constraint(equalTo:panel.trailingAnchor),
-                stack.bottomAnchor.constraint(equalTo:panel.bottomAnchor),close.heightAnchor.constraint(equalToConstant:48)])
-            let ds = UITableViewDiffableDataSource<Int,Int>(tableView:table) { table,_,index in
-                let cell = table.dequeueReusableCell(withIdentifier:"shown") ?? UITableViewCell(style:.subtitle,reuseIdentifier:"shown")
-                let entry = entries[index]
-                cell.textLabel?.numberOfLines = 0
-                cell.textLabel?.text = entry.body
-                cell.detailTextLabel?.textColor = entry.recalled ? .systemRed:.secondaryLabel
-                cell.detailTextLabel?.text = (entry.recalled ? tr("Удалено · ","Deleted · "):"") + entry.date.formatted(date:.numeric,time:.standard)
-                cell.selectionStyle = .none
-                return cell
-            }
-            var snapshot = NSDiffableDataSourceSnapshot<Int,Int>()
-            snapshot.appendSections([0])
-            snapshot.appendItems(Array(entries.indices))
-            ds.apply(snapshot,animatingDifferences:false,completion:nil)
-            tableData = ds
-            history = panel
+    private var history: UIViewController?
+    private var request = 0
+    private func showHistory(selected: [String] = []) {
+        request &+= 1
+        let version = request
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let focus = selected.isEmpty ? nil:await TextCache.store.recall(selected,thread:thread)
+                let entries = try await TextCache.store.history(thread)
+                guard version == request, let owner, let host = owner.viewIfLoaded, host.window != nil,
+                      threadID(obj(owner,"conversation")) == thread, !locked || unlocked,
+                      Model.shared.config[.keepText], UIApplication.shared.applicationState == .active else { return }
+                closeHistory()
+                host.endEditing(true)
+                let screen = ChatHistory(entries:entries,focus:focus,onClose:{ [weak self] in self?.closeHistory() },onClear:{ [weak self] in
+                    guard let self, !self.locked || self.unlocked else { return }
+                    try await TextCache.store.erase(self.thread)
+                })
+                let child = UIHostingController(rootView:screen)
+                child.view.backgroundColor = .systemBackground
+                child.view.frame = host.bounds
+                child.view.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+                child.view.accessibilityViewIsModal = true
+                owner.addChild(child)
+                host.addSubview(child.view)
+                child.didMove(toParent:owner)
+                history = child
+                UIAccessibility.post(notification:.screenChanged,argument:child.view)
+            } catch { Notice.show(tr("Не удалось открыть историю","Unable to open history")) }
         }
     }
-    private func closeHistory() { history?.removeFromSuperview(); history = nil; tableData = nil }
+    private func closeHistory() {
+        request &+= 1
+        history?.willMove(toParent:nil)
+        history?.viewIfLoaded?.removeFromSuperview()
+        history?.removeFromParent()
+        history = nil
+    }
+    static func open(_ thread: String,selected: [String]) {
+        guard let session = sessions.objectEnumerator()?.allObjects.compactMap({$0 as? ChatLock}).first(where:{
+            $0.thread == thread && $0.owner?.viewIfLoaded?.displayed == true
+        }) else { return }
+        session.showHistory(selected:selected)
+    }
 }
 
 extension Effect {
+    private func placeTimestamp(_ badge: UIView,cell: UIView,outgoing: Bool,recall: Bool) {
+        let width = min(max(cell.bounds.width-8,1),badge.bounds.width)
+        let height = badge.bounds.height
+        var x = outgoing ? CGFloat(5):max(4,cell.bounds.width-width-5)
+        var y = max(0,cell.bounds.height-height-1)
+        if let bubble = (obj(cell,"displayBubbleView") ?? obj(cell,"mainBubbleView")) as? UIView, bubble.isDescendant(of:cell) {
+            let frame = bubble.convert(bubble.bounds,to:cell)
+            let space = outgoing ? frame.minX:cell.bounds.width-frame.maxX
+            if space >= width+12 {
+                x = outgoing ? frame.minX-width-7:frame.maxX+7
+                y = min(y,max(0,frame.midY-height/2))
+            }
+        }
+        if recall { x = max(0,cell.bounds.width-width-4) }
+        badge.frame = CGRect(x:x,y:y,width:width,height:height).integral
+        badge.autoresizingMask = [outgoing && !recall ? .flexibleRightMargin:.flexibleLeftMargin,.flexibleTopMargin]
+    }
+
     func message(_ cell: UIView) {
         let c = Model.shared.config
         guard let message = obj(cell,"message"), matches(message,"AWEIMMessage"),
-              let thread = threadID(obj(cell,"conversation")),
-              threadID(message) == thread, let time = number(message,"createTime")?.doubleValue, time > 0 else { return }
-        let date = Date(timeIntervalSince1970:time >= 1e12 ? time / 1000 : time)
-        let label = Badge()
-        label.font = .monospacedDigitSystemFont(ofSize:10,weight:.medium)
-        label.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.94)
-        label.textColor = .secondaryLabel
-        label.layer.cornerRadius = 6
-        label.clipsToBounds = true
-        let recall = yes(message,"recalled") || String(describing:type(of:obj(cell,"cellViewModel") ?? cell)).contains("RecallMessageCellViewModel")
+              let thread = threadID(obj(cell,"conversation")), threadID(message) == thread,
+              let seconds = number(message,"createTime")?.doubleValue, let date = MessageTime.date(seconds) else { return }
+        let outgoing = yes(message,"sendFromMe")
+        let vm = obj(cell,"cellViewModel")
+        let recalled = yes(message,"recalled") || matches(vm,"TikTokIMImplSwift.AWEIMRecallMessageCellViewModel") ||
+            String(describing:type(of:vm ?? cell)).contains("RecallMessageCellViewModel")
         let safe = number(message,"isDisappearingMessage")?.boolValue == false && !yes(message,"hasMessageExpiredOnServer")
         var parts: [String] = []
-        if c[.keepText] && safe && recall { parts.append(tr("Удалено","Deleted")); label.textColor = .systemRed }
-        if c[.exactTime] { parts.append(date.formatted(date:.omitted,time:.standard)) }
+        let marker = c[.keepText] && safe && recalled
+        if marker { parts.append(tr("Удалено","Deleted")) }
+        if c[.exactTime] { parts.append(MessageTime.clock(date)) }
+        var label: Badge?
         if !parts.isEmpty {
-            label.text = "  " + parts.joined(separator:" · ") + "  "
-            label.sizeToFit()
-            label.frame.origin = CGPoint(x:max(0,cell.bounds.width-label.bounds.width-4),y:max(0,cell.bounds.height-label.bounds.height-1))
-            label.autoresizingMask = [.flexibleLeftMargin,.flexibleTopMargin]
-            install(label,in:cell)
+            let badge = Badge()
+            badge.font = .monospacedDigitSystemFont(ofSize:10,weight:.medium)
+            badge.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.94)
+            badge.textColor = marker ? .systemRed:.secondaryLabel
+            badge.layer.cornerRadius = 6
+            badge.clipsToBounds = true
+            badge.text = "  " + parts.joined(separator:" · ") + "  "
+            badge.sizeToFit()
+            badge.bounds.size.height = max(17,badge.bounds.height+3)
+            badge.accessibilityLabel = (marker ? tr("Удалено, ","Deleted, "):"") + PostDate.format(date.timeIntervalSince1970)
+            placeTimestamp(badge,cell:cell,outgoing:outgoing,recall:marker)
+            install(badge,in:cell)
+            label = badge
         }
-        guard c[.keepText], safe, let raw = string(message,"messageID") ?? string(message,"serverMessageID"), raw != "0" else { return }
-        let key = token(thread,raw)
-        if recall {
-            Task { [weak cell, weak label] in
-                guard let body = await TextCache.store.recall(key),
-                      let cell, obj(cell,"message") === message, label?.superview === cell else { return }
+        guard safe, c[.keepText], ChatLock.visible(thread) else { return }
+        let ids = [string(message,"messageID"),string(message,"serverMessageID")].compactMap { $0 }
+            .filter { !$0.isEmpty && $0 != "0" && $0 != "-1" }.map { token(thread,$0) }
+        guard !ids.isEmpty else { return }
+        if recalled {
+            let version = revision
+            Task { [weak self,weak cell,weak label] in
+                guard await TextCache.store.recall(ids,thread:thread) != nil,
+                      let self, self.revision == version, let cell, obj(cell,"message") === message,
+                      let label, label.superview === cell, ChatLock.visible(thread) else { return }
+                label.text = "  " + parts.joined(separator:" · ") + "  ›  "
+                label.sizeToFit()
+                label.bounds.size.height = max(19,label.bounds.height+3)
+                self.placeTimestamp(label,cell:cell,outgoing:outgoing,recall:true)
                 let button = Control(type:.custom)
-                button.frame = label?.frame.insetBy(dx:-2,dy:-5) ?? .zero
-                button.accessibilityLabel = tr("Показать удалённое сообщение","Show deleted message")
-                button.addAction(UIAction { [weak cell] _ in
-                    guard let cell, cell.displayed, ChatLock.visible(thread), obj(cell,"message") === message else { return }
-                    let bubble = Badge()
-                    bubble.numberOfLines = 3
-                    bubble.text = body
-                    bubble.font = .preferredFont(forTextStyle:.footnote)
-                    bubble.backgroundColor = .secondarySystemBackground
-                    bubble.frame = cell.bounds.insetBy(dx:12,dy:1)
-                    self.install(bubble,in:cell)
-                    DispatchQueue.main.asyncAfter(deadline:.now()+6) { [weak bubble] in bubble?.removeFromSuperview() }
+                button.frame = label.frame.insetBy(dx:-1,dy:-5).intersection(cell.bounds)
+                button.accessibilityLabel = tr("Открыть текст удалённого сообщения","View deleted message text")
+                button.addAction(UIAction { [weak cell,weak self] _ in
+                    guard let cell, cell.displayed, self?.revision == version, ChatLock.visible(thread),
+                          obj(cell,"message") === message, Model.shared.config[.keepText] else { return }
+                    ChatLock.open(thread,selected:ids)
                 },for:.touchUpInside)
                 self.install(button,in:cell)
             }
         } else if matches(cell,"AWEIMTextMessageCellView") {
-            later(0.22) { _,item in
+            later(0.16) { _,item in
                 guard let cell = item as? UIView, cell.displayed, UIApplication.shared.applicationState == .active,
                       obj(cell,"message") === message, !yes(message,"recalled"), !yes(message,"isDisappearingMessage"),
-                      ChatLock.visible(thread), Model.shared.config[.keepText],
+                      !yes(message,"hasMessageExpiredOnServer"), ChatLock.visible(thread), Model.shared.config[.keepText],
                       let text = obj(cell,"contentLabel") as? UIView, text.displayed, let window = text.window,
                       let target = window.hitTest(text.convert(CGPoint(x:text.bounds.midX,y:text.bounds.midY),to:window),with:nil),
                       let row = Visible.cell(cell), target.isDescendant(of:row),
                       let body = string(text,"text") ?? (obj(text,"attributedText") as? NSAttributedString)?.string else { return }
-                Task { await TextCache.store.capture(key,thread:thread,body:body,date:date) }
+                Task { await TextCache.store.capture(ids,thread:thread,body:body,date:date,outgoing:outgoing) }
             }
         }
     }
@@ -356,8 +418,10 @@ extension Effect {
         button.addAction(UIAction { [weak section,weak vm,weak view,weak self,weak button] _ in
             guard let vm, let section, let self, let button, let view, view.displayed,
                   let presenter = Host.instance.top, obj(section,"viewModel") === vm else { return }
-            let rows = (obj(vm,"chatModels") as? [NSObject] ?? []).filter {
-                matches($0,"AWEIMChatModel") && (number($0,"unreadCount")?.intValue ?? 0) > 0
+            let rows = (obj(vm,"chatModels") as? [NSObject] ?? []).compactMap { row -> (NSObject,Int64,Int)? in
+                guard matches(row,"AWEIMChatModel"), let unread = number(row,"unreadCount")?.intValue, unread > 0,
+                      let stamp = number(row,"latestMessageCreateTime")?.int64Value else { return nil }
+                return (row,stamp,unread)
             }
             let title = rows.isEmpty ? tr("Нет загруженных непрочитанных диалогов","No loaded unread chats")
                 : tr("Пометить диалоги прочитанными?","Mark conversations as read?")
@@ -368,15 +432,21 @@ extension Effect {
                 alert.addAction(UIAlertAction(title:tr("Прочитать все","Mark all as read"),style:.default) { _ in
                     let revision = self.revision
                     button.isEnabled = false
+                    var completed = 0
                     Task {
                         defer { button.isEnabled = true }
-                        for row in rows {
+                        for (row,stamp,count) in rows {
                             guard revision == self.revision, Model.shared.config[.markRead], view.displayed,
                                   obj(section,"viewModel") === vm, UIApplication.shared.applicationState == .active else { break }
                             guard (obj(vm,"chatModels") as? [NSObject])?.contains(where:{$0 === row}) == true,
-                                  (number(row,"unreadCount")?.intValue ?? 0) > 0 else { continue }
+                                  number(row,"latestMessageCreateTime")?.int64Value == stamp,
+                                  number(row,"unreadCount")?.intValue == count else { continue }
                             if !JTReadInboxRow(vm,row) { break }
+                            completed += 1
                             try? await Task.sleep(nanoseconds:220_000_000)
+                        }
+                        if view.displayed, revision == self.revision {
+                            Notice.show(tr("Передано TikTok — \(completed) из \(rows.count)","Sent to TikTok · \(completed) of \(rows.count)"),in:view)
                         }
                     }
                 })
