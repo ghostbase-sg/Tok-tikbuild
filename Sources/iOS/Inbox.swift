@@ -25,6 +25,8 @@ actor TextCache {
     private var book: MessageBook?
     private var dirty = false
     private var scheduled = false
+    // A delayed capture or lookup started before a wipe cannot repopulate it.
+    private var generation: UInt64 = 0
     private var path: URL {
         FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
             .appendingPathComponent("JerkTok",isDirectory:true).appendingPathComponent("visible.plist")
@@ -60,37 +62,81 @@ actor TextCache {
         flush()
         if !dirty { book = nil }
     }
-    func capture(_ ids: [String],thread: String,body: String,date: Date,outgoing: Bool) {
-        guard !Task.isCancelled, (try? open()) != nil, !Task.isCancelled else { return }
+    func capture(_ ids: [String],thread: String,body: String,date: Date,outgoing: Bool,revision: UInt64) {
+        guard revision == generation, !Task.isCancelled, (try? open()) != nil, !Task.isCancelled else { return }
         if book?.record(ids,thread:thread,body:body,date:date,outgoing:outgoing) == true || dirty { mark() }
     }
-    func recall(_ ids: [String],thread: String) -> Entry? {
-        guard !Task.isCancelled, (try? open()) != nil, !Task.isCancelled,
+    func recall(_ ids: [String],thread: String,revision: UInt64) -> Entry? {
+        guard revision == generation, !Task.isCancelled, (try? open()) != nil, !Task.isCancelled,
               let (row,changed) = book?.recall(ids,thread:thread) else { return nil }
         if changed || dirty { mark() }
         return row
     }
-    func history(_ thread: String) throws -> [Entry] {
+    func history(_ thread: String,selected: [String],revision: UInt64) throws -> ([Entry],Entry?) {
+        guard revision == generation else { return ([],nil) }
         try open()
-        return book?.history(thread) ?? []
+        let focused = selected.isEmpty ? nil:recall(selected,thread:thread,revision:revision)
+        return (book?.history(thread) ?? [],focused)
     }
-    func erase(_ thread: String) throws {
+    func erase(_ thread: String) async throws {
         try open()
+        let original = book
+        let hadChanges = dirty
         book?.erase(thread)
         dirty = true
-        try save()
+        do { try save() }
+        catch {
+            book = original
+            dirty = hadChanges
+            throw error
+        }
+        generation &+= 1
+        await ChatLock.historyCleared(thread,revision:generation)
     }
-    func erase() throws {
-        if FileManager.default.fileExists(atPath:path.path) { try FileManager.default.removeItem(at:path) }
-        book = MessageBook()
+    func erase() async throws {
+        do { try FileManager.default.removeItem(at:path) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
+        book = nil
         dirty = false
+        generation &+= 1
+        await ChatLock.historyCleared(nil,revision:generation)
+    }
+}
+
+@MainActor
+private final class RecallButton: UIButton, JTDecoration {
+    private static let visible = NSHashTable<RecallButton>.weakObjects()
+    private weak var badge: Badge?
+    private let thread: String
+    private let originalText: String?
+    private let originalSize: CGSize
+    init(_ badge: Badge,thread: String) {
+        self.badge = badge
+        self.thread = thread
+        originalText = badge.text
+        originalSize = badge.bounds.size
+        super.init(frame:.zero)
+        Self.visible.add(self)
+    }
+    required init?(coder: NSCoder) { nil }
+    static func clear(_ thread: String?) {
+        for button in visible.allObjects where thread == nil || button.thread == thread {
+            if let badge = button.badge, badge.superview === button.superview {
+                let old = button.originalSize
+                badge.text = button.originalText
+                badge.frame = CGRect(x:badge.frame.maxX-old.width,y:badge.frame.maxY-old.height,
+                                     width:old.width,height:old.height)
+            }
+            button.removeFromSuperview()
+        }
     }
 }
 
 @MainActor
 final class ChatLock: NSObject {
     private static let key = "sg.ghostbase.JerkTok.locked"
-    private static var sessions = NSMapTable<UIViewController,ChatLock>.weakToStrongObjects()
+    private static let sessions = NSMapTable<UIViewController,ChatLock>(
+        keyOptions:[.weakMemory,.objectPointerPersonality],valueOptions:.strongMemory)
     // The inbox may present the chat's wrapped conversation without its
     // currentUserID. Only the exact object bound by an identified chat can
     // supply that missing scope. Neither IDs nor references go to disk.
@@ -104,6 +150,13 @@ final class ChatLock: NSObject {
     }
     private static var bindings: NSMapTable<NSObject,InboxBinding>?
     private static var wasCaching = false
+    static private(set) var historyRevision: UInt64 = 0
+    static func historyCleared(_ scope: String?,revision: UInt64) {
+        historyRevision = max(historyRevision,revision)
+        RecallButton.clear(scope)
+        for case let session as ChatLock in sessions.objectEnumerator()?.allObjects ?? []
+            where scope == nil || session.thread == scope { session.closeHistory() }
+    }
     private static var locks = Set(UserDefaults.standard.stringArray(forKey:key) ?? []) {
         didSet {
             guard oldValue != locks else { return }
@@ -166,7 +219,7 @@ final class ChatLock: NSObject {
         }
         if any { bindInbox(conversation,scope:id) }
         let current = sessions.object(forKey:vc)
-        if current?.thread == id { current?.refresh(); return }
+        if current?.thread == id, current?.bar.superview === vc.viewIfLoaded { current?.refresh(); return }
         current?.remove()
         let session = ChatLock(vc,id)
         sessions.setObject(session,forKey:vc)
@@ -197,9 +250,9 @@ final class ChatLock: NSObject {
         return locks.contains(id)
     }
     private static func session(_ id: String,in cell: UIView) -> ChatLock? {
-        guard cell.window != nil else { return nil }
+        guard cell.window != nil, threadID(obj(cell,"conversation")) == id else { return nil }
         func accepts(_ session: ChatLock) -> Bool {
-            guard session.thread == id, !session.locked || session.unlocked,
+            guard session.thread == id, session.isCurrent, !session.locked || session.unlocked,
                   let host = session.owner?.viewIfLoaded, cell.isDescendant(of:host) else { return false }
             return session.shield.superview == nil && session.history == nil
         }
@@ -215,7 +268,7 @@ final class ChatLock: NSObject {
     }
     private static func unknown(_ vc: UIViewController) {
         let old = sessions.object(forKey:vc)
-        if old?.thread == "" { old?.refresh(); return }
+        if old?.thread == "", old?.bar.superview === vc.viewIfLoaded { old?.refresh(); return }
         old?.remove()
         let session = ChatLock(vc,"")
         sessions.setObject(session,forKey:vc)
@@ -228,6 +281,11 @@ final class ChatLock: NSObject {
     private var verified: Bool?
     private let bar = Control(type:.system)
     private let shield = PanelView()
+    private let title = Badge()
+    private let open = Control(type:.system)
+    private let back = Control(type:.system)
+    private var unresolved = false
+    private var leaving = false
     private var locked: Bool { thread.isEmpty || Self.locks.contains(thread) }
     init(_ vc: UIViewController,_ thread: String) {
         owner = vc
@@ -236,7 +294,7 @@ final class ChatLock: NSObject {
         let observer = NotificationCenter.default
         observer.addObserver(self,selector:#selector(obscure),name:UIApplication.willResignActiveNotification,object:nil)
         observer.addObserver(self,selector:#selector(cancelAuthentication),name:UIApplication.didEnterBackgroundNotification,object:nil)
-        observer.addObserver(self,selector:#selector(completeAuthentication),name:UIApplication.didBecomeActiveNotification,object:nil)
+        observer.addObserver(self,selector:#selector(becameActive),name:UIApplication.didBecomeActiveNotification,object:nil)
         observer.addObserver(self,selector:#selector(refresh),name:.jtChanged,object:nil)
         let host = vc.view!
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -244,7 +302,6 @@ final class ChatLock: NSObject {
         bar.backgroundColor = .secondarySystemGroupedBackground
         bar.tintColor = .label
         bar.showsMenuAsPrimaryAction = true
-        bar.accessibilityLabel = tr("Действия с чатом","Chat actions")
         bar.accessibilityIdentifier = "JerkTok.chatActions"
         host.addSubview(bar)
         NSLayoutConstraint.activate([bar.trailingAnchor.constraint(equalTo:host.safeAreaLayoutGuide.trailingAnchor,constant:-10),
@@ -255,28 +312,18 @@ final class ChatLock: NSObject {
         shield.autoresizingMask = [.flexibleWidth,.flexibleHeight]
         shield.accessibilityViewIsModal = true
         shield.accessibilityIdentifier = "JerkTok.chatShield"
-        let title = Badge()
-        title.text = thread.isEmpty ? tr("Проверяем диалог","Checking conversation"):tr("Диалог заблокирован","Conversation locked")
         title.font = TypeScale.text(20,weight:650)
         title.textAlignment = .center
         title.numberOfLines = 0
-        let open = Control(type:.system)
         open.accessibilityIdentifier = "JerkTok.unlockChat"
         open.layer.cornerRadius = 12
         open.layer.cornerCurve = .continuous
-        open.setTitle(tr("  Открыть с Face ID","  Open with Face ID"),for:.normal)
         open.setImage(UIImage(systemName:"faceid"),for:.normal)
         open.titleLabel?.font = TypeScale.text(16,weight:600)
-        open.tintColor = UIColor(Model.shared.config.contrastOnTint)
-        open.backgroundColor = UIColor(Model.shared.config.tint)
         open.isHidden = thread.isEmpty
         open.addAction(UIAction { [weak self] _ in self?.authenticate() },for:.touchUpInside)
-        let back = Control(type:.system)
-        back.setTitle(tr("Назад","Back"),for:.normal)
-        back.addAction(UIAction { [weak vc] _ in
-            if let nav = vc?.navigationController, nav.viewControllers.count > 1 { nav.popViewController(animated:true) }
-            else { vc?.dismiss(animated:true) }
-        },for:.touchUpInside)
+        back.accessibilityIdentifier = "JerkTok.closeLockedChat"
+        back.addAction(UIAction { [weak self] _ in self?.leave() },for:.touchUpInside)
         let lockIcon = UIImageView(image:UIImage(systemName:"lock.fill",withConfiguration:
             UIImage.SymbolConfiguration(pointSize:35,weight:.medium)))
         lockIcon.contentMode = .center
@@ -293,14 +340,44 @@ final class ChatLock: NSObject {
             back.heightAnchor.constraint(greaterThanOrEqualToConstant:44)])
         if !thread.isEmpty { open.heightAnchor.constraint(greaterThanOrEqualToConstant:48).isActive = true }
         if thread.isEmpty {
-            DispatchQueue.main.asyncAfter(deadline:.now()+0.65) { [weak vc,weak self] in
-                guard let self, let vc, self.shield.window != nil else { return }
-                Self.attach(vc)
-                if self.shield.window != nil {
-                    title.text = tr("Не удалось определить диалог. Откройте его заново.","Couldn’t identify this chat. Reopen it to try again.")
+            for delay in [0.20,0.65,1.35] {
+                DispatchQueue.main.asyncAfter(deadline:.now()+delay) { [weak vc,weak self] in
+                    guard let self, let vc, self.shield.window != nil, Self.sessions.object(forKey:vc) === self else { return }
+                    self.unresolved = delay > 1
+                    Self.attach(vc)
                 }
             }
         }
+    }
+    private func leave() {
+        guard !leaving, let owner, Self.sessions.object(forKey:owner) === self,
+              owner.viewIfLoaded?.displayed == true, shield.displayed, !owner.isBeingDismissed,
+              owner.presentedViewController == nil, UIApplication.shared.applicationState == .active else { return }
+        cancelAuthentication()
+        leaving = true
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.45) { [weak self] in self?.leaving = false }
+        if JTLeaveChat(owner) { return }
+        // The controller can be a child of a full-screen or panel container.
+        // Never pop an unrelated top controller from a shared navigation stack.
+        var current: UIViewController? = owner
+        while let screen = current {
+            if let nav = screen.navigationController, nav.topViewController === screen, nav.viewControllers.count > 1 {
+                nav.popViewController(animated:true)
+                return
+            }
+            if let source = screen.presentingViewController, source.presentedViewController === screen {
+                screen.dismiss(animated:true)
+                return
+            }
+            current = screen.parent
+        }
+        leaving = false
+    }
+    @objc private func becameActive() {
+        guard let owner, owner.viewIfLoaded?.window != nil, Self.sessions.object(forKey:owner) === self else { return }
+        if thread.isEmpty || threadID(obj(owner,"conversation")) != thread { Self.attach(owner); return }
+        if verified != nil { completeAuthentication() }
+        if locked && !unlocked { refresh() }
     }
     @objc private func cancelAuthentication() {
         context?.invalidate()
@@ -308,7 +385,8 @@ final class ChatLock: NSObject {
         verified = nil
     }
     private var isCurrent: Bool {
-        guard let owner, owner.viewIfLoaded?.displayed == true, Self.sessions.object(forKey:owner) === self,
+        guard !leaving, let owner, !owner.isBeingDismissed, !owner.isMovingFromParent,
+              owner.viewIfLoaded?.displayed == true, Self.sessions.object(forKey:owner) === self,
               !thread.isEmpty, threadID(obj(owner,"conversation")) == thread else { return false }
         return UIApplication.shared.applicationState == .active
     }
@@ -370,10 +448,25 @@ final class ChatLock: NSObject {
         bar.removeFromSuperview()
     }
     @objc func refresh() {
-        guard let host = owner?.viewIfLoaded else { return }
+        guard let owner, let host = owner.viewIfLoaded, Self.sessions.object(forKey:owner) === self else { return }
+        let currentID = threadID(obj(owner,"conversation"))
+        if currentID != (thread.isEmpty ? nil:thread) || (thread.isEmpty && !Self.any) {
+            Self.attach(owner)
+            return
+        }
         if locked && !unlocked {
+            bar.isHidden = true
+            if thread.isEmpty {
+                title.text = unresolved ? tr("Не удалось определить диалог. Откройте его заново.","Couldn’t identify this chat. Reopen it to try again."):
+                    tr("Проверяем диалог","Checking conversation")
+            } else { title.text = tr("Диалог заблокирован","Conversation locked") }
+            back.setTitle(tr("Назад","Back"),for:.normal)
+            open.setTitle(tr("  Открыть с Face ID","  Open with Face ID"),for:.normal)
+            open.tintColor = UIColor(Model.shared.config.contrastOnTint)
+            open.backgroundColor = UIColor(Model.shared.config.tint)
             if host.window != nil { host.endEditing(true) }
-            if shield.superview == nil { host.addSubview(shield) }
+            shield.frame = host.bounds
+            if shield.superview !== host { host.addSubview(shield) }
             host.bringSubviewToFront(shield)
             return
         }
@@ -401,10 +494,11 @@ final class ChatLock: NSObject {
         if c[.keepText], !thread.isEmpty {
             actions.append(UIAction(title:tr("Показанные сообщения","Viewed messages"),image:UIImage(systemName:"clock")) { [weak self] _ in self?.showHistory() })
         }
-        bar.isHidden = actions.isEmpty
+        bar.accessibilityLabel = tr("Действия с чатом","Chat actions")
+        bar.isHidden = actions.isEmpty || history != nil
         bar.setImage(UIImage(systemName:locked ? "lock.open":"ellipsis.circle"),for:.normal)
         bar.menu = UIMenu(children:actions)
-        host.bringSubviewToFront(bar)
+        if !bar.isHidden { host.bringSubviewToFront(bar) }
     }
     private var history: UIViewController?
     private var request = 0
@@ -412,24 +506,25 @@ final class ChatLock: NSObject {
         guard isCurrent, !locked || unlocked, Model.shared.config[.keepText] else { return }
         request &+= 1
         let version = request
+        let revision = Self.historyRevision
         Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.request == version, self.isCurrent, Model.shared.config[.keepText] else { return }
             do {
-                let focus = selected.isEmpty ? nil:await TextCache.store.recall(selected,thread:thread)
+                let (entries,focus) = try await TextCache.store.history(thread,selected:selected,revision:revision)
+                guard Self.historyRevision == revision, version == request, isCurrent else { return }
                 if !selected.isEmpty, focus == nil {
-                    if version == request, isCurrent {
-                        Notice.show(tr("Копия этого сообщения уже удалена","This message copy has been cleared"),in:owner?.viewIfLoaded)
-                    }
+                    Notice.show(tr("Копия этого сообщения уже удалена","This message copy has been cleared"),in:owner?.viewIfLoaded)
                     return
                 }
-                let entries = try await TextCache.store.history(thread)
-                guard version == request, let owner, let host = owner.viewIfLoaded, host.window != nil,
-                      threadID(obj(owner,"conversation")) == thread, !locked || unlocked,
-                      Model.shared.config[.keepText], UIApplication.shared.applicationState == .active else { return }
+                guard let owner, let host = owner.viewIfLoaded, !locked || unlocked, Model.shared.config[.keepText] else { return }
                 closeHistory()
                 host.endEditing(true)
-                let screen = ChatHistory(entries:entries,focus:focus,onClose:{ [weak self] in self?.closeHistory() },onClear:{ [weak self] in
-                    guard let self, !self.locked || self.unlocked else { return }
+                let displayed = request
+                let screen = ChatHistory(entries:entries,focus:focus,onClose:{ [weak self] in
+                    if self?.request == displayed { self?.closeHistory() }
+                },onClear:{ [weak self] in
+                    guard let self, self.isCurrent, self.request == displayed, self.history != nil,
+                          !self.locked || self.unlocked, Model.shared.config[.keepText] else { return }
                     try await TextCache.store.erase(self.thread)
                 })
                 let child = UIHostingController(rootView:screen)
@@ -441,16 +536,23 @@ final class ChatLock: NSObject {
                 host.addSubview(child.view)
                 child.didMove(toParent:owner)
                 history = child
+                bar.isHidden = true
                 UIAccessibility.post(notification:.screenChanged,argument:child.view)
             } catch { Notice.show(tr("Не удалось открыть историю","Unable to open history")) }
         }
     }
     private func closeHistory() {
         request &+= 1
-        history?.willMove(toParent:nil)
-        history?.viewIfLoaded?.removeFromSuperview()
-        history?.removeFromParent()
-        history = nil
+        guard let history else { return }
+        self.history = nil
+        history.viewIfLoaded?.endEditing(true)
+        if let dialog = history.presentedViewController, dialog.presentingViewController === history {
+            dialog.dismiss(animated:false)
+        }
+        history.willMove(toParent:nil)
+        history.viewIfLoaded?.removeFromSuperview()
+        history.removeFromParent()
+        bar.isHidden = (locked && !unlocked) || (bar.menu?.children.isEmpty != false)
     }
     static func open(_ thread: String,in cell: UIView,selected: [String]) {
         session(thread,in:cell)?.showHistory(selected:selected)
@@ -458,6 +560,23 @@ final class ChatLock: NSObject {
 }
 
 extension Effect {
+    private func localKeys(_ message: NSObject,_ thread: String) -> [String] {
+        [string(message,"messageID"),string(message,"serverMessageID")].compactMap { $0 }
+            .filter { $0 != "0" && $0 != "-1" }.map { token(thread,$0) }
+    }
+
+    // Both the controller and a cell's mutable model can be reused during a
+    // deferred capture or a disk lookup. Recheck scope and message IDs; a
+    // newly assigned server ID is fine if the original local ID is still here.
+    private func boundKeys(_ cell: UIView,message: NSObject,thread: String,expected: [String]) -> [String]? {
+        guard Model.shared.config[.keepText], cell.displayed, obj(cell,"message") === message,
+              threadID(message) == thread, ChatLock.visible(thread,in:cell),
+              number(message,"isDisappearingMessage")?.boolValue == false,
+              number(message,"hasMessageExpiredOnServer")?.boolValue == false else { return nil }
+        let current = localKeys(message,thread)
+        return !expected.isEmpty && expected.allSatisfy(current.contains) ? current:nil
+    }
+
     private func placeTimestamp(_ badge: UIView,cell: UIView,outgoing: Bool,recall: Bool) {
         let width = min(max(cell.bounds.width-8,1),badge.bounds.width)
         let height = badge.bounds.height
@@ -515,41 +634,40 @@ extension Effect {
             voiceAction(cell,thread:thread,message:message,outgoing:outgoing,stamp:label)
         }
         guard c[.keepText] else { return }
-        let ids = [string(message,"messageID"),string(message,"serverMessageID")].compactMap { $0 }
-            .filter { !$0.isEmpty && $0 != "0" && $0 != "-1" }.map { token(thread,$0) }
+        let historyRevision = ChatLock.historyRevision
+        let ids = localKeys(message,thread)
         guard !ids.isEmpty else { return }
         if recalled {
             let version = revision
             let lookup = Task { [weak self,weak cell,weak label,weak message] in
-                guard let self, self.revision == version, let cell, let message, Model.shared.config[.keepText],
-                      obj(cell,"message") === message, ChatLock.visible(thread,in:cell),
-                      await TextCache.store.recall(ids,thread:thread) != nil,
-                      self.revision == version, obj(cell,"message") === message,
-                      let label, label.superview === cell, ChatLock.visible(thread,in:cell) else { return }
+                guard let self, self.revision == version, let cell, let message,
+                      let current = self.boundKeys(cell,message:message,thread:thread,expected:ids),
+                      await TextCache.store.recall(current,thread:thread,revision:historyRevision) != nil,
+                      ChatLock.historyRevision == historyRevision, self.revision == version,
+                      let label, label.superview === cell,
+                      self.boundKeys(cell,message:message,thread:thread,expected:current) != nil else { return }
+                let button = RecallButton(label,thread:thread)
                 label.text = "  " + parts.joined(separator:" · ") + "  ›  "
                 label.sizeToFit()
                 label.bounds.size.height = max(19,label.bounds.height+3)
                 self.placeTimestamp(label,cell:cell,outgoing:outgoing,recall:true)
-                let button = Control(type:.custom)
                 button.frame = label.frame.insetBy(dx:-3,dy:-10).intersection(cell.bounds)
                 button.autoresizingMask = label.autoresizingMask
                 button.accessibilityIdentifier = "JerkTok.openDeletedMessage"
                 button.accessibilityLabel = tr("Открыть текст удалённого сообщения","View deleted message text")
-                button.addAction(UIAction { [weak cell,weak self] _ in
-                    guard let cell, cell.displayed, self?.revision == version, ChatLock.visible(thread,in:cell),
-                          obj(cell,"message") === message, Model.shared.config[.keepText] else { return }
-                    ChatLock.open(thread,in:cell,selected:ids)
+                button.addAction(UIAction { [weak cell,weak self,weak message] _ in
+                    guard let cell, let message, let self, self.revision == version,
+                          let keys = self.boundKeys(cell,message:message,thread:thread,expected:current) else { return }
+                    ChatLock.open(thread,in:cell,selected:keys)
                 },for:.touchUpInside)
                 self.install(button,in:cell)
             }
             rollback.append { lookup.cancel() }
         } else if let date, matches(cell,"AWEIMTextMessageCellView") {
             later(0.16) { [weak message] effect,item in
-                guard let message, let cell = item as? UIView, cell.displayed, UIApplication.shared.applicationState == .active,
-                      obj(cell,"message") === message, number(message,"recalled")?.boolValue == false,
-                      number(message,"isDisappearingMessage")?.boolValue == false,
-                      number(message,"hasMessageExpiredOnServer")?.boolValue == false,
-                      ChatLock.visible(thread,in:cell), Model.shared.config[.keepText],
+                guard let message, let cell = item as? UIView, ChatLock.historyRevision == historyRevision,
+                      number(message,"recalled")?.boolValue == false,
+                      let current = effect.boundKeys(cell,message:message,thread:thread,expected:ids),
                       let text = obj(cell,"contentLabel") as? UIView, text.isDescendant(of:cell),
                       text.displayed, let window = text.window, window.isKeyWindow,
                       obj(obj(text,"textLayout"),"truncatedLine") == nil,
@@ -559,10 +677,10 @@ extension Effect {
                       let body = string(text,"text") ?? (obj(text,"attributedText") as? NSAttributedString)?.string else { return }
                 let version = effect.revision
                 let capture = Task { [weak cell,weak message,weak effect] in
-                    guard !Task.isCancelled, let cell, let message, effect?.revision == version,
-                          Model.shared.config[.keepText], cell.displayed, obj(cell,"message") === message,
-                          UIApplication.shared.applicationState == .active, ChatLock.visible(thread,in:cell) else { return }
-                    await TextCache.store.capture(ids,thread:thread,body:body,date:date,outgoing:outgoing)
+                    guard !Task.isCancelled, let cell, let message, let effect, effect.revision == version,
+                          ChatLock.historyRevision == historyRevision, number(message,"recalled")?.boolValue == false,
+                          let keys = effect.boundKeys(cell,message:message,thread:thread,expected:current) else { return }
+                    await TextCache.store.capture(keys,thread:thread,body:body,date:date,outgoing:outgoing,revision:historyRevision)
                 }
                 effect.rollback.append { capture.cancel() }
             }
@@ -599,10 +717,10 @@ extension Effect {
         button.setImage(UIImage(systemName:"checkmark.circle"),for:.normal)
         button.accessibilityLabel = tr("Прочитать все","Mark all as read")
         button.accessibilityIdentifier = "JerkTok.readAll"
-        button.layer.cornerRadius = 21
+        button.layer.cornerRadius = 22
         button.translatesAutoresizingMaskIntoConstraints = false
         install(button,in:view)
-        NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant:42),button.heightAnchor.constraint(equalTo:button.widthAnchor),
+        NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant:44),button.heightAnchor.constraint(equalTo:button.widthAnchor),
             button.trailingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.trailingAnchor,constant:-17),
             button.bottomAnchor.constraint(equalTo:view.safeAreaLayoutGuide.bottomAnchor,constant:-22)])
         button.addAction(UIAction { [weak section,weak vm,weak view,weak self,weak button] _ in

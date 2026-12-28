@@ -248,20 +248,23 @@ def main():
     require(Path(os.environ["JT"]).resolve()==TOOLS.resolve() and WORK.resolve().is_relative_to(TOOLS.resolve()),
             "Use the isolated local toolchain")
     mode=sys.argv[1]
-    require(mode in ("build","release","verify","ipa"),"Unexpected build mode")
-    require(len(sys.argv)==2 or (mode=="ipa" and len(sys.argv)==3),"Unexpected arguments")
+    require(mode in ("build","quick-ipa","release","verify","ipa"),"Unexpected build mode")
+    require(len(sys.argv)==2 or (mode in ("quick-ipa","ipa","verify") and len(sys.argv)==3),"Unexpected arguments")
+    if mode in ("ipa","quick-ipa","verify"):
+        from package import BASE_NAME, package, verify_package
+        base=Path(sys.argv[2]).resolve(strict=True) if len(sys.argv)==3 else DIST.parent/"Build4"/BASE_NAME
     if mode=="verify":
         verify(DIST)
         require((DIST/"Sources.sha256").read_text().strip()==digest(sources()),"Release differs from working sources")
-        from package import verify_package
-        verify_package(DIST)
+        verify_package(DIST,base)
         return
-    out,src_hash=compile_module("build" if mode=="build" else "release")
+    out,src_hash=compile_module("build" if mode in ("build","quick-ipa") else "release")
     if mode in ("ipa","release"):
         publish(out,src_hash)
-    if mode=="ipa":
-        from package import package
-        package(DIST,Path(sys.argv[2]) if len(sys.argv)==3 else None)
+    if mode in ("ipa","quick-ipa"):
+        # Never publish development objects to dist, even when both builds run concurrently.
+        require(digest(sources())==src_hash,"New edits were made during compilation. Run again to package current sources.")
+        package(DIST if mode=="ipa" else out,base)
 
 
 if __name__=="__main__":

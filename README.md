@@ -1,17 +1,51 @@
-# JerkTok 1.0.0 · Build 4
+# JerkTok 1.0.0 · Build 5
 
-Экспериментальная библиотека для iOS 15+ (arm64). Адаптеры интерфейса рассчитаны на TikTok 48.3.0, сборка 483034. Запуск в приложении и на физическом iPhone требует отдельной проверки.
+iOS 15+ · arm64 · TikTok 48.3.0 (483034) · RU / EN
 
-Вход через строку JerkTok в настройках. Функции выключены по умолчанию. Ghost Mode действует при отображении соответствующих штатных переключателей. Выключение режима не включает передачу данных обратно. Сохранение обычного текста ограничено уже показанными сообщениями. Разблокировка чата не управляет превью и уведомлениями iOS.
+## Начало работы
 
-Сборка в GitHub Actions или на macOS с Xcode 26 через `bash Scripts/build.sh`. Результат в `dist/` включает неподписанные JerkTok.dylib и JerkTok.framework. Проверка правил выполняется через `bash Scripts/test.sh`. Снимки в CI показывают собственные экраны настроек в iOS Simulator. Они не проверяют интеграцию на устройстве.
+Откройте **Профиль → ☰ → Настройки и конфиденциальность → JerkTok**. На новой установке функции выключены. Настройки Build 4 читаются автоматически. Используйте поиск на главном экране или закрепите до пяти переключателей кнопкой с булавкой.
 
-Для параллельной установки нужен отдельный Bundle ID. При обновлении сохраняйте выбранный идентификатор и команду подписи. В разделе «Язык и данные → Установка и вход» можно сверить фактический ID и проверить чтение, запись и удаление собственной тестовой записи JerkTok в связке ключей. Результат описывает группу доступа по умолчанию. Авторизация TikTok и права на общие группы требуют отдельной проверки. Для первого входа предпочтителен штатный способ по почте или телефону.
+- **Загрузки → Включить быструю загрузку** добавляет на публикацию стрелку. Нажмите её для сохранения разрешённой копии без водяного знака. Удерживайте для других вариантов. Если загрузки уже включены, выберите «Только без водяного знака» и «Сохранять одним нажатием». При отсутствии такой копии строгий режим ничего не подменяет.
+- **Ghost Mode** использует видимые переключатели TikTok. Выберите пункты и откройте указанные разделы. Статус показывает последнюю проверку интерфейса. Выход из режима сохраняет выбор и оставляет настройки аккаунта как есть. Отдельных переключателей для историй, репостов, ленты друзей, набора текста и персональных исключений в этом режиме нет.
+- **Сообщения** позволяют хранить локально текст, уже показанный обычными сообщениями. Исчезающие сообщения исключены. Face ID защищает выбранный диалог внутри приложения. Уведомления iOS настраиваются отдельно.
+- **Язык и данные** содержит выбор языка, импорт, экспорт и сброс. История и блокировки чатов не переносятся через файл настроек.
 
-Удерживайте два пальца на экране приложения 1,5 секунды, чтобы открыть диагностику до входа. Для записи нажмите «Начать запись», повторите вход и тем же жестом откройте «Сохранить журнал в Файлы». Если интерфейс перестал отвечать, перезапустите приложение и повторите жест. При возврате между двумя распознанными экранами входа используется штатная навигация. Доступность перехода зависит от текущего экрана.
+## Getting started
 
-Если на открытой форме входа однозначно распознана отмеченная опция сохранения данных, в том же меню можно снять её перед отправкой формы. Действие выполняется только по нажатию пользователя. Оно не отправляет форму, не меняет системные настройки и не удаляет сохранённые данные.
+Open **Profile → ☰ → Settings and privacy → JerkTok**. Features start off on a fresh install. Build 4 preferences carry over. Search in either language or use the pin button to keep up to five switches on the main screen.
 
-Запись включается вручную на срок до трёх минут. В журнал входят только относительное время, коды событий и результаты проверок. Ввод, адреса, уведомления провайдеров, пароли, токены и идентификаторы не записываются. Журнал остаётся на устройстве до удаления, замены или следующего запуска спустя сутки. Экспортированным файлом управляет пользователь.
+- **Downloads → Enable one-tap save** adds an arrow to posts. Tap it to save a permitted watermark-free copy. Touch and hold for more options. If downloads are already enabled, choose “No watermark only” and “One-tap save”. The strict option never substitutes a standard copy.
+- **Ghost Mode** works with visible TikTok switches. Select which ones to turn off and open the listed pages. Status reflects the last observed switch state. Turning off Ghost Mode keeps your choices and leaves the account settings as they are. This mode does not cover Stories, reposts, Friends feed views, typing or per-person exceptions.
+- **Direct messages** can keep a local copy of previously displayed ordinary text messages. Disappearing messages are excluded. Face ID protects the selected chat inside the app. Manage iOS notifications separately.
+- **Language and data** includes language selection, import, export and reset. Settings files exclude local history and chat locks.
 
-В репозитории хранятся собственные исходники и сборочные сценарии. Для сборки не нужны приложение, его ресурсы, учётная запись TikTok или ключи подписи.
+## Arch Linux
+
+The compiler and SDK are local inputs. Use a Linux Swift distribution, a compatible Xcode Developer directory, a directory containing the Darwin linker and SwiftUI macro server, and the Linux support libraries for those tools. Bootstrap copies the inputs once. All subsequent commands run offline in the independent `build/arch-ios` directory.
+
+```bash
+bash Scripts/bootstrap-linux.sh "$LINUX_SWIFT" "$DEVELOPER_DIR" "$DARWIN_BIN" "$SUPPORT_LIBS" build/arch-ios
+bash Scripts/linux.sh test
+bash Scripts/linux.sh check
+bash Scripts/linux.sh build
+bash Scripts/linux.sh release
+```
+
+`build` updates changed objects and their dependencies in `build/arch-ios/work/main/build/out`. Use `JT_JOBS` for compiler parallelism and `JT_WORK` for an independent worker. `release` builds an optimized unsigned dylib and framework in `dist/Build5`.
+
+Local packaging requires the verified unsigned JerkTok Build 4 already present in `dist/Build4` or supplied as the last argument. Only the JerkTok framework executable and its Info.plist are replaced.
+
+```bash
+bash Scripts/linux.sh quick-ipa
+bash Scripts/linux.sh ipa
+bash Scripts/linux.sh verify
+```
+
+`quick-ipa` packages the incremental build inside the worker. `ipa` packages the optimized release in `dist/Build5`. With the base available, `verify` compares every other member against Build 4. Signing is separate.
+
+## macOS and verification
+
+The fallback is `bash Scripts/build.sh` with Xcode 26 or the manual GitHub Actions workflow. The `preview_only` option runs the settings and media checks in iOS Simulator without building a device library. Simulator screenshots show the JerkTok interface in isolation. TikTok integration and device-specific behavior require an iPhone.
+
+Only original sources and build scripts are tracked. Keep application archives, SDKs, signing material, extracted resources and local builds out of Git.

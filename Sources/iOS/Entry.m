@@ -111,6 +111,23 @@ BOOL JTExpandReplies(UIView *footer) {
     } @catch (NSException *exception) { return NO; }
 }
 
+// A chat may be embedded in a panel instead of a navigation stack. On an
+// explicit Back from the lock screen let its own controller close that panel.
+BOOL JTLeaveChat(NSObject *controller) {
+    if (!NSThread.isMainThread || ![controller isKindOfClass:UIViewController.class] ||
+        ![controller isKindOfClass:NSClassFromString(@"AWEIMMessageBaseViewController")]) return NO;
+    UIViewController *chat = (UIViewController *)controller;
+    if (!chat.viewIfLoaded.window || chat.isBeingDismissed || chat.isMovingFromParentViewController ||
+        chat.presentedViewController) return NO;
+    SEL back = NSSelectorFromString(@"requestGoBack");
+    Method m = class_getInstanceMethod(object_getClass(chat),back);
+    if (!m || strcmp(method_getTypeEncoding(m),"v16@0:8")) return NO;
+    @try {
+        ((void(*)(id,SEL))method_getImplementation(m))(chat,back);
+        return YES;
+    } @catch (NSException *exception) { return NO; }
+}
+
 BOOL JTVoiceSave(NSObject *cell, BOOL execute) {
     // Surface TikTok's own Save action only when offered on this voice bubble.
     // No access to recordings, message payloads, caches or download services.

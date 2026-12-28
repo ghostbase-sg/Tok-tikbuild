@@ -80,13 +80,21 @@ extension Settings {
     }
     var changesFeed: Bool {
         filtersFeed || customHeader || wantsPlayer || hasPostMenu || wantsOverlays ||
-            !enabled.isDisjoint(with:[.noDouble,.noRefresh,.date,.region])
+            !enabled.isDisjoint(with:[.noRefresh,.date,.region])
+    }
+    // Some actions need a reference to the current post without decorating
+    // every video. Disabling double-tap only needs the gesture callback.
+    var tracksCurrentPost: Bool {
+        changesFeed || !enabled.isDisjoint(with:[.noShift,.likeVideo,.favorite,.repost])
     }
     var customHeader: Bool {
         self[.hideSearch] || self[.hideTako] || self[.hideLive] || !self[.topTabs].isEmpty || self[.oled]
     }
     var changesComments: Bool {
-        !enabled.isDisjoint(with:[.copyText,.searchComments,.expand,.blockMedia,.saveImages,.noShift,.commentTime,.commentAuthors]) ||
+        changesCommentCells || !enabled.isDisjoint(with:[.searchComments,.expand,.noShift])
+    }
+    var changesCommentCells: Bool {
+        !enabled.isDisjoint(with:[.copyText,.blockMedia,.saveImages,.commentTime,.commentAuthors]) ||
             !self[.commentWords].isEmpty || !self[.mutedCommenters].isEmpty || opacity < 1
     }
     var changesChat: Bool { self[.keepText] || self[.lockChats] || self[.exactTime] || self[.voiceNotes] }

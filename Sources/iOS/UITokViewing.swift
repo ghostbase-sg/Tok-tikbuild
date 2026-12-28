@@ -76,11 +76,11 @@ private struct TimelinePreview: View {
                         Capsule().fill(.white.opacity(0.38)).frame(height:width)
                         Capsule().fill(tint).frame(width:length,height:width)
                         Circle().fill(.white).frame(width:9,height:9).offset(x:length-4.5)
-                    }.frame(height:32).contentShape(Rectangle())
+                    }.frame(height:44).contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance:0).onChanged {
                             position = min(1,max(0,$0.location.x / max(1,proxy.size.width)))
                         })
-                }.frame(height:32)
+                }.frame(height:44).padding(.vertical,-6)
             }.padding(.horizontal,14).padding(.bottom,4)
         }.dynamicTypeSize(...DynamicTypeSize.xxLarge)
             .frame(height:105).clipShape(RoundedRectangle(cornerRadius:12,style:.continuous))

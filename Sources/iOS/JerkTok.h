@@ -17,6 +17,7 @@ NSObject * _Nullable JTCommentAtIndex(NSObject *manager, NSIndexPath *index);
 UIView * _Nullable JTCommentThumbnail(UIView *panel, NSInteger index);
 BOOL JTExpandReplies(UIView *footer);
 BOOL JTVoiceSave(NSObject *cell, BOOL execute);
+BOOL JTLeaveChat(NSObject *controller);
 BOOL JTNextFeedCell(NSObject *controller, NSObject *cell);
 BOOL JTFilteredPlayback(NSObject *controller, BOOL play);
 BOOL JTReadInboxRow(NSObject *viewModel, NSObject *row);

@@ -30,20 +30,20 @@ struct ConfirmationCard: View {
         VStack(spacing:0) {
             Image(systemName:copy.symbol).font(.system(size:25,weight:.semibold)).foregroundColor(color)
                 .frame(width:54,height:54).background(color.opacity(0.115),in:Circle()).accessibilityHidden(true)
-            Text(copy.question).font(Font(TypeScale.text(19,weight:700)))
+            Text(copy.question).tokFont(19,weight:700)
                 .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
                 .padding(.top,14).padding(.horizontal,4).accessibilityAddTraits(.isHeader)
             if let creator {
                 Text(creator).font(.subheadline).foregroundColor(.secondary).lineLimit(1).truncationMode(.middle).padding(.top,5)
             }
             Button { answer(true) } label: {
-                Text(copy.verb).font(Font(TypeScale.text(16,weight:650))).foregroundColor(textColor)
+                Text(copy.verb).tokFont(16,weight:650).foregroundColor(textColor)
                     .padding(.vertical,12).frame(maxWidth:.infinity,minHeight:48)
                     .background(color,in:RoundedRectangle(cornerRadius:11,style:.continuous))
             }.buttonStyle(.plain).padding(.top,21)
                 .accessibilityIdentifier("JerkTok.confirm.\(flag.rawValue).accept")
             Button(role:.cancel) { answer(false) } label: {
-                Text(tr("Отмена","Cancel")).font(Font(TypeScale.text(16,weight:550))).foregroundColor(.primary)
+                Text(tr("Отмена","Cancel")).tokFont(16,weight:550).foregroundColor(.primary)
                     .frame(maxWidth:.infinity,minHeight:50).contentShape(Rectangle())
             }.buttonStyle(.plain)
                 .accessibilityIdentifier("JerkTok.confirm.\(flag.rawValue).cancel")

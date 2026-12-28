@@ -51,11 +51,21 @@ enum TabLayout {
     }
     static func signature(_ bar: UIView) -> String {
         guard let buttons = obj(bar,"buttons") as? [UIView] else { return "empty" }
-        var result = "\(bar.bounds)_\(bar.traitCollection.userInterfaceStyle.rawValue)_\(bar.safeAreaInsets.left)"
-        if let parent = buttons.first?.superview { result += "\(ObjectIdentifier(parent))\(parent.bounds)" }
+        var result = "\(bar.bounds)_\(bar.traitCollection.userInterfaceStyle.rawValue)"
+        if let parent = buttons.first?.superview {
+            let safe = parent.safeAreaInsets
+            result += "\(ObjectIdentifier(parent))\(parent.bounds)_\(safe.left)_\(safe.right)_\(parent.effectiveUserInterfaceLayoutDirection.rawValue)"
+        }
         for button in buttons {
             result += "\(ObjectIdentifier(button))|"
-            if let content = obj(button,"contentView") { result += "\(ObjectIdentifier(content))|" }
+            if let content = obj(button,"contentView") {
+                result += "\(ObjectIdentifier(content))|"
+                // A region or language change can rebind the same button to
+                // a different tab without replacing its content view.
+                if let title = (obj(content,"textLabel") as? UILabel)?.text {
+                    result += title.prefix(100)
+                }
+            }
         }
         return result
     }

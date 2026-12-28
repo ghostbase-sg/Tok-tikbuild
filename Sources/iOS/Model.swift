@@ -34,14 +34,26 @@ final class Model: ObservableObject {
     static let shared = Model()
     private let defaults = UserDefaults.standard
     private let key = "sg.ghostbase.JerkTok.v1"
-    @Published var config: Settings {
-        didSet {
-            guard config != oldValue else { return }
-            if let data = try? config.encode() { defaults.set(data,forKey:key) }
-            rules.update(config)
+    @Published private var stored: Settings
+    var config: Settings {
+        get { stored }
+        set {
+            let oldValue = stored
+            guard newValue != oldValue else { return }
+            // Never display a preference that cannot survive a relaunch.
+            guard let data = try? newValue.encode() else {
+                DispatchQueue.main.async {
+                    Notice.show(tr("Настройки не сохранены. Сократите списки фильтров до 1 МБ.",
+                                   "Changes weren’t saved. Reduce filter lists to fit within 1 MB."))
+                }
+                return
+            }
+            defaults.set(data,forKey:key)
+            stored = newValue
+            rules.update(newValue)
             var comparable = oldValue
-            comparable.pinned = config.pinned
-            if comparable == config { return }
+            comparable.pinned = newValue.pinned
+            if comparable == newValue { return }
             NotificationCenter.default.post(name:.jtChanged,object:nil)
         }
     }
@@ -53,7 +65,7 @@ final class Model: ObservableObject {
     init() {
         var c = defaults.data(forKey:key).flatMap { try? Settings.decode($0) } ?? Settings()
         if !c[.remember] { c.speed = 1 }
-        config = c
+        stored = c
         rules = FilterRules(c)
     }
     func toggle(_ flag: Flag) -> Binding<Bool> {

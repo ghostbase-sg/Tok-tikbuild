@@ -84,7 +84,8 @@ for n in {1..210}; do
     cat "$root/result.txt"
     echo
     grep -q '^PASS' "$root/result.txt"
-    for name in light dark privacy messages player downloads downloadsEN comments overlays appearance confirmation feed preferences; do
+    for name in light dark privacy messages player downloads downloadsEN comments overlays appearance confirmation feed preferences \
+                firstDownload firstDownloadEN quickDownload audioOnly compact compactDownloads largeText largeDownloads; do
       test -s "$root/$name.png"
     done
     exit 0

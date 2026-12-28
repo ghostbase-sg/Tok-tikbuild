@@ -20,6 +20,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         ("feed",.feed,.light,.en), ("messages",.inbox,.dark,.ru),
         ("confirmations",.confirm,.light,.ru), ("comments",.discussion,.dark,.en),
         ("downloads",.media,.light,.ru), ("downloadsEN",.media,.dark,.en),
+        ("firstDownload",.media,.light,.ru), ("firstDownloadEN",.media,.dark,.en),
+        ("quickDownload",.media,.dark,.ru), ("audioOnly",.media,.light,.ru),
         ("overlays",.overlays,.dark,.ru), ("player",.player,.light,.en),
         ("playerRU",.player,.dark,.ru), ("commentsRU",.discussion,.light,.ru),
         ("feedRU",.feed,.dark,.ru), ("links",.links,.light,.ru),
@@ -32,6 +34,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         ("compactLook",.look,.light,.ru), ("compactPlayer",.player,.dark,.ru),
         ("largeText",nil,.dark,.en), ("largeDownloads",.media,.light,.ru),
         ("largeOverlays",.overlays,.dark,.ru), ("largePlayer",.player,.dark,.en),
+        ("largeConfirmation",.confirm,.light,.ru), ("emptyHistory",.inbox,.dark,.ru),
         ("search",nil,.light,.ru), ("searchEN",nil,.dark,.en),
         ("preferences",.prefs,.light,.ru), ("installation",.prefs,.light,.ru),
         ("installationEN",.prefs,.dark,.en)
@@ -85,7 +88,10 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                 self.awaitSignals([.mainResponding,.keychainReadback],remaining:60) {
                     Thread.sleep(forTimeInterval:9.5)
                     self.awaitSignals([.mainDelayed,.mainRecovered],remaining:24) {
-                        try! "PASS".write(to:self.directory.appendingPathComponent("recorded.txt"),atomically:true,encoding:.utf8)
+                        Task { @MainActor in
+                            await NativeChecks.writeChat()
+                            try! "PASS".write(to:self.directory.appendingPathComponent("recorded.txt"),atomically:true,encoding:.utf8)
+                        }
                     }
                 }
             }
@@ -99,6 +105,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                       !export.contains("SIMULATOR0"), !export.contains("://"), !export.contains("@")
                 else { fatalError("Recovery or private export failed") }
                 Task { @MainActor in
+                    try! await NativeChecks.verifyChat()
                     await NativeChecks.settings(window)
                     self.next()
                 }
@@ -132,7 +139,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                     try? fail.write(to:path,atomically:true,encoding:.utf8)
                     return
                 }
-                let report = "\(status) · settings row opened and dismissed, RU/EN search, pinned switches, log recovery, portrait and landscape exports, no upscaling, missing audio and M4A\nSimulator Keychain · \(result)"
+                let report = "\(status) · settings row, RU/EN search, one-tap preference, pinned switches, chat recovery and erase after relaunch, log recovery\n\(status) · portrait and landscape exports, no upscaling, missing audio and M4A\nSimulator Keychain · \(result)"
                 try? report.write(to:path,atomically:true,encoding:.utf8)
             }
             return
@@ -155,9 +162,17 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         }
         if page == .confirm { config[.likeVideo] = true; config[.follow] = true; config[.comment] = true }
         if page == .discussion { config[.blockMedia] = true; config[.copyText] = true }
-        if page == .media { config[.saveMedia] = true; config[.saveAudio] = true; config[.saveImages] = true; config[.quickSave] = true }
+        if page == .media {
+            switch file {
+            case "firstDownload","firstDownloadEN","quickDownload": break
+            case "audioOnly": config[.saveAudio] = true
+            default:
+                config[.saveMedia] = true; config[.saveAudio] = true; config[.saveImages] = true; config[.quickSave] = true
+            }
+        }
         if page == .player { config.speed = 1.25; config[.speedMenu] = true; config[.progress] = true }
         Model.shared.config = config
+        if file == "quickDownload" { Model.shared.enableCleanVideoShortcut() }
         window.overrideUserInterfaceStyle = theme
         let target = ["avatars":"shape","tabs":"tabOrder","toolPosition":"videoButton"][file]
         var surface: UIView = window
@@ -168,7 +183,11 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             let frame = compact ? CGRect(x:0,y:0,width:320,height:568):window.bounds
             let container = UIViewController()
             window.rootViewController = container
-            let hosting = UIHostingController(rootView:Root(page:page))
+            let hosting = UIHostingController(rootView:Root(page:page).overlay {
+                if file == "largeConfirmation" {
+                    ConfirmationPanel(flag:.comment,creator:nil,decide:{ _ in })
+                }
+            })
             container.addChild(hosting)
             if !compact {
                 if #available(iOS 17,*) {
@@ -181,6 +200,9 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             container.view.addSubview(hosting.view)
             hosting.didMove(toParent:container)
             surface = hosting.view
+        } else if file == "emptyHistory" {
+            window.rootViewController = UIHostingController(rootView:
+                ChatHistory(entries:[],focus:nil,onClose:{},onClear:{}))
         } else if file.hasPrefix("search") {
             window.rootViewController = UIHostingController(rootView:Root(initialQuery:language == .ru ? "без водяного знака":"read"))
         } else if file == "confirmation" || file == "confirmationEN" {

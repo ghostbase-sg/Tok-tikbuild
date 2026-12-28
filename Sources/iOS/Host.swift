@@ -161,7 +161,8 @@ final class Host: NSObject {
             guard let f = Flag(rawValue:role), let counter = Recognition.counter(for:f) else { return false }
             return c[f] || c[counter]
         case "post": return c.changesFeed
-        case "commentCell","discussion": return c.changesComments
+        case "commentCell": return c.changesCommentCells
+        case "discussion": return c.changesComments
         case "commentPhoto": return c[.saveImages]
         case "cover": return c[.profileStats]
         case "chat": return c.changesChat || ChatLock.any
@@ -187,9 +188,9 @@ final class Host: NSObject {
         Privacy.shared.sync(config)
         ChatLock.changed()
         if enabled("privacy") { roles.append("privacyPage") }
-        if config.changesFeed || !config.enabled.isDisjoint(with:[.likeVideo,.favorite,.repost]) {
+        if config.tracksCurrentPost {
             roles += ["feedCell","settledCell","settledPost","retireFeedCell","post","postChanged"]
-        }
+        } else { post = nil }
         if !config[.focusMode] { PostTools.focus = false }
         if config.wantsPlayer { roles.append("player") }
         if config[.progress] { roles += ["progressSource","progressRetire"] }
@@ -238,7 +239,7 @@ final class Host: NSObject {
             if tabs?.window == nil { tabs = TabLayout.discover() }
             if let tabs, effects.object(forKey:tabs) == nil { receive(tabs,"tabs") }
         }
-        guard c.changesFeed || !c.enabled.isDisjoint(with:[.likeVideo,.favorite,.repost]) else { return }
+        guard c.tracksCurrentPost else { return }
         if post?.viewIfLoaded?.displayed != true {
             guard let visible = top, visible !== presented else { return }
             var stack = [visible]

@@ -15,8 +15,11 @@ struct HostChanges {
         flags = new.enabled.symmetricDifference(old?.enabled ?? [])
         lists = Set(Group.allCases.filter { old?[$0] != new[$0] })
         theme = old?.customColor != new.customColor || old?.accent != new.accent
-        // Chat locks are intentionally kept outside the preference file.
-        locks = old == new
+        // A pin-only edit sends no host event. If a chat is then locked, the
+        // host's previous snapshot can differ solely in the pins.
+        var comparable = old
+        comparable?.pinned = new.pinned
+        locks = comparable == new
     }
     func refreshes(_ role: String) -> Bool {
         guard let old else { return true }

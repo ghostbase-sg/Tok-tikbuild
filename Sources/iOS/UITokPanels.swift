@@ -191,7 +191,7 @@ struct ConfirmSettings: View {
                     HStack(spacing:12) {
                         Image(systemName:"checkmark.shield").font(.system(size:22)).foregroundColor(model.config.readableTint).frame(width:26)
                         VStack(alignment:.leading,spacing:4) {
-                            Text(tr("Спросить перед действием","Ask before acting")).font(Font(TypeScale.text(16,weight:600)))
+                            Text(tr("Спросить перед действием","Ask before acting")).tokFont(16,weight:600)
                             let count = flags.filter { model.config[$0] }.count
                             Text(tr("Выбрано \(count) из \(flags.count)","\(count) of \(flags.count) selected"))
                                 .font(.footnote).foregroundColor(.secondary).monospacedDigit()

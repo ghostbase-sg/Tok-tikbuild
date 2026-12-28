@@ -118,16 +118,32 @@ enum Media {
     }
     static var noPermission: String { tr("Автор ограничил загрузку или файл недоступен","Downloads are restricted or unavailable") }
     static var noClean: String { tr("Копия без водяного знака недоступна","No watermark-free copy available") }
+    private static func unavailableClean(_ permission: PostPermission) -> UIAction {
+        guard #available(iOS 16.0,*) else { return disabled(noClean) }
+        let item = disabled(tr("Без водяного знака","No watermark"),icon:permission.clean ? "doc.badge.ellipsis":"lock")
+        item.subtitle = permission.clean ?
+            tr("Нет доступной ссылки на эту копию","No download link for this copy"):
+            tr("Нет разрешения на такую копию","This copy isn’t permitted")
+        return item
+    }
     static func quickTitle(_ post: NSObject) -> String? {
         let c = Model.shared.config
-        guard c[.quickSave], c[.saveMedia] || c[.saveImages], permission(post).save else { return nil }
+        guard c[.quickSave], c[.saveMedia] || c[.saveImages] else { return nil }
+        let policy = permission(post)
+        // A strict preference must never silently become a standard copy.
+        // Let the first tap open the menu to explain the missing permission.
+        guard policy.save, c.videoCopy != .clean || policy.clean else { return nil }
         let photos = photoList(post)
         if !photos.isEmpty {
             guard c[.saveImages], photos.count <= 100 else { return nil }
             return photos.count == 1 ? tr("Сохранить фото","Save photo"):tr("Сохранить всю карусель","Save full carousel")
         }
-        guard c[.saveMedia], obj(post,"video") != nil else { return nil }
-        return tr("Сохранить видео","Save video")
+        // A non-nil download model can contain an empty or unusable URL
+        // list. In that case the first tap should open the explanatory menu.
+        guard c[.saveMedia], let video = obj(post,"video"),
+              c.videoCopy != .clean || source(obj(video,"downloadNoWatermarkURL"),.video) != nil else { return nil }
+        return c.videoCopy == .clean ? tr("Сохранить видео без водяного знака","Save video without a watermark"):
+            tr("Сохранить видео","Save video")
     }
     typealias Validity = @MainActor () -> Bool
     static func quick(_ post: NSObject,from view: UIView,stillCurrent: @escaping Validity) {
@@ -247,15 +263,17 @@ enum Media {
         let copies = videos(post,policy)
         if c[.saveMedia], album.isEmpty {
             var quality = [UIMenuElement]()
-            var choices: [(MediaSource?,Bool,String,String)] = [
-                (copies.clean,true,tr("Без водяного знака","No watermark"),"arrow.down.circle.fill"),
-                (copies.standard,false,tr("Обычная копия","Standard copy"),"arrow.down.circle"),
-                (copies.h264,false,"H.264","film")
+            var choices: [(MediaSource?,Bool,String,String,Bool)] = [
+                (copies.clean,true,tr("Без водяного знака","No watermark"),"arrow.down.circle.fill",true),
+                (copies.standard,false,tr("Обычная копия","Standard copy"),"arrow.down.circle",true),
+                (copies.h264,false,"H.264","film",false)
             ]
             if choice == .standard { choices.swapAt(0,1) }
-            for (file,clean,title,icon) in choices {
+            for (file,clean,title,icon,direct) in choices {
                 guard let file else { continue }
-                if file != copies.h264 {
+                // A download can have the same mirror list as the H.264
+                // variant. Use the role, not URL equality, for direct actions.
+                if direct {
                     downloads.append(save(title,icon,[file],clean:clean,size:size,subtitle:size.title))
                 }
                 let more = VideoSize.allCases.map {
@@ -263,7 +281,12 @@ enum Media {
                 }
                 quality.append(UIMenu(title:title,image:UIImage(systemName:icon),children:more))
             }
-            if copies.clean == nil && copies.standard != nil { downloads.append(disabled(noClean)) }
+            if copies.clean == nil {
+                downloads.insert(unavailableClean(policy),at:choice == .clean ? 0:downloads.count)
+            }
+            if copies.standard == nil && copies.clean == nil {
+                downloads.append(disabled(tr("Нет готового видео для скачивания","No video file available for download"),icon:"video.slash"))
+            }
             if !quality.isEmpty {
                 let items = quality.count == 1 ? (quality.first as? UIMenu)?.children ?? quality:quality
                 downloads.append(UIMenu(title:tr("Выбрать качество","Choose quality"),image:UIImage(systemName:"slider.horizontal.3"),children:items))
@@ -310,7 +333,7 @@ enum Media {
                         photos.append(menu)
                     }
                 }
-                if choice == .clean && !offeredClean && !photos.isEmpty { photos.append(disabled(noClean)) }
+                if choice == .clean && !offeredClean { photos.append(unavailableClean(policy)) }
                 if album.count > 100 { photos.append(disabled(tr("За раз можно сохранить до 100 фото","Up to 100 photos at a time"),icon:"photo.stack")) }
                 downloads.insert(contentsOf:photos,at:0)
             }
@@ -344,7 +367,7 @@ enum Media {
         sheet.completionWithItemsHandler = { [weak window = view.window] _,_,_,error in
             DispatchQueue.main.async {
                 completion?()
-                if error != nil { Notice.show(tr("Не удалось поделиться","Couldn’t share"),in:window) }
+                if error != nil { Transfer.report(tr("Не удалось поделиться","Couldn’t share"),in:window) }
             }
         }
         vc.present(sheet,animated:true)

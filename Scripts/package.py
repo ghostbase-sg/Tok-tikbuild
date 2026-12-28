@@ -143,11 +143,11 @@ def package(out,base=None):
     print(f"{require_file}\nSHA-256 {checksum}")
 
 
-def verify_package(out):
+def verify_package(out,base=None):
     file=out/ARCHIVE
     checksum=hash_file(file)
     check((out/"IPA-SHA256SUMS").read_text()==f"{checksum}  {ARCHIVE}\n","Archive digest mismatch")
-    base=out.parent/"Build4"/BASE_NAME
+    base=base or out.parent/"Build4"/BASE_NAME
     if base.exists():
         check(hash_file(base)==BASE_SHA256,"Local Build 4 archive changed")
         with zipfile.ZipFile(base) as original:

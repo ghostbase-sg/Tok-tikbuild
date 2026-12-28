@@ -249,7 +249,7 @@ private struct TabEditor: View {
         let last = sourceKeys.contains(key) && !off && sourceKeys.filter { !hidden.contains($0) }.count <= 1
         return HStack(spacing:11) {
             Image(systemName:TokTab.symbol(raw)).font(.system(size:18,weight:.medium)).frame(width:23)
-            Text(TokTab.title(raw)).font(Font(TypeScale.text(16,weight:485)))
+            Text(TokTab.title(raw)).tokFont(16,weight:485)
             Spacer(minLength:4)
             Button {
                 withAnimation(reduced ? nil:.easeInOut(duration:0.18)) {

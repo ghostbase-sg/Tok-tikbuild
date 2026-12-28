@@ -43,6 +43,11 @@ let original = try s.encode()
 let restored = try Settings.decode(original)
 precondition(s == restored)
 var invalid = s
+invalid.pinned = [.posts]
+rejects { _ = try Settings.decode(invalid.encode()) }
+invalid.pinned = [.favorite,.favorite]
+rejects { _ = try Settings.decode(invalid.encode()) }
+invalid.pinned = nil
 invalid.opacity = 0
 rejects { _ = try Settings.decode(invalid.encode()) }
 rejects { _ = try Settings.decode(Data(repeating:32,count:1_048_577)) }
@@ -93,9 +98,40 @@ precondition(exact.reason(.init(labels:[],kinds:[],duration:11)) == "minSeconds"
 precondition(exact.reason(.init(labels:[],kinds:[],duration:80)) == nil)
 precondition(exact.reason(.init(labels:[],kinds:[],duration:80.1)) == "maxSeconds")
 precondition(exact.rejectComment("OK",author:"muted"))
+var mixed = Settings()
+mixed[.commentWords] = ["чай","кино вечером","кино завтра","x!да","да","café","🐱"]
+mixed[.exactWords] = true
+var indexed = FilterRules(mixed)
+precondition(!indexed.rejectComment("чайник, кинотеатр, дача, _чай_"))
+precondition(indexed.rejectComment("ЧАЙ!") && indexed.rejectComment("Кино вечером?"))
+precondition(indexed.rejectComment("xx!да") && indexed.rejectComment("cafe\u{301} ☕️"))
+precondition(indexed.rejectComment("— 🐱!"))
+mixed[.exactWords] = false
+indexed.update(mixed)
+precondition(indexed.rejectComment("чайник"))
+mixed[.commentWords] = ["какао"]
+indexed.update(mixed)
+precondition(!indexed.rejectComment("чай") && indexed.rejectComment("КАКАО"))
+mixed[.commentWords] = []
+indexed.update(mixed)
+precondition(!indexed.rejectComment("какао"))
 upgraded.minSeconds = 81
 rejects { _ = try Settings.decode(upgraded.encode()) }
 precondition(!Settings().changesFeed && !Settings().changesComments && !Settings().changesChat)
+var editing = Settings()
+editing[.noDouble] = true
+precondition(!editing.tracksCurrentPost)
+editing[.noShift] = true
+precondition(editing.tracksCurrentPost && editing.changesComments && !editing.changesCommentCells)
+editing[.searchComments] = true
+precondition(!editing.changesCommentCells)
+editing[.blockMedia] = true
+editing[.blockedImages] = [String(repeating:"0",count:64),"s-abc"]
+indexed.update(editing)
+precondition(editing.changesCommentCells && indexed.hasLegacyArtwork && indexed.blockedArt.count == 2)
+editing[.blockedImages] = ["s-abc"]
+indexed.update(editing)
+precondition(!indexed.hasLegacyArtwork && indexed.blockedArt == ["s-abc"])
 let raw = "https://v1.tiktokcdn.com/path?arg=%2F&x=3"
 let mirror = MediaSource([raw,raw,"http://example.org/a","https://v2.tiktokcdn.com/file"],kind:.video)!
 precondition(mirror.mirrors.count == 2 && mirror.mirrors.first!.absoluteString == raw)

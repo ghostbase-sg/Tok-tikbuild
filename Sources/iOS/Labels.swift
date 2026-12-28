@@ -225,9 +225,6 @@ extension Flag {
     var section: Panel {
         Panel.allCases.first(where:{ $0.flags.contains(self) }) ?? .prefs
     }
-    var canPin: Bool {
-        ![Flag.profiles,.posts,.read,.active,.glass,.centered,.noTitles,.tabIndicator,.tabHaptics,.quickSave,.toolsOnLeft].contains(self)
-    }
     var quickLabel: String {
         switch self {
         case .markRead: return tr("Кнопка «Прочитать все» в чатах","Mark all chats as read button")

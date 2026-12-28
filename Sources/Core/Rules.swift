@@ -13,6 +13,11 @@ enum Flag: String, CaseIterable, Codable {
     case quickSave, toolsOnLeft, copyCaption, filterShortcuts, focusMode, speedMenu
     case holdFiltered, exactWords, voiceNotes, commentAuthors, commentTime
     case tabIndicator, tabHaptics, hideDisc, hideFollow, hideAvatar, hideRepost, hideLocation
+    // Dependent switches need their parent and explanatory text. A backup
+    // must not be able to consume a quick-access slot with an invisible row.
+    var canPin: Bool {
+        ![Flag.profiles,.posts,.read,.active,.glass,.centered,.noTitles,.tabIndicator,.tabHaptics,.quickSave,.toolsOnLeft].contains(self)
+    }
 }
 enum Group: String, CaseIterable {
     case myHandle, words, tags, authors, exceptions, commentWords, blockedImages, topTabs, hiddenTabs, tabOrder
@@ -79,6 +84,7 @@ struct Settings: Codable, Equatable {
               (0.75...1.3).contains(s.barScale ?? 1), (0.6...1).contains(s.barSpacing ?? 1),
               (0...1).contains(s.toolPosition ?? 0), (1...6).contains(s.progressWidth ?? 2),
               (0...0xffffff).contains(s.customColor ?? 0),
+              s.pinned?.allSatisfy(\.canPin) != false,
               (s.pinned?.count ?? 0) <= 5, Set(s.pinned ?? []).count == (s.pinned?.count ?? 0) else { throw JTError.invalid }
         for (k,v) in s.lists {
             guard let g = Group(rawValue:k), v.count <= 500 else { throw JTError.invalid }
@@ -90,7 +96,7 @@ struct Settings: Codable, Equatable {
     }
     func encode() throws -> Data {
         let e = JSONEncoder()
-        e.outputFormatting = [.sortedKeys, .prettyPrinted]
+        e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let d = try e.encode(self)
         guard d.count <= 1_048_576 else { throw JTError.tooLarge }
         return d
@@ -115,24 +121,37 @@ struct FeedItem {
 
 struct FilterRules {
     private(set) var config: Settings
-    let authors: Set<String>, tags: Set<String>, exceptions: Set<String>, allowed: Set<String>, muted: Set<String>
-    let words: [String], commentWords: [String]
+    private(set) var authors: Set<String> = [], tags: Set<String> = [], exceptions: Set<String> = []
+    private(set) var allowed: Set<String> = [], muted: Set<String> = []
+    private(set) var blockedArt: Set<String> = []
+    private(set) var hasLegacyArtwork = false
+    private(set) var words = KeywordIndex([]), commentWords = KeywordIndex([])
     init(_ s: Settings) {
-        config = s
-        authors = Set(s[.authors].map(account).filter { !$0.isEmpty })
-        tags = Set(s[.tags].map { String(normal($0).drop(while: { $0 == "#" })) }.filter { !$0.isEmpty })
-        exceptions = Set(s[.exceptions].map(account))
-        allowed = Set(s[.alwaysShow].map(account))
-        muted = Set(s[.mutedCommenters].map(account))
-        words = s[.words].map(normal)
-        commentWords = s[.commentWords].map(normal)
+        config = Settings()
+        update(s)
     }
     mutating func update(_ next: Settings) {
-        // Retain normalized keys and the matching index when changing a
-        // color, playback speed, privacy or the list of pinned settings.
-        let groups: [Group] = [.authors,.tags,.exceptions,.alwaysShow,.mutedCommenters,.words,.commentWords]
-        if groups.contains(where:{ config[$0] != next[$0] }) { self = FilterRules(next) }
-        else { config = next }
+        // Adding a creator from the feed should not rebuild either keyword index.
+        // The list arrays use copy-on-write, so unchanged lists compare cheaply.
+        if config.lists != next.lists {
+            func handles(_ group: Group) -> Set<String> {
+                Set(next[group].map(account).filter { !$0.isEmpty })
+            }
+            if config[.authors] != next[.authors] { authors = handles(.authors) }
+            if config[.exceptions] != next[.exceptions] { exceptions = handles(.exceptions) }
+            if config[.alwaysShow] != next[.alwaysShow] { allowed = handles(.alwaysShow) }
+            if config[.mutedCommenters] != next[.mutedCommenters] { muted = handles(.mutedCommenters) }
+            if config[.blockedImages] != next[.blockedImages] {
+                blockedArt = Set(next[.blockedImages])
+                hasLegacyArtwork = blockedArt.contains { $0.count == 64 }
+            }
+            if config[.tags] != next[.tags] {
+                tags = Set(next[.tags].map { String(normal($0).drop(while: { $0 == "#" })) }.filter { !$0.isEmpty })
+            }
+            if config[.words] != next[.words] { words = KeywordIndex(next[.words]) }
+            if config[.commentWords] != next[.commentWords] { commentWords = KeywordIndex(next[.commentWords]) }
+        }
+        config = next
     }
     func reason(_ item: FeedItem) -> String? {
         if let name = item.author {
@@ -156,7 +175,7 @@ struct FilterRules {
         guard !words.isEmpty || !tags.isEmpty else { return nil }
         for text in item.labels {
             let value = normal(text)
-            if contains(words,in:value) { return Group.words.rawValue }
+            if words.matches(value,wholeWords:config[.exactWords]) { return Group.words.rawValue }
             if !tags.isEmpty {
                 for part in value.split(separator:"#",omittingEmptySubsequences:false).dropFirst() {
                     let tag = String(part.prefix { $0.isLetter || $0.isNumber || $0 == "_" })
@@ -166,22 +185,9 @@ struct FilterRules {
         }
         return nil
     }
-    private func contains(_ words: [String],in value: String) -> Bool {
-        guard config[.exactWords] else { return words.contains { value.contains($0) } }
-        func letter(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" }
-        return words.contains { word in
-            var start = value.startIndex
-            while start < value.endIndex, let match = value.range(of:word,options:.literal,range:start..<value.endIndex) {
-                if (match.lowerBound == value.startIndex || !letter(value[value.index(before:match.lowerBound)])) &&
-                    (match.upperBound == value.endIndex || !letter(value[match.upperBound])) { return true }
-                start = value.index(after:match.lowerBound)
-            }
-            return false
-        }
-    }
     func rejectComment(_ s: String,author: String? = nil) -> Bool {
         if let author, muted.contains(account(author)) { return true }
-        return !commentWords.isEmpty && contains(commentWords,in:normal(s))
+        return !commentWords.isEmpty && commentWords.matches(normal(s),wholeWords:config[.exactWords])
     }
 }
 

@@ -20,12 +20,14 @@ struct Root: View {
                 }
                 ToolbarItem(placement:.principal) {
                     if let page {
-                        Text(page.title).font(Font(TypeScale.text(17,weight:650))).lineLimit(1).minimumScaleFactor(0.32)
+                        Text(page.title).tokFont(17,weight:650).dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                            .lineLimit(1).minimumScaleFactor(0.6)
                             .accessibilityAddTraits(.isHeader)
                     } else {
                         HStack(spacing:6) {
                             Signature().frame(width:22,height:23).accessibilityHidden(true)
-                            Text("JerkTok").font(Font(TypeScale.text(18,weight:730))).lineLimit(1).minimumScaleFactor(0.5)
+                            Text("JerkTok").tokFont(18,weight:730).dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                                .lineLimit(1).minimumScaleFactor(0.65)
                         }.accessibilityAddTraits(.isHeader)
                     }
                 }
@@ -189,9 +191,7 @@ private struct FeatureTile: View {
             return tr("Выбрано — \(c.wantsPrivacy.count) из 4","\(c.wantsPrivacy.count) of 4 selected")
         }
         guard c.hasMedia else { return tr("Видео, фото, звук","Video, photos, audio") }
-        let route = c.saveTo ?? .photos
-        if !c[.saveMedia] && !c[.saveImages] && route == .photos { return SaveTo.files.title }
-        return route.title
+        return c.downloadDestination.title
     }
     var body: some View {
         NavigationLink { PanelScreen(panel:panel) } label: {
@@ -202,9 +202,9 @@ private struct FeatureTile: View {
                     Image(systemName:"chevron.right").font(.system(size:13,weight:.semibold))
                         .foregroundColor(ghost ? .white.opacity(0.54):.secondary.opacity(0.7)).accessibilityHidden(true)
                 }
-                Text(panel.title).font(Font(TypeScale.text(17,weight:670))).padding(.top,13)
+                Text(panel.title).tokFont(17,weight:670).padding(.top,13)
                     .foregroundColor(ghost ? .white:.primary).minimumScaleFactor(0.85)
-                Text(detail).font(Font(TypeScale.text(13))).foregroundColor(ghost ? .white.opacity(0.76):.secondary)
+                Text(detail).tokFont(13).foregroundColor(ghost ? .white.opacity(0.76):.secondary)
                     .minimumScaleFactor(0.8).padding(.top,4)
             }
             .lineLimit(typeSize.isAccessibilityCategory ? nil:1)

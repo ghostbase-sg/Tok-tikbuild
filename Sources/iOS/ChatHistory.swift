@@ -44,7 +44,8 @@ struct ChatHistory: View {
                     .transition(.opacity)
             }
         }
-        .tint(Model.shared.config.tint)
+        .tint(Model.shared.config.readableTint)
+        .environment(\.locale,Locale(identifier:Model.shared.ru ? "ru":"en"))
         .accessibilityAction(.escape) { onClose() }
         .confirmationDialog(tr("Стереть локальные копии этого диалога?","Clear local copies of this chat?"),
                             isPresented:$confirm,titleVisibility:.visible) {
@@ -67,7 +68,7 @@ struct ChatHistory: View {
                     HStack {
                         Image(systemName:"clock.arrow.circlepath").foregroundColor(.secondary)
                         Text(tr("Сохранённая копия","Saved copy"))
-                            .font(Font(TypeScale.text(17,weight:650))).accessibilityAddTraits(.isHeader)
+                            .tokFont(17,weight:650).accessibilityAddTraits(.isHeader)
                         Spacer()
                         Button(action:onClose) {
                             Image(systemName:"xmark.circle.fill").font(.title2).foregroundColor(.secondary)
@@ -87,7 +88,7 @@ struct ChatHistory: View {
                         withAnimation(reduceMotion ? nil:.easeInOut(duration:0.18)) { focused = false }
                     } label: {
                         Text(tr("Вся история чата","View chat history"))
-                            .font(Font(TypeScale.text(16,weight:600))).foregroundColor(.primary)
+                            .tokFont(16,weight:600).foregroundColor(.primary)
                             .frame(maxWidth:.infinity,minHeight:48)
                             .background(Color.secondary.opacity(0.10),in:RoundedRectangle(cornerRadius:12,style:.continuous))
                     }
@@ -112,7 +113,8 @@ struct ChatHistory: View {
                 Button(action:onClose) { Image(systemName:"chevron.left").font(.headline).frame(width:44,height:44) }
                     .foregroundColor(.primary).accessibilityLabel(tr("Вернуться в диалог","Back to conversation"))
                 Spacer()
-                Text(tr("История чата","Chat history")).font(Font(TypeScale.text(17,weight:650)))
+                Text(tr("История чата","Chat history")).tokFont(17,weight:650)
+                    .accessibilityAddTraits(.isHeader).multilineTextAlignment(.center).dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 Spacer()
                 Button(role:.destructive) { confirm = true } label: { Image(systemName:"trash").frame(width:44,height:44) }
                     .disabled(entries.isEmpty).accessibilityLabel(tr("Очистить историю этого чата","Clear this chat history"))
@@ -122,10 +124,14 @@ struct ChatHistory: View {
                 TextField(tr("Поиск по тексту","Search messages"),text:$query).disableAutocorrection(true)
                     .textInputAutocapitalization(.never).submitLabel(.search)
                 if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName:"xmark.circle.fill").foregroundColor(.secondary) }
+                    Button { query = "" } label: {
+                        Image(systemName:"xmark.circle.fill").foregroundColor(.secondary)
+                            .frame(width:44,height:44).contentShape(Rectangle())
+                    }
                         .accessibilityLabel(tr("Очистить поиск","Clear search"))
                 }
-            }.padding(11).background(Color.secondary.opacity(0.10),in:RoundedRectangle(cornerRadius:12))
+            }.padding(.leading,11).padding(.trailing,query.isEmpty ? 11:0).frame(minHeight:44)
+                .background(Color.secondary.opacity(0.10),in:RoundedRectangle(cornerRadius:12))
                 .padding(.horizontal,16).padding(.vertical,10)
             Picker(tr("Сообщения","Messages"),selection:$onlyDeleted) {
                 Text(tr("Все","All")).tag(false)
@@ -140,7 +146,7 @@ struct ChatHistory: View {
                 Image(systemName:"bubble.left.and.bubble.right").font(.largeTitle).foregroundColor(.secondary)
                 Text(entries.isEmpty ? tr("Показанные сообщения появятся здесь","Viewed messages will appear here"):
                         tr("Нет подходящих сообщений","No matching messages"))
-                    .font(.subheadline).foregroundColor(.secondary).padding()
+                    .font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.center).padding()
                 Spacer()
             } else {
                 ScrollView {
@@ -170,7 +176,7 @@ struct ChatHistory: View {
                 Text(PostDate.format(entry.date.timeIntervalSince1970)).foregroundColor(.secondary).monospacedDigit()
             }.font(.caption)
             Text(entry.body)
-                .font(Font(TypeScale.text(16))).multilineTextAlignment(.leading).textSelection(.enabled)
+                .tokFont(16).multilineTextAlignment(.leading).textSelection(.enabled)
                 .padding(.horizontal,14).padding(.vertical,10)
                 .background(own ? color.opacity(scheme == .dark ? 0.26:0.11):Color.secondary.opacity(0.12),
                             in:RoundedRectangle(cornerRadius:17,style:.continuous))

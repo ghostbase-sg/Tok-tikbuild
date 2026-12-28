@@ -58,7 +58,9 @@ struct SearchEntry: Identifiable {
         add(.look,"tabIcons","Значки нижних вкладок","Tab bar icons","стиль иконки контур заливка sf symbols original outline solid glyphs")
         add(.feed,"duration","Длительность видео","Video length","продолжительность короткие длинные секунды duration short long seconds")
         add(.discussion,"opacity","Прозрачность комментариев","Comment opacity","прозрачные прозрачность сдвиг transparency")
-        add(.media,"videoCopy","Копия без водяного знака","Watermark-free copy","водяной знак вотермарка скачать без водяного знака no watermark")
+        add(.media,"videoCopy","Копия без водяного знака","Watermark-free copy","водяной знак вотермарка сохранить загрузить скачать видео без водяного знака быстрое сохранение download save video no watermark one tap")
+        add(.media,"videoBest","Лучшая доступная копия","Best available copy","автовыбор автоматически запасной вариант auto fallback")
+        add(.media,"videoStandard","Обычная копия","Standard copy","стандартная копия TikTok original version")
         add(.media,"videoQuality","Качество видео","Video quality","разрешение размер скачать исходник 720p 1080p resolution original quality")
         add(.media,"saveTo","Место сохранения","Save destination","фото файлы поделиться photos files share downloads")
         add(.media,"videoButton","Кнопка на видео","Post button","позиция отступ высота слева справа position height")
@@ -100,7 +102,10 @@ struct SearchEntry: Identifiable {
             if key == "videoButton" || flag == .toolsOnLeft { return c.hasPostMenu ? key:Flag.saveMedia.rawValue }
             if key == "saveTo", !c.hasMedia { return Flag.saveMedia.rawValue }
             if key == "videoQuality", !c[.saveMedia] { return Flag.saveMedia.rawValue }
-            if (key == "videoCopy" || flag == .quickSave) && !c[.saveMedia] && !c[.saveImages] { return Flag.saveMedia.rawValue }
+            if !c.downloadsVisualMedia {
+                if key == "videoCopy" { return "videoShortcut" }
+                if key == "videoBest" || key == "videoStandard" || flag == .quickSave { return Flag.saveMedia.rawValue }
+            }
             return key
         case .look:
             let needsBar = ["tabIcons","tabScale","tabSpacing","hiddenTabs","tabOrder","glass","centered","noTitles","tabIndicator","tabHaptics"]
@@ -119,7 +124,7 @@ struct SearchEntry: Identifiable {
             if key == "saveTo" {
                 return tr("Сначала выберите тип загрузок.","Enable a download type first.")
             }
-            if key == "videoCopy" || flag == .quickSave {
+            if key == "videoBest" || key == "videoStandard" || flag == .quickSave {
                 return tr("Сначала включите загрузку видео или фото.","Enable video or photo downloads first.")
             }
         }

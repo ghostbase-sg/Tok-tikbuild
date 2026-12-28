@@ -5,6 +5,35 @@ import AVFoundation
 
 @MainActor
 enum NativeChecks {
+    // The test runner writes in its own simulator container, terminates the
+    // entire process and reopens the production store in the next launch.
+    static func writeChat() async {
+        let store = TextCache.store
+        let version = ChatLock.historyRevision
+        await store.capture(["local","sent"],thread:"first",body:"Встреча в пятницу",date:Date(),outgoing:true,revision:version)
+        await store.capture(["other"],thread:"second",body:"Another chat",date:Date(),outgoing:false,revision:version)
+        await store.flush()
+    }
+
+    static func verifyChat() async throws {
+        let store = TextCache.store
+        let version = ChatLock.historyRevision
+        let (_,reply) = try await store.history("first",selected:["sent"],revision:version)
+        precondition(reply?.body == "Встреча в пятницу" && reply?.recalled == true)
+        let wrong = await store.recall(["sent"],thread:"second",revision:version)
+        precondition(wrong == nil)
+        try await store.erase("first")
+        precondition(ChatLock.historyRevision != version)
+        await store.capture(["late"],thread:"first",body:"Delayed",date:Date(),outgoing:true,revision:version)
+        await store.releaseMemory()
+        let (first,_) = try await store.history("first",selected:[],revision:ChatLock.historyRevision)
+        let (second,_) = try await store.history("second",selected:[],revision:ChatLock.historyRevision)
+        precondition(first.isEmpty && second.map(\.body) == ["Another chat"])
+        try await store.erase()
+        let (empty,_) = try await store.history("second",selected:[],revision:ChatLock.historyRevision)
+        precondition(empty.isEmpty)
+    }
+
     static func settings(_ window: UIWindow) async {
         let vc = UIViewController()
         let list = UICollectionView(frame:window.bounds,collectionViewLayout:UICollectionViewFlowLayout())
@@ -64,7 +93,13 @@ enum NativeChecks {
             for query in ["без водяного знака","no watermark"] {
                 let hits = SearchEntry.find(query)
                 precondition(hits.contains { $0.section == .media && $0.target(c) == Flag.saveMedia.rawValue })
+                precondition(hits.contains { $0.section == .media && $0.target(c) == "videoShortcut" })
             }
+            Model.shared.enableCleanVideoShortcut()
+            let quick = Model().config
+            precondition(quick.hasPostMenu && quick.videoCopy == .clean && quick[.saveMedia] && quick[.quickSave])
+            precondition(quick.pinned == [.saveMedia] && !quick[.saveAudio] && !quick[.saveImages])
+            precondition(SearchEntry.find("no watermark").contains { $0.target(quick) == "videoCopy" })
             precondition(SearchEntry.find("faceid").contains { $0.flag == .lockChats })
             precondition(SearchEntry.find("cookie").contains { $0.section == .look })
             let flags = Set(Panel.allCases.flatMap(\.flags))

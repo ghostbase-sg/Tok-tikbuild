@@ -56,6 +56,6 @@ case "$mode" in
         fi
         ;;
     test) unset SDKROOT; export JT_TEST_OUT="$work/tests"; exec bash Scripts/test.sh ;;
-    build|release|ipa|verify) exec python3 -B Scripts/arch.py "$mode" "$@" ;;
-    *) echo "Use check [Sources/...swift], test, build, release, ipa [base.ipa], or verify" >&2; exit 2 ;;
+    build|quick-ipa|release|ipa|verify) exec python3 -B Scripts/arch.py "$mode" "$@" ;;
+    *) echo "Use check [Sources/...swift], test, build, quick-ipa [base.ipa], release, ipa [base.ipa], or verify [base.ipa]" >&2; exit 2 ;;
 esac

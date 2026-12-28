@@ -59,6 +59,11 @@ extension Effect {
     func postTools(_ view: UIView,post: NSObject) {
         let c = Model.shared.config
         guard c.hasPostMenu else { return }
+        if c.hasMedia {
+            rollback.append { [weak view] in
+                if let view { Transfer.postWillChange(view) }
+            }
+        }
         let button = Control(type:.custom)
         let version = revision
         let postID = identity
@@ -84,24 +89,31 @@ extension Effect {
         let y = top + CGFloat(c.toolPosition ?? 0) * (limit-top)
         button.frame = CGRect(x:left ? 10:max(0,view.bounds.width-54),y:y,width:44,height:44)
         button.autoresizingMask = left ? [.flexibleRightMargin,.flexibleBottomMargin]:[.flexibleLeftMargin,.flexibleBottomMargin]
-        // A scrolled-away item or recycled cell may not receive a late menu action.
-        let resolve: () -> (NSObject,UIView)? = { [weak self,weak view,weak post] in
-            guard let self, self.revision == version, self.identity == postID,
-                  let owner = self.owner, let view, view.displayed, let post,
-                  obj(owner,"model") === post, string(post,"itemID") == postID else { return nil }
-            return (post,view)
-        }
         // A permission sheet may trigger the same post's view lifecycle again.
         // Its new effect revision is fine; recycling the cell for a different
         // model, a different ID or an off-screen post is not.
         let current: Media.Validity = { [weak owner = owner,weak view,weak post] in
             guard let owner, let post, let view, view.displayed, let postID,
                   obj(owner,"model") === post, string(post,"itemID") == postID else { return false }
+            // Both the departing and incoming cell can intersect the window.
+            if let next = Host.instance.post, next !== owner,
+               let nextView = next.viewIfLoaded, nextView.displayed,
+               let window = view.window, nextView.window === window,
+               nextView.convert(nextView.bounds,to:window).contains(CGPoint(x:window.bounds.midX,y:window.bounds.midY)) {
+                return false
+            }
             return true
         }
+        // A scrolled-away item or recycled cell may not receive a late menu action.
+        let resolve: () -> (NSObject,UIView)? = { [weak self,weak view,weak post] in
+            guard let self, self.revision == version, self.identity == postID,
+                  let post, let view, current() else { return nil }
+            return (post,view)
+        }
+        let reopen = tr("Откройте меню публикации ещё раз","Reopen the post menu")
         let make: Media.Action = { title,symbol,run in
             UIAction(title:title,image:UIImage(systemName:symbol)) { _ in
-                guard let (item,area) = resolve() else { return }
+                guard let (item,area) = resolve() else { Notice.show(reopen); return }
                 run(item,area)
             }
         }
@@ -111,7 +123,7 @@ extension Effect {
             Host.instance.receive(owner,"post")
         }
         let content = UIDeferredMenuElement.uncached { [weak self] done in
-            guard let (post,_) = resolve() else { done([]); return }
+            guard let (post,_) = resolve() else { done([Media.disabled(reopen,icon:"arrow.clockwise")]); return }
             let config = Model.shared.config
             var items = Media.actions(post,owner:self?.owner,stillCurrent:current,make)
             if config[.speedMenu], !yes(post,"isLive"), !yes(post,"isAds"),
@@ -141,7 +153,7 @@ extension Effect {
         button.showsMenuAsPrimaryAction = !quick && !focused
         if quick || focused {
             button.addAction(UIAction { _ in
-                guard let (post,view) = resolve() else { return }
+                guard let (post,view) = resolve() else { Notice.show(reopen); return }
                 if focused { toggle(post,view) } else { Media.quick(post,from:view,stillCurrent:current) }
             },for:.primaryActionTriggered)
         }
@@ -164,7 +176,12 @@ extension Effect {
                 image:UIImage(systemName:"person.crop.circle")) { [weak profile,weak user,weak button] _ in
             guard let button, button.displayed, let user, obj(profile,"user") === user,
                   let file = Media.profileAvatar(user,own:own) else { return }
-            Transfer.start([file],from:button)
+            let current: Media.Validity = { [weak profile,weak user,weak button] in
+                guard let user, button?.displayed == true, Model.shared.config[.saveImages],
+                      obj(profile,"user") === user else { return false }
+                return Media.profileAvatar(user,own:own) == file
+            }
+            Transfer.start([file],from:button,stillCurrent:current)
         }])
         button.showsMenuAsPrimaryAction = true
         install(button,in:view)

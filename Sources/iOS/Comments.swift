@@ -165,8 +165,10 @@ extension Effect {
         if c.opacity < 1 { discussionBackground(view,table:table,alpha:CGFloat(c.opacity)) }
         if c[.noShift] { keepVideoPosition(whileShowing:vc) }
         if let table {
-            for cell in table.visibleCells where matches(cell,"AWECommentPanelBaseCell") {
-                Host.instance.receive(cell,"commentCell")
+            if c.changesCommentCells {
+                for cell in table.visibleCells where matches(cell,"AWECommentPanelBaseCell") {
+                    Host.instance.receive(cell,"commentCell")
+                }
             }
             if c[.expand] {
                 for section in Set((table.indexPathsForVisibleRows ?? []).map(\.section)) {
@@ -229,7 +231,7 @@ extension Effect {
     func comment(_ cell:UIView,revealed: Bool = false) {
         let c = Model.shared.config
         let filtering = !c[.commentWords].isEmpty || !c[.mutedCommenters].isEmpty
-        guard filtering || c.opacity < 1 || !c.enabled.isDisjoint(with:[.copyText,.commentTime,.commentAuthors,.blockMedia,.saveImages]),
+        guard c.changesCommentCells,
               let item = obj(cell,"commentModel"), matches(item,"AWECommentModel"), !yes(item,"isVideoTitle") else { return }
         let text = filtering || c[.copyText] ? (string(item,"content") ?? ""):""
         let author = c[.commentAuthors] || !c[.mutedCommenters].isEmpty ? DisplayComment.handle(item):nil
@@ -249,7 +251,8 @@ extension Effect {
         guard !yes(item,"commentFolded") else { return }
         let hasMedia = (c[.blockMedia] || c[.saveImages]) &&
             (yes(item,"hasImage") || yes(item,"hasSticker") || (number(item,"imageCount")?.intValue ?? 0) > 0 ||
-             obj(item,"stickerData") != nil || (obj(item,"imageList") as? NSArray)?.count ?? 0 > 0)
+             obj(item,"stickerData") != nil || ((obj(item,"imageList") as? NSArray)?.count ?? 0) > 0 ||
+             DiscussionAttachment.hasPhotoPreview(in:cell,comment:item))
         if hasMedia, c[.blockMedia], !c[.blockedImages].isEmpty {
             filterCommentArt(cell,item)
             later(0.65) { [weak item] effect,row in

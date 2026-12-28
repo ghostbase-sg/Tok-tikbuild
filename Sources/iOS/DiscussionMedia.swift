@@ -27,9 +27,37 @@ struct DiscussionAttachment {
     }
     private static func preview(_ box: UIView?) -> UIImage? {
         guard let box, box.displayed else { return nil }
+        let failed = obj(box,"failedImage") as? UIImage
+        let retry = obj(box,"retryView") as? UIView
         return Visible.nodes(box,budget:32).compactMap { $0 as? UIImageView }
-            .filter { $0.bounds.width >= 28 && $0.bounds.height >= 28 && $0.image != nil && $0.image?.isSymbolImage != true }
+            .filter {
+                $0 !== retry && $0.bounds.width >= 28 && $0.bounds.height >= 28 && $0.image != nil &&
+                $0.image?.isSymbolImage != true && $0.image !== failed
+            }
             .max(by:{ $0.bounds.width*$0.bounds.height < $1.bounds.width*$1.bounds.height })?.image
+    }
+
+    // These accessors return only already-materialized previews on 483034.
+    // Reading all three ordinary properties can construct unrelated views.
+    private static func loaded(_ cell: UIView,_ property: String,_ fallback: String) -> UIView? {
+        let key = cell.responds(to:NSSelectorFromString(property)) ? property:fallback
+        guard let box = obj(cell,key) as? UIView, box.isDescendant(of:cell), box.displayed else { return nil }
+        return box
+    }
+
+    private static func singlePhoto(in cell: UIView,comment: NSObject) -> (box:UIView,data:NSObject?)? {
+        guard let box = loaded(cell,"ttk_loadedPhotoPreview","photoPreview") else { return nil }
+        let vm = obj(box,"vm")
+        if let model = obj(vm,"model"), model !== comment {
+            guard let id = string(comment,"commentID"), id != "0", id == string(model,"commentID"),
+                  yes(model,"allowDownloadPhoto") == yes(comment,"allowDownloadPhoto") else { return nil }
+        }
+        let image = obj(vm,"imageData")
+        return (box,matches(image,"AWECommentImageData") ? image:nil)
+    }
+
+    static func hasPhotoPreview(in cell: UIView,comment: NSObject) -> Bool {
+        singlePhoto(in:cell,comment:comment)?.data != nil
     }
     private static func mediaKey(_ item: NSObject?) -> String? {
         for field in ["URI","URLKey"] {
@@ -53,10 +81,10 @@ struct DiscussionAttachment {
         let wantsSource = forMenu && c[.saveImages] && yes(comment,"allowDownloadPhoto")
         let wantsBlock = c[.blockMedia] && (forMenu || !c[.blockedImages].isEmpty)
         guard wantsSource || wantsBlock else { return [] }
-        let blocked = wantsBlock ? Set(c[.blockedImages]):[]
+        let blocked = Model.shared.rules.blockedArt
         // Build 4 stored only pixel hashes. Consult them when present, without
         // rendering remote images for a list containing only stable IDs.
-        let legacy = blocked.contains { $0.count == 64 }
+        let legacy = Model.shared.rules.hasLegacyArtwork
         func key(_ stable: @autoclosure () -> String?,_ image: UIImage?) -> String? {
             guard wantsBlock else { return nil }
             guard let stable = stable() else { return pixelKey(image) }
@@ -64,23 +92,25 @@ struct DiscussionAttachment {
             return stable
         }
         var values: [Self] = []
-        if let sticker = obj(comment,"stickerData"), let box = obj(cell,"stickerPreview") as? UIView, box.displayed {
+        if let sticker = obj(comment,"stickerData"), let box = loaded(cell,"ttk_loadedStickerPreview","stickerPreview") {
             let image = preview(box)
             let id = key(string(sticker,"stickerID").flatMap { $0 == "0" || $0.isEmpty ? nil:"s-"+digest("sticker|" + $0) },image)
             values.append(Self(box:box,title:tr("Стикер","Sticker"),icon:"face.smiling",key:id,image:image,
                                source:wantsSource ? stickerSource(sticker):nil))
         }
-        let photos = obj(comment,"imageList") as? [NSObject] ?? []
-        let panel = obj(cell,"multiPhotoPanelView") as? UIView
-        let single = obj(cell,"photoPreview") as? UIView
-        if photos.isEmpty, let box = single, box.displayed, let image = preview(box) {
+        var photos = obj(comment,"imageList") as? [NSObject] ?? []
+        let panel = loaded(cell,"ttk_loadedMultiPhotoPanelView","multiPhotoPanelView")
+        let single = singlePhoto(in:cell,comment:comment)
+        if photos.isEmpty, let data = single?.data { photos = [data] }
+        if photos.isEmpty, let box = single?.box, let image = preview(box) {
             values.append(Self(box:box,title:tr("Фото","Photo"),icon:"photo",
                                key:key(nil,image),image:image,source:nil))
         }
         for (i,model) in photos.prefix(100).enumerated() {
             let box: UIView?
-            if let panel, panel.displayed, let thumb = JTCommentThumbnail(panel,i) { box = thumb }
-            else if i == 0, let single, single.displayed { box = single }
+            if let panel, let thumb = JTCommentThumbnail(panel,i) { box = thumb }
+            else if let single, photos.count == 1 || single.data === model { box = single.box }
+            else if photos.count == 1 { box = panel }
             else { box = nil }
             guard let box, box.displayed else { continue }
             let original = obj(model,"originUrl")
@@ -115,9 +145,14 @@ struct DiscussionAttachment {
         if c[.saveImages], allowSave, source != nil || image != nil {
             let label = source != nil ? tr("Сохранить","Save"):tr("Сохранить превью","Save preview")
             entries.append(action(label,"arrow.down.circle") { comment,cell in
-                guard yes(comment,"allowDownloadPhoto"), Model.shared.config[.saveImages] else { return }
-                if let source { Transfer.start([source],from:cell) }
-                else if let image { Transfer.image(image,from:cell) }
+                let current: Media.Validity = { [weak cell,weak comment,weak box] in
+                    guard let cell, let comment, let box, box.isDescendant(of:cell), box.displayed,
+                          obj(cell,"commentModel") === comment, !yes(comment,"commentFolded") else { return false }
+                    return yes(comment,"allowDownloadPhoto") && Model.shared.config[.saveImages]
+                }
+                guard current() else { return }
+                if let source { Transfer.start([source],from:cell,stillCurrent:current) }
+                else if let image { Transfer.image(image,from:cell,stillCurrent:current) }
             })
         }
         if c[.blockMedia], let key {
@@ -146,7 +181,7 @@ extension Effect {
     func filterCommentArt(_ cell: UIView,_ model: NSObject) {
         let c = Model.shared.config
         guard c[.blockMedia], !c[.blockedImages].isEmpty else { return }
-        let blocked = Set(c[.blockedImages])
+        let blocked = Model.shared.rules.blockedArt
         for item in DiscussionAttachment.attachments(in:cell,comment:model,forMenu:false) {
             guard let box = item.box, let key = item.key, blocked.contains(key),
                   box.isDescendant(of:cell) else { continue }

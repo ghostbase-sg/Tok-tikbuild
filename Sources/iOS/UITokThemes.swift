@@ -86,7 +86,7 @@ struct ThemeControls: View {
                         }
                     }.buttonStyle(RowPress()).accessibilityLabel(tr("Выбрать свой цвет","Pick a custom color"))
                         .accessibilityAddTraits(c.customColor != nil ? .isSelected:[])
-                }
+                }.padding(.horizontal,-4)
                 Note(tr("Цвет переключателей JerkTok, индикатора вкладки и шкалы времени.",
                         "Applies to JerkTok switches, the active tab indicator and the seek bar."))
             }.padding(.vertical,13).indexed("accent")
@@ -187,7 +187,7 @@ private struct AccentPicker: View {
                 }
                 Card(tr("Предпросмотр","Preview")) {
                     Toggle(tr("Индикатор вкладки","Active tab indicator"),isOn:.constant(true))
-                        .tint(preview.tint).frame(minHeight:56).allowsHitTesting(false)
+                        .tint(preview.readableTint).frame(minHeight:56).allowsHitTesting(false)
                     Text(tr("Пример кнопки","Example button"))
                         .font(.body.weight(.semibold)).foregroundColor(preview.contrastOnTint)
                         .frame(maxWidth:.infinity,minHeight:48).background(preview.tint,in:RoundedRectangle(cornerRadius:11))

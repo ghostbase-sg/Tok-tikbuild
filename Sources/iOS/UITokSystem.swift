@@ -1,5 +1,31 @@
 import SwiftUI
 
+/// Hosting controllers and individual previews can override Dynamic Type.
+/// Preserve the registered TikTok face and its axes, but use the absolute
+/// point size from SwiftUI instead of scaling a UIKit-scaled font twice.
+private struct SettingsFont: ViewModifier {
+    let points: CGFloat
+    let weight: Int
+    @ScaledMetric private var scaled: CGFloat
+    init(_ points:CGFloat,weight:Int) {
+        self.points = points
+        self.weight = weight
+        let style:Font.TextStyle = points <= 13 ? .footnote:(points <= 15 ? .subheadline:.body)
+        _scaled = ScaledMetric(wrappedValue:points,relativeTo:style)
+    }
+    func body(content:Content) -> some View {
+        let face = TypeScale.text(points,weight:weight)
+        let font = abs(face.pointSize-scaled) < 0.01 ? face:face.withSize(scaled)
+        return content.font(Font(font))
+    }
+}
+
+extension View {
+    func tokFont(_ points:CGFloat,weight:Int = 400) -> some View {
+        modifier(SettingsFont(points,weight:weight))
+    }
+}
+
 enum TokPalette {
     static let coral = Color(red:0.995,green:0.165,blue:0.326)
     static let ice = Color(red:0.17,green:0.88,blue:0.84)
@@ -121,7 +147,7 @@ struct SectionHeading: View {
     let title: String
     init(_ title:String) { self.title = title }
     var body: some View {
-        Text(title).font(Font(TypeScale.text(14,weight:580))).foregroundColor(TokPalette.detail)
+        Text(title).tokFont(14,weight:580).foregroundColor(TokPalette.detail)
             .fixedSize(horizontal:false,vertical:true)
             .padding(.horizontal,3).accessibilityAddTraits(.isHeader)
     }
@@ -139,7 +165,7 @@ struct Card<Content: View>: View {
         VStack(alignment:.leading,spacing:8) {
             if let title { SectionHeading(title) }
             VStack(alignment:.leading,spacing:0,content:content)
-                .font(Font(TypeScale.text(16,weight:465))).frame(maxWidth:.infinity,alignment:.leading)
+                .tokFont(16,weight:465).frame(maxWidth:.infinity,alignment:.leading)
                 .padding(.horizontal,16).padding(.vertical,2)
                 .background(TokPalette.surface(scheme),in:RoundedRectangle(cornerRadius:15,style:.continuous))
         }
@@ -149,7 +175,7 @@ struct Note: View {
     let text: String
     init(_ text:String) { self.text = text }
     var body: some View {
-        Text(text).font(Font(TypeScale.text(13))).foregroundColor(TokPalette.detail)
+        Text(text).tokFont(13).foregroundColor(TokPalette.detail)
             .fixedSize(horizontal:false,vertical:true).lineSpacing(1.3).padding(.horizontal,3)
     }
 }
@@ -254,7 +280,7 @@ struct SettingLine: View {
                             }
                         }
                         if let hint {
-                            Text(hint).font(Font(TypeScale.text(13))).foregroundColor(TokPalette.detail)
+                            Text(hint).tokFont(13).foregroundColor(TokPalette.detail)
                                 .fixedSize(horizontal:false,vertical:true).lineSpacing(1)
                         }
                     }
@@ -267,10 +293,11 @@ struct SettingLine: View {
         } value: {
             HStack(spacing:8) {
                 if size.isAccessibilitySize {
-                    Button(value.wrappedValue ? tr("Вкл.","On"):tr("Выкл.","Off")) {
-                        value.wrappedValue.toggle()
-                    }.buttonStyle(RowPress()).font(.footnote.weight(.medium)).foregroundColor(TokPalette.detail)
-                        .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                    Button { value.wrappedValue.toggle() } label: {
+                        Text(value.wrappedValue ? tr("Вкл.","On"):tr("Выкл.","Off"))
+                            .font(.footnote.weight(.medium)).foregroundColor(TokPalette.detail)
+                            .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                    }.buttonStyle(RowPress())
                 }
                 Toggle(name,isOn:value).labelsHidden().toggleStyle(.switch).fixedSize()
                     .tint(model.config.customColor == nil ? model.config.tint:model.config.readableTint)
@@ -362,7 +389,7 @@ struct SearchLine: View {
                 Image(systemName:"magnifyingglass").font(.system(size:16,weight:.medium)).foregroundColor(.secondary)
                 TextField("",text:$text,prompt:Text(short).foregroundColor(TokPalette.detail)).focused($focus)
                     .submitLabel(.search).textInputAutocapitalization(.never).disableAutocorrection(true)
-                    .font(Font(TypeScale.text(16))).accessibilityLabel(placeholder).accessibilityIdentifier("JerkTok.search")
+                    .tokFont(16).accessibilityLabel(placeholder).accessibilityIdentifier("JerkTok.search")
                 if !text.isEmpty {
                     Button { text = "" } label: {
                         Image(systemName:"xmark.circle.fill").font(.system(size:18)).foregroundColor(.secondary)
