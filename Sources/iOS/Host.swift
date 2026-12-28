@@ -141,12 +141,13 @@ final class Host: NSObject {
         case "commentCell","discussion": return c.changesComments
         case "cover": return c[.profileStats]
         case "chat": return c.changesChat || ChatLock.any
-        case "message": return c[.keepText] || c[.exactTime]
+        case "message": return c[.keepText] || c[.exactTime] || c[.voiceNotes]
         case "inbox": return c[.markRead]
         case "privacy": return !c.wantsPrivacy.isEmpty
         case "tabs": return c[.dock]
         case "avatar": return c.mine != .system || c.others != .system
         case "header": return c.customHeader
+        case "profileSurface": return c[.saveImages] || c[.oled]
         case "replies": return c[.expand]
         default: return false
         }
@@ -159,9 +160,10 @@ final class Host: NSObject {
         if config.changesFeed || !config.enabled.isDisjoint(with:[.likeVideo,.favorite,.repost]) {
             roles += ["feedCell","post","postChanged"]
         }
-        if config[.background] || config[.progress] || config.speed != 1 { roles.append("player") }
+        if !config[.focusMode] { PostTools.focus = false }
+        if config.wantsPlayer { roles.append("player") }
         if config[.noDouble] || config[.likeVideo] { roles.append("double") }
-        if enabled("avatar") || config[.oled] { roles += ["account","profile"] }
+        if enabled("avatar") || enabled("profileSurface") { roles += ["account","profile"] }
         if enabled("chat") { roles.append("chatHide") }
         if enabled("message") { roles += ["showMessage","endMessage"] }
         if enabled("commentCell") { roles += ["showComment","endComment"] }
@@ -191,11 +193,11 @@ final class Host: NSObject {
         switch role {
         case "account":
             if let uid = string(obj(item,"user"),"userID") { TabLayout.me = uid }
-            if Model.shared.config[.oled] { receive(item,"header") }
+            if enabled("profileSurface") { receive(item,"profileSurface") }
             return
         case "profile":
             if yes(item,"isCurrentUser") { TabLayout.me = string(obj(item,"user"),"userID") }
-            if Model.shared.config[.oled] { receive(item,"header") }
+            if enabled("profileSurface") { receive(item,"profileSurface") }
             return
         case "player": Playback.didPlay(item); return
         case "settings":
@@ -266,6 +268,9 @@ final class Host: NSObject {
         case "tabs": state.layoutTabs(view)
         case "avatar": state.avatar(view)
         case "header": state.header(view)
+        case "profileSurface":
+            if Model.shared.config[.oled] { state.header(view) }
+            state.avatarDownload(item,in:view)
         case "message": state.message(view)
         case "inbox": state.readAll(item,view)
         case "privacy": Privacy.visit(view)

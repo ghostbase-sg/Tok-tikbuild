@@ -10,13 +10,20 @@ enum Flag: String, CaseIterable, Codable {
     case dock, glass, centered, noTitles, oled, hideTako, hideSearch, hideLive
     case likes, comments, saves, shares, author, description, music
     case likeCount, commentCount, saveCount, shareCount
+    case quickSave, toolsOnLeft, copyCaption, filterShortcuts, focusMode, speedMenu
+    case holdFiltered, exactWords, voiceNotes, commentAuthors, commentTime
+    case tabIndicator, tabHaptics, hideDisc, hideFollow, hideAvatar, hideRepost, hideLocation
 }
 enum Group: String, CaseIterable {
     case myHandle, words, tags, authors, exceptions, commentWords, blockedImages, topTabs, hiddenTabs, tabOrder
+    case alwaysShow, mutedCommenters
 }
 enum AvatarStyle: String, Codable, CaseIterable { case system, circle, square, soft, cookie, custom }
 enum LocaleChoice: String, Codable, CaseIterable { case auto, ru, en }
 enum Tint: String, Codable, CaseIterable { case rose, blue, mint, violet, amber }
+enum SaveTo: String, Codable, CaseIterable { case photos, files, share }
+enum VideoCopy: String, Codable, CaseIterable { case best, clean, standard }
+enum VideoSize: String, Codable, CaseIterable { case source, hd1080, hd720 }
 
 struct Settings: Codable, Equatable {
     let schema: Int
@@ -30,6 +37,17 @@ struct Settings: Codable, Equatable {
     var otherRadius = 0.30
     var opacity = 1.0
     var speed = 1.0
+    // Absent keys keep the behaviour of an existing installation or a v1 backup.
+    var saveTo: SaveTo?
+    var videoCopy: VideoCopy?
+    var videoSize: VideoSize?
+    var minSeconds: Int?
+    var maxSeconds: Int?
+    var barScale: Double?
+    var barSpacing: Double?
+    var toolPosition: Double?
+    var progressWidth: Double?
+    var customColor: Int?
 
     init() { schema = 1 }
     subscript(_ f: Flag) -> Bool {
@@ -51,7 +69,13 @@ struct Settings: Codable, Equatable {
         let s = try JSONDecoder().decode(Self.self, from: data)
         guard s.schema == 1, (0.25...3).contains(s.speed),
               (0.15...1).contains(s.opacity), (0...0.5).contains(s.myRadius),
-              (0...0.5).contains(s.otherRadius) else { throw JTError.invalid }
+              (0...0.5).contains(s.otherRadius),
+              (0...3600).contains(s.minSeconds ?? 0),
+              (0...3600).contains(s.maxSeconds ?? 0),
+              (s.maxSeconds ?? 0) == 0 || (s.maxSeconds ?? 0) >= (s.minSeconds ?? 0),
+              (0.75...1.3).contains(s.barScale ?? 1), (0.6...1).contains(s.barSpacing ?? 1),
+              (0...1).contains(s.toolPosition ?? 0), (1...6).contains(s.progressWidth ?? 2),
+              (0...0xffffff).contains(s.customColor ?? 0) else { throw JTError.invalid }
         for (k,v) in s.lists {
             guard let g = Group(rawValue:k), v.count <= 500 else { throw JTError.invalid }
             var clean = Settings()
@@ -80,31 +104,48 @@ struct FeedItem {
     var author: String?
     var reposter: String?
     var kinds: Set<Flag>
+    var duration: Double? = nil
+    var reposterID: String? = nil
+    var reposters: [String] = []
 }
 
 struct FilterRules {
     let config: Settings
-    let authors: Set<String>, tags: Set<String>, exceptions: Set<String>
+    let authors: Set<String>, tags: Set<String>, exceptions: Set<String>, allowed: Set<String>, muted: Set<String>
     let words: [String], commentWords: [String]
     init(_ s: Settings) {
         config = s
         authors = Set(s[.authors].map(account).filter { !$0.isEmpty })
         tags = Set(s[.tags].map { String(normal($0).drop(while: { $0 == "#" })) }.filter { !$0.isEmpty })
         exceptions = Set(s[.exceptions].map(account))
+        allowed = Set(s[.alwaysShow].map(account))
+        muted = Set(s[.mutedCommenters].map(account))
         words = s[.words].map(normal)
         commentWords = s[.commentWords].map(normal)
     }
     func reason(_ item: FeedItem) -> String? {
-        if let name = item.author, authors.contains(account(name)) { return Group.authors.rawValue }
+        if let name = item.author {
+            let key = account(name)
+            if allowed.contains(key), !key.isEmpty { return nil }
+            if authors.contains(key) { return Group.authors.rawValue }
+        }
         for type in [Flag.ads,.live,.shop,.ai,.accounts,.reposts] where config[type] && item.kinds.contains(type) {
-            if type == .reposts, let who = item.reposter, exceptions.contains(account(who)) { continue }
-            if type == .reposts && !exceptions.isEmpty && item.reposter == nil { continue }
+            if type == .reposts && !exceptions.isEmpty {
+                let names = item.reposters + [item.reposter].compactMap { $0 }
+                if names.contains(where:{ exceptions.contains(account($0)) }) { continue }
+                if let uid = item.reposterID, exceptions.contains(uid) { continue }
+                if names.isEmpty && (item.reposterID == nil || !exceptions.allSatisfy({ $0.allSatisfy(\.isNumber) })) { continue }
+            }
             return type.rawValue
+        }
+        if let d = item.duration, d.isFinite, d > 0, !item.kinds.contains(.live) {
+            if let min = config.minSeconds, min > 0, d < Double(min) { return "minSeconds" }
+            if let max = config.maxSeconds, max > 0, d > Double(max) { return "maxSeconds" }
         }
         guard !words.isEmpty || !tags.isEmpty else { return nil }
         for text in item.labels {
             let value = normal(text)
-            if words.contains(where: { value.contains($0) }) { return Group.words.rawValue }
+            if contains(words,in:value) { return Group.words.rawValue }
             if !tags.isEmpty {
                 for part in value.split(separator:"#",omittingEmptySubsequences:false).dropFirst() {
                     let tag = String(part.prefix { $0.isLetter || $0.isNumber || $0 == "_" })
@@ -114,9 +155,22 @@ struct FilterRules {
         }
         return nil
     }
-    func rejectComment(_ s: String) -> Bool {
-        let key = normal(s)
-        return commentWords.contains { key.contains($0) }
+    private func contains(_ words: [String],in value: String) -> Bool {
+        guard config[.exactWords] else { return words.contains { value.contains($0) } }
+        func letter(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" }
+        return words.contains { word in
+            var start = value.startIndex
+            while start < value.endIndex, let match = value.range(of:word,options:.literal,range:start..<value.endIndex) {
+                if (match.lowerBound == value.startIndex || !letter(value[value.index(before:match.lowerBound)])) &&
+                    (match.upperBound == value.endIndex || !letter(value[match.upperBound])) { return true }
+                start = value.index(after:match.lowerBound)
+            }
+            return false
+        }
+    }
+    func rejectComment(_ s: String,author: String? = nil) -> Bool {
+        if let author, muted.contains(account(author)) { return true }
+        return !commentWords.isEmpty && contains(commentWords,in:normal(s))
     }
 }
 
@@ -149,6 +203,10 @@ enum MyPost {
         guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased(),
               !url.absoluteString.contains("\\"), url.user == nil, url.password == nil, url.port == nil,
               url.absoluteString.utf8.count <= 8192 else { return false }
-        return ["tiktok.com","tiktokcdn.com","tiktokv.com","tiktokcdn-us.com"].contains { host == $0 || host.hasSuffix("."+$0) }
+        return ["tiktok.com","tiktokcdn.com","tiktokv.com","tiktokcdn-us.com","tiktokcdn-eu.com","tiktokcdn-in.com",
+                "tiktokcdn-eu.net","tiktokcdn-us.net","tiktokcdn.net","tiktokv.us","tiktokv.eu",
+                "byteoversea.com","ibytedtos.com","ibyteimg.com","musical.ly"].contains {
+            host == $0 || host.hasSuffix("."+$0)
+        }
     }
 }

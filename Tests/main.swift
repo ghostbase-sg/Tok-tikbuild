@@ -60,3 +60,48 @@ print("PASS: screen policy and ambiguous action rejection")
 for link in ["http://www.tiktok.com/file","https://tiktok.com.evil.com/movie","https://u@tiktok.com/","https://tiktok.com:8000/","https://evilcdn.com/"] {
     precondition(!MyPost.allowed(URL(string:link)!))
 }
+
+// Saved Build 4 preferences must remain readable on upgrade.
+let build4 = Data(##"{"schema":1,"language":"ru","enabled":["saveMedia","profiles"],"lists":{"tags":["#жара"]},"accent":"rose","mine":"system","others":"circle","myRadius":0.3,"otherRadius":0.3,"opacity":1,"speed":1.5}"##.utf8)
+var upgraded = try Settings.decode(build4)
+precondition(upgraded.hasPostMenu && upgraded[.tags] == ["#жара"] && upgraded.others == .circle && upgraded.saveTo == nil)
+upgraded[.exactWords] = true
+upgraded[.words] = ["чай","no thanks"]
+upgraded[.alwaysShow] = ["@friend"]
+upgraded[.mutedCommenters] = ["@muted"]
+upgraded.minSeconds = 12
+upgraded.maxSeconds = 80
+let exact = FilterRules(upgraded)
+precondition(exact.reason(.init(labels:["случай"],kinds:[])) == nil)
+precondition(exact.reason(.init(labels:["чайник, чай!"],kinds:[])) == "words")
+precondition(exact.reason(.init(labels:["no thanks."],author:"Friend",kinds:[])) == nil)
+precondition(exact.reason(.init(labels:[],kinds:[],duration:11)) == "minSeconds")
+precondition(exact.reason(.init(labels:[],kinds:[],duration:80)) == nil)
+precondition(exact.reason(.init(labels:[],kinds:[],duration:80.1)) == "maxSeconds")
+precondition(exact.rejectComment("OK",author:"muted"))
+upgraded.minSeconds = 81
+rejects { _ = try Settings.decode(upgraded.encode()) }
+precondition(!Settings().changesFeed && !Settings().changesComments && !Settings().changesChat)
+let raw = "https://v1.tiktokcdn.com/path?arg=%2F&x=3"
+let mirror = MediaSource([raw,raw,"http://example.org/a","https://v2.tiktokcdn.com/file"],kind:.video)!
+precondition(mirror.mirrors.count == 2 && mirror.mirrors.first!.absoluteString == raw)
+let ordinary = MediaSource(["https://v3.tiktokcdn.com/file"],kind:.video)!
+func variants(_ allowed: Bool?,_ restriction: Int?,_ blocked: Bool,_ clean: Bool?,_ mark: Bool?,_ audio: Bool?) -> VideoRenditions {
+    let policy = PostPermission(allow:allowed,restriction:restriction,blocked:blocked,clean:clean,creatorMark:mark,audio:audio)
+    return VideoRenditions(permission:policy,clean:mirror,standard:ordinary,h264:nil)
+}
+for denied in [variants(nil,0,false,true,false,true),variants(true,nil,false,true,false,true),
+               variants(true,1,false,true,false,true),variants(true,0,true,true,false,true)] {
+    precondition(denied.select(.best) == nil && !denied.canExportAudio)
+}
+for restricted in [variants(true,0,false,false,false,nil),variants(true,0,false,true,true,false),
+                   variants(true,0,false,true,nil,nil)] {
+    precondition(restricted.select(.clean) == nil && restricted.select(.best)?.file == ordinary && !restricted.canExportAudio)
+}
+let both = variants(true,0,false,true,false,true)
+precondition(both.select(.clean)?.file == mirror && both.select(.best)?.clean == true && both.select(.standard)?.file == ordinary)
+precondition(MediaSource.fileType(Array("....ftypisom".utf8),kind:.video) == "mp4")
+precondition(MediaSource.fileType(Array("....ftypheic".utf8),kind:.video) == nil)
+precondition(MediaSource.fileType(Array("....ftypheic".utf8),kind:.image) == "heic")
+precondition(MediaSource.fileType(Array("<html>404 not found".utf8),kind:.image) == nil)
+print("PASS: Build 4 import, creator exceptions, duration boundaries, permission and rendition selection")

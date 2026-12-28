@@ -6,20 +6,20 @@ extension Panel {
         switch self {
         case .privacy: return [.ghost,.profiles,.posts,.active,.read]
         case .inbox: return [.keepText,.exactTime,.lockChats,.markRead]
-        case .feed: return [.ads,.live,.shop,.ai,.accounts,.reposts,.noRefresh,.noDouble]
+        case .feed: return [.ads,.live,.shop,.ai,.accounts,.reposts,.noRefresh,.noDouble,.holdFiltered,.filterShortcuts,.exactWords]
         case .confirm: return [.likeVideo,.likeComment,.follow,.unfollow,.repost,.comment,.send,.favorite]
-        case .player: return [.progress,.remember,.background,.pip,.stopStories]
-        case .media: return [.saveMedia,.saveAudio,.saveImages]
+        case .player: return [.progress,.remember,.background,.pip,.stopStories,.speedMenu]
+        case .media: return [.saveMedia,.saveAudio,.saveImages,.quickSave,.toolsOnLeft]
         case .discussion: return [.copyText,.searchComments,.blockMedia,.expand,.noShift]
         case .look: return [.dock,.glass,.centered,.noTitles,.oled,.hideTako,.hideSearch,.hideLive,.profileStats]
         case .overlays: return [.likes,.comments,.saves,.shares,.author,.description,.music,.likeCount,.commentCount,.saveCount,.shareCount]
-        case .links: return [.links,.date,.region]
+        case .links: return [.links,.date,.region,.copyCaption]
         case .prefs: return []
         }
     }
     var groups: [Group] {
         switch self {
-        case .feed: return [.words,.tags,.authors,.exceptions]
+        case .feed: return [.words,.tags,.authors,.exceptions,.alwaysShow]
         case .discussion: return [.commentWords,.blockedImages]
         case .look: return [.topTabs,.hiddenTabs,.tabOrder,.myHandle]
         default: return []
@@ -28,7 +28,7 @@ extension Panel {
     var keywords: String {
         switch self {
         case .look: return "аватар форма печенье обводка акцент цвет avatar cookie shape ring accent"
-        case .media: return "аудио фото обложка качество видео audio photo cover quality video"
+        case .media: return "без водяного знака сохранить аудио фото обложка качество видео download save no watermark audio photo cover quality video"
         case .inbox: return "face id время история удалённые антиудаление date time deleted anti-delete"
         case .discussion: return "поиск прозрачность копировать search opacity copy"
         case .prefs: return "импорт экспорт сброс язык установка вход авторизация связка ключей диагностика журнал import export reset language login sign-in installation bundle id keychain diagnostics log"
@@ -42,6 +42,7 @@ extension Panel {
         case .look: AppearanceView()
         case .prefs: DataSettings()
         case .privacy: PrivacyView()
+        case .media: DownloadSettings()
         default: RulesPage(panel:self)
         }
     }
@@ -160,7 +161,7 @@ struct MainPage: View {
                     link(.links)
                     link(.prefs,value:model.config.language == .auto ? tr("Авто","Auto"):model.config.language.rawValue.uppercased())
                 }
-                Text("JerkTok 1.0.0  ·  " + tr("Сборка 4","Build 4"))
+                Text("JerkTok 1.0.0  ·  " + tr("Сборка 5","Build 5"))
                     .font(.footnote.monospacedDigit()).foregroundColor(.secondary).frame(maxWidth:.infinity)
             } else {
                 let hits = Panel.allCases.filter { panel in
@@ -231,10 +232,13 @@ struct RulesPage: View {
                     Switches([.ads,.live,.shop,.ai,.accounts,.reposts])
                     if model.config[.reposts] { ListLink(.exceptions) }
                 }
-                Card { ListLink(.words); ListLink(.tags); ListLink(.authors) }
+                Card { ListLink(.words); ListLink(.tags); ListLink(.authors); ListLink(.alwaysShow) }
+                Card { Switches([.holdFiltered,.filterShortcuts,.exactWords]) }
                 Card(tr("Жесты","Gestures")) { Switches([.noRefresh,.noDouble]) }
             case .overlays:
+                Card { SettingLine(.focusMode) }
                 Card(tr("Скрыть элементы","Hide controls")) { Switches(Array(panel.flags.prefix(7))) }
+                Card { Switches([.hideAvatar,.hideFollow,.hideDisc,.hideLocation,.hideRepost]) }
                 Card(tr("Скрыть счётчики","Hide counts")) { Switches(Array(panel.flags.suffix(4))) }
             case .confirm:
                 Card(tr("Запрашивать подтверждение","Ask for confirmation")) { Switches([.likeVideo,.likeComment,.favorite,.repost]) }
@@ -264,6 +268,7 @@ struct RulesPage: View {
                     }.frame(minHeight:48)
                     Slider(value:$model.config.speed,in:0.25...3,step:0.25).accessibilityLabel(tr("Скорость","Speed"))
                     SettingLine(.remember)
+                    SettingLine(.speedMenu)
                 }
                 Card { Switches([.progress,.background,.pip,.stopStories]) }
                 Note(tr("Фон и PiP зависят от плеера текущего видео и разрешений TikTok.","Background and PiP depend on the current video player and TikTok permissions."))
@@ -279,10 +284,6 @@ struct RulesPage: View {
                     Slider(value:$model.config.opacity,in:0.15...1,step:0.05).padding(.bottom,12).accessibilityLabel(tr("Непрозрачность","Opacity"))
                 }
                 Note(tr("Удерживайте комментарий, чтобы скопировать текст или скрыть изображение.","Press and hold a comment to copy its text or block an image."))
-            case .media:
-                Card { Switches(panel.flags) }
-                Note(tr("Качество и выбор фотографий доступны в меню ••• на публикации, когда автор разрешает сохранение. Для фото в комментарии удерживайте его.",
-                        "Choose quality and photos in the ••• post menu when downloads are allowed. Press and hold a comment photo to save it."))
             case .links:
                 Card { Switches(panel.flags) }
                 Note(tr("Время берётся из публикации. Регион определяется по метке TikTok и может отличаться от страны съёмки.",

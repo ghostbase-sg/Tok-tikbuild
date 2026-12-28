@@ -19,6 +19,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         ("privacy",.privacy,.dark,.ru), ("appearance",.look,.light,.ru),
         ("feed",.feed,.light,.en), ("messages",.inbox,.dark,.ru),
         ("confirmations",.confirm,.light,.ru), ("comments",.discussion,.dark,.en),
+        ("downloads",.media,.light,.ru), ("downloadsEN",.media,.dark,.en),
+        ("overlays",.overlays,.dark,.ru), ("player",.player,.light,.en),
         ("preferences",.prefs,.light,.ru), ("installation",.prefs,.light,.ru),
         ("installationEN",.prefs,.dark,.en)
     ]
@@ -123,6 +125,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         if page == .feed { config[.reposts] = true; config[.ads] = true }
         if page == .confirm { config[.likeVideo] = true; config[.follow] = true; config[.comment] = true }
         if page == .discussion { config[.blockMedia] = true; config[.copyText] = true }
+        if page == .media { config[.saveMedia] = true; config[.saveAudio] = true; config[.saveImages] = true; config[.quickSave] = true }
+        if page == .player { config.speed = 1.25; config[.speedMenu] = true; config[.progress] = true }
         Model.shared.config = config
         window.overrideUserInterfaceStyle = theme
         if file.hasPrefix("installation") {

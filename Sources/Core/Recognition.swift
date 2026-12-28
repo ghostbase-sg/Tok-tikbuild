@@ -75,20 +75,19 @@ enum Recognition {
 extension Settings {
     var filtersFeed: Bool {
         !enabled.isDisjoint(with:[.ads,.live,.shop,.ai,.accounts,.reposts]) ||
-        !self[.words].isEmpty || !self[.tags].isEmpty || !self[.authors].isEmpty
+        !self[.words].isEmpty || !self[.tags].isEmpty || !self[.authors].isEmpty ||
+        (minSeconds ?? 0) > 0 || (maxSeconds ?? 0) > 0
     }
     var changesFeed: Bool {
-        filtersFeed || customHeader || speed != 1 || !enabled.isDisjoint(with:[
-            .noDouble,.noRefresh,.progress,.pip,.background,.stopStories,.date,.region,.links,
-            .saveMedia,.saveAudio,.saveImages,.likes,.comments,.saves,.shares,.author,.music,
-            .description,.likeCount,.commentCount,.saveCount,.shareCount])
+        filtersFeed || customHeader || wantsPlayer || hasPostMenu || wantsOverlays ||
+            !enabled.isDisjoint(with:[.noDouble,.noRefresh,.date,.region])
     }
     var customHeader: Bool {
         self[.hideSearch] || self[.hideTako] || self[.hideLive] || !self[.topTabs].isEmpty || self[.oled]
     }
     var changesComments: Bool {
-        !enabled.isDisjoint(with:[.copyText,.searchComments,.expand,.blockMedia,.saveImages,.noShift]) ||
-            !self[.commentWords].isEmpty || opacity < 1
+        !enabled.isDisjoint(with:[.copyText,.searchComments,.expand,.blockMedia,.saveImages,.noShift,.commentTime,.commentAuthors]) ||
+            !self[.commentWords].isEmpty || !self[.mutedCommenters].isEmpty || opacity < 1
     }
-    var changesChat: Bool { self[.keepText] || self[.lockChats] || self[.exactTime] }
+    var changesChat: Bool { self[.keepText] || self[.lockChats] || self[.exactTime] || self[.voiceNotes] }
 }

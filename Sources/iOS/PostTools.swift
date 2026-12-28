@@ -1,0 +1,161 @@
+import UIKit
+
+@MainActor
+enum PostTools {
+    static var focus = false
+    static var speeds: [Double] { [0.25,0.5,0.75,1,1.25,1.5,1.75,2,2.5,3] }
+    static func speedTitle(_ rate: Double) -> String {
+        rate.formatted(.number.locale(Locale(identifier:Model.shared.ru ? "ru":"en")).precision(.fractionLength(0...2))) + "×"
+    }
+    static func author(_ post: NSObject) -> String? {
+        guard let raw = string(obj(post,"author"),"uniqueIDForShow") else { return nil }
+        let name = "@" + account(raw)
+        return Recognition.isHandle(name) ? name:nil
+    }
+    static func filter(_ post: NSObject,_ action: Media.Action) -> UIMenu? {
+        var items: [UIMenuElement] = []
+        func toggle(_ key: String,group: Group,label: String,remove: String,symbol: String) {
+            let config = Model.shared.config
+            func canonical(_ s: String) -> String {
+                group == .tags ? String(normal(s).drop(while:{ $0 == "#" })):account(s)
+            }
+            let exists = config[group].contains { canonical($0) == canonical(key) }
+            items.append(action((exists ? remove:label) + " " + key,exists ? "arrow.uturn.backward":symbol) { _,view in
+                var c = Model.shared.config
+                if exists {
+                    c[group].removeAll { canonical($0) == canonical(key) }
+                } else {
+                    guard c[group].count < 500 else {
+                        Notice.show(tr("В списке уже 500 правил","This list already has 500 rules"),in:view)
+                        return
+                    }
+                    c[group].append(key)
+                    if group == .authors || group == .alwaysShow {
+                        let other: Group = group == .authors ? .alwaysShow:.authors
+                        c[other].removeAll { account($0) == account(key) }
+                    }
+                }
+                Model.shared.config = c
+                Notice.show(exists ? tr("Правило удалено","Rule removed"):tr("Правило добавлено","Rule added"),in:view)
+            })
+        }
+        if let handle = author(post) {
+            toggle(handle,group:.authors,label:tr("Скрыть","Hide"),remove:tr("Вернуть","Unhide"),symbol:"person.crop.circle.badge.minus")
+            toggle(handle,group:.alwaysShow,label:tr("Всегда показывать","Always show"),remove:tr("Убрать исключение","Remove exception for"),symbol:"star")
+        }
+        var tags = Set<String>()
+        for text in (string(post,"descriptionString") ?? "").prefix(5000).split(separator:"#",omittingEmptySubsequences:false).dropFirst() {
+            let tag = String(text.prefix { $0.isLetter || $0.isNumber || $0 == "_" })
+            guard !tag.isEmpty, tag.count <= 100, tags.insert(normal(tag)).inserted else { continue }
+            toggle("#" + tag,group:.tags,label:tr("Скрыть","Hide"),remove:tr("Вернуть","Unhide"),symbol:"number")
+            if tags.count == 12 { break }
+        }
+        if items.isEmpty { return nil }
+        return UIMenu(title:tr("Фильтры ленты","Feed filters"),image:UIImage(systemName:"line.3.horizontal.decrease.circle"),children:items)
+    }
+}
+
+extension Effect {
+    func postTools(_ view: UIView,post: NSObject) {
+        let c = Model.shared.config
+        guard c.hasPostMenu else { return }
+        let button = Control(type:.custom)
+        let version = revision
+        let postID = identity
+        let quick = c[.quickSave] && (c[.saveMedia] || c[.saveImages])
+        func icon(_ name: String) -> UIImage? {
+            UIImage(systemName:name,withConfiguration:UIImage.SymbolConfiguration(pointSize:19,weight:.semibold))
+        }
+        button.tintColor = .white
+        button.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        button.layer.cornerRadius = 22
+        button.layer.borderWidth = 1 / max(1,view.traitCollection.displayScale)
+        button.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        let focused = c[.focusMode] && PostTools.focus
+        button.setImage(icon(focused ? "eye":(c.hasMedia ? "arrow.down.to.line":"ellipsis")),for:.normal)
+        button.accessibilityLabel = focused ? tr("Показать интерфейс","Show controls"):
+            (quick ? tr("Сохранить публикацию","Save post"):tr("Действия JerkTok","JerkTok actions"))
+        if quick || focused { button.accessibilityHint = tr("Удерживайте для меню","Touch and hold for more actions") }
+        let left = c[.toolsOnLeft]
+        let top = view.safeAreaInsets.top+55
+        let limit = max(top,view.bounds.height - view.safeAreaInsets.bottom - 155)
+        let y = top + CGFloat(c.toolPosition ?? 0) * (limit-top)
+        button.frame = CGRect(x:left ? 10:max(0,view.bounds.width-54),y:y,width:44,height:44)
+        button.autoresizingMask = left ? [.flexibleRightMargin,.flexibleBottomMargin]:[.flexibleLeftMargin,.flexibleBottomMargin]
+        // A scrolled-away item or recycled cell may not receive a late menu action.
+        let resolve: () -> (NSObject,UIView)? = { [weak self,weak view,weak post] in
+            guard let self, self.revision == version, self.identity == postID,
+                  let owner = self.owner, let view, view.displayed, let post,
+                  obj(owner,"model") === post, string(post,"itemID") == postID else { return nil }
+            return (post,view)
+        }
+        let make: Media.Action = { title,symbol,run in
+            UIAction(title:title,image:UIImage(systemName:symbol)) { _ in
+                guard let (item,area) = resolve() else { return }
+                run(item,area)
+            }
+        }
+        let toggle: (NSObject,UIView) -> Void = { [weak self] _,_ in
+            guard let owner = self?.owner else { return }
+            PostTools.focus.toggle()
+            Host.instance.receive(owner,"post")
+        }
+        let content = UIDeferredMenuElement.uncached { done in
+            guard let (post,_) = resolve() else { done([]); return }
+            let config = Model.shared.config
+            var items = Media.actions(post,make)
+            if config[.speedMenu], !yes(post,"isLive"), obj(post,"video") != nil {
+                let rates = PostTools.speeds.map { rate in
+                    let action = make(PostTools.speedTitle(rate),"speedometer") { _,area in
+                        Model.shared.config.speed = rate
+                        Notice.show(tr("Скорость ","Playback speed ") + PostTools.speedTitle(rate),in:area)
+                    }
+                    action.state = abs(config.speed-rate) < 0.001 ? .on:.off
+                    return action
+                }
+                items.append(UIMenu(title:tr("Скорость","Speed")+" · "+PostTools.speedTitle(config.speed),
+                                    image:UIImage(systemName:"speedometer"),children:rates))
+            }
+            if config[.focusMode] {
+                items.append(make(focused ? tr("Вернуть интерфейс","Show controls"):tr("Чистый экран","Clear display"),
+                                  focused ? "eye":"eye.slash",toggle))
+            }
+            if config[.filterShortcuts], let filter = PostTools.filter(post,make) { items.append(filter) }
+            items.append(make(tr("Настройки JerkTok","JerkTok settings"),"slider.horizontal.3") { _,_ in
+                DispatchQueue.main.async { Host.instance.present() }
+            })
+            done(items)
+        }
+        button.menu = UIMenu(children:[content])
+        button.showsMenuAsPrimaryAction = !quick && !focused
+        if quick || focused {
+            button.addAction(UIAction { _ in
+                guard let (post,view) = resolve() else { return }
+                if focused { toggle(post,view) } else { Media.quick(post,from:view) }
+            },for:.primaryActionTriggered)
+        }
+        install(button,in:view)
+    }
+
+    func avatarDownload(_ profile: NSObject,in view: UIView) {
+        guard Model.shared.config[.saveImages], let user = obj(profile,"user") else { return }
+        let own = matches(profile,"TTKProfileHomeViewController") || yes(profile,"isCurrentUser")
+        guard Media.profileAvatar(user,own:own) != nil else { return }
+        let button = Control(type:.custom)
+        button.tintColor = .label
+        button.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.94)
+        button.layer.cornerRadius = 22
+        button.frame = CGRect(x:14,y:view.safeAreaInsets.top+54,width:44,height:44)
+        button.autoresizingMask = [.flexibleRightMargin,.flexibleBottomMargin]
+        button.setImage(UIImage(systemName:"arrow.down.circle"),for:.normal)
+        button.accessibilityLabel = tr("Сохранить аватар","Save profile picture")
+        button.menu = UIMenu(children:[UIAction(title:tr("Сохранить аватар","Save profile picture"),
+                image:UIImage(systemName:"person.crop.circle")) { [weak profile,weak user,weak button] _ in
+            guard let button, button.displayed, let user, obj(profile,"user") === user,
+                  let file = Media.profileAvatar(user,own:own) else { return }
+            Transfer.start([file],from:button)
+        }])
+        button.showsMenuAsPrimaryAction = true
+        install(button,in:view)
+    }
+}

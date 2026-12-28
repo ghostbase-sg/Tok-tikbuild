@@ -42,40 +42,59 @@ extension Effect {
             }
         }
     }
-    func feed(_ owner: NSObject,_ view: UIView) {
+    func feed(_ owner: NSObject,_ view: UIView,revealed: Bool = false) {
         guard let post = obj(owner,"model"), matches(post,"AWEAwemeModel"), let id = string(post,"itemID") else { return }
         identity = id
         let config = Model.shared.config
-        let nodes = Visible.nodes(view,budget:550)
-        if config.filtersFeed {
-            var entry = Recognition.feed(nodes.filter { $0 is UIButton || $0.isAccessibilityElement || $0 is UILabel }
-                .map { String(Visible.title($0).prefix(120)) })
+        let focus = config[.focusMode] && PostTools.focus
+        let checksContent = !config.enabled.isDisjoint(with:[.ads,.live,.reposts,.ai,.shop,.accounts])
+        let scans = checksContent || config.wantsOverlays || focus || config[.noDouble]
+        let nodes = scans ? Visible.nodes(view,budget:550):[]
+        if config.filtersFeed && !revealed {
+            let labels = checksContent ? nodes.filter { $0 is UIButton || $0.isAccessibilityElement || $0 is UILabel }
+                .map { String(Visible.title($0).prefix(120)) }:[]
+            var entry = Recognition.feed(labels)
             entry.labels = [string(post,"descriptionString") ?? ""]
-            entry.author = string(obj(post,"author"),"uniqueIDForShow") ?? entry.author
+            entry.author = PostTools.author(post) ?? entry.author
+            let video = obj(post,"video")
+            if obj(post,"photoAlbum") == nil, !yes(post,"isStory") {
+                entry.duration = number(video,"durationS")?.doubleValue
+            }
             if yes(post,"isAds") { entry.kinds.insert(.ads) }
             if yes(post,"isLive") { entry.kinds.insert(.live) }
             if yes(post,"isRepost") { entry.kinds.insert(.reposts) }
-            if entry.reposter == nil, let uid = string(post,"repostFeedRecallUserID"), uid != "0",
-               config[.exceptions].allSatisfy({account($0).allSatisfy(\.isNumber)}) { entry.reposter = uid }
+            if let uid = string(post,"repostFeedRecallUserID"), uid != "0" { entry.reposterID = uid }
             if obj(post,"productData") != nil { entry.kinds.insert(.shop) }
-            if yes(obj(post,"aigcInfoModel"),"isAIGC") || (number(obj(post,"aigcInfoModel"),"aigcLabelType")?.intValue ?? 0) > 0 {
+            if yes(obj(post,"aigcInfoModel"),"createByAI") || (number(obj(post,"aigcInfoModel"),"aigcLabelType")?.intValue ?? 0) > 0 {
                 entry.kinds.insert(.ai)
             }
             if yes(post,"isUserRecommendBigCard") || yes(post,"isRecommendUserCard") || yes(post,"isRecommendFriend") {
                 entry.kinds.insert(.accounts)
             }
             if let reason = Model.shared.rules.reason(entry) {
-                let name = Flag(rawValue:reason)?.title ?? Group(rawValue:reason)?.title ?? ""
-                if Scroll.next(view) { return }
+                let name = Flag(rawValue:reason)?.title ?? Group(rawValue:reason)?.title ??
+                    (reason == "minSeconds" ? tr("Короткое видео","Short video"):tr("Длинное видео","Long video"))
+                if !config[.holdFiltered], Scroll.next(view) { return }
                 let reveal = Control(type:.custom)
                 reveal.frame = view.bounds
                 reveal.autoresizingMask = [.flexibleWidth,.flexibleHeight]
-                reveal.backgroundColor = .black
+                reveal.backgroundColor = UIColor(white:0.065,alpha:1)
+                reveal.titleLabel?.font = TypeScale.text(16,weight:600)
+                reveal.setImage(UIImage(systemName:"eye.slash.circle",withConfiguration:
+                    UIImage.SymbolConfiguration(pointSize:32,weight:.medium)),for:.normal)
+                reveal.tintColor = .white
+                reveal.semanticContentAttribute = .forceLeftToRight
                 reveal.titleLabel?.numberOfLines = 2
                 reveal.titleLabel?.textAlignment = .center
-                reveal.setTitle(name + "\n" + tr("Показать публикацию","Show post"),for:.normal)
-                reveal.addAction(UIAction { [weak reveal] _ in reveal?.removeFromSuperview() },for:.touchUpInside)
+                reveal.setTitle("   "+name + "\n   " + tr("Показать публикацию","Show post"),for:.normal)
+                reveal.addAction(UIAction { [weak self,weak reveal,weak view,weak post] _ in
+                    guard let self, let view, let owner = self.owner, let post,
+                          obj(owner,"model") === post, reveal?.superview === view else { return }
+                    self.undo()
+                    self.feed(owner,view,revealed:true)
+                },for:.touchUpInside)
                 install(reveal,in:view)
+                guard !config[.holdFiltered] else { return }
                 later(0.35) { [weak view,weak reveal] _,controller in
                     guard let view, reveal?.superview === view, obj(controller,"model") === post else { return }
                     if Scroll.next(view) { reveal?.removeFromSuperview() }
@@ -83,13 +102,12 @@ extension Effect {
                 return
             }
         }
-        applyOverlays(nodes,view)
+        if config[.noDouble] || config[.noRefresh] || config.wantsOverlays || focus { applyOverlays(nodes,view,focus:focus) }
         if config.customHeader { header(view) }
-        if config[.date] || config[.region] {
+        if !focus && (config[.date] || config[.region]) {
             var parts: [String] = []
             if config[.date], let value = number(post,"createTime")?.doubleValue, value > 0 {
-                let date = Date(timeIntervalSince1970:value >= 1e12 ? value/1000:value)
-                parts.append(date.formatted(date:.numeric,time:.standard))
+                parts.append(PostDate.format(value))
             }
             if config[.region], let region = string(post,"region"), region.count == 2 {
                 let locale = Locale(identifier:Model.shared.ru ? "ru":"en")
@@ -97,13 +115,14 @@ extension Effect {
             }
             if !parts.isEmpty {
                 let label = stamp(parts.joined(separator:" · "),in:view)
-                label.frame.origin = CGPoint(x:14,y:view.safeAreaInsets.top+56)
+                let offset = config.hasPostMenu && config[.toolsOnLeft] ? 62.0:14.0
+                label.frame.origin = CGPoint(x:offset,y:view.safeAreaInsets.top+66)
+                label.frame.size.width = min(label.frame.width,max(1,view.bounds.width-92))
             }
         }
-        let menu = Media.actions(post,view)
-        if !menu.isEmpty { actionMenu(menu,in:view) }
-        if config[.progress] || config[.pip] || config[.background] || config.speed != 1 {
-            later(0.28) { [weak view] effect,item in
+        postTools(view,post:post)
+        if config.wantsPlayer {
+            later(0.12) { [weak view] effect,item in
                 guard let view, view.displayed, obj(item,"model") === post else { return }
                 effect.attachPlayer(view,post:post)
             }
@@ -124,28 +143,21 @@ extension Effect {
         install(label,in:root)
         return label
     }
-    func actionMenu(_ menu: [UIMenuElement],in view: UIView) {
-        let button = Control(type:.custom)
-        button.tintColor = .white
-        button.backgroundColor = UIColor.black.withAlphaComponent(0.38)
-        button.layer.cornerRadius = 18
-        button.setImage(UIImage(systemName:"ellipsis"),for:.normal)
-        button.accessibilityLabel = tr("Действия JerkTok","JerkTok actions")
-        button.menu = UIMenu(children:menu)
-        button.showsMenuAsPrimaryAction = true
-        button.autoresizingMask = .flexibleLeftMargin
-        button.frame = CGRect(x:max(0,view.bounds.width-48),y:view.safeAreaInsets.top+55,width:36,height:36)
-        install(button,in:view)
-    }
     private func overlayRole(_ view: UIView) -> Flag? {
         switch NSStringFromClass(type(of:view)) {
-        case "AWEPlayInteractionAuthorUserNameButton": return .author
+        case "AWEPlayInteractionAuthorUserNameButton","AWEPlayInteractionAuthorView": return .author
         case "AWEPlayInteractionDescriptionLabel","AWEPlayInteractionDescriptionTailLabel": return .description
-        case "AWEPlayInteractionMusicView": return .music
+        case "AWEPlayInteractionMusicView": return .hideDisc
+        case "AWEAwemeMusicInfoView": return .music
+        case "AWEPlayInteractionUserAvatarView": return .hideAvatar
+        case "AWEPlayInteractionFollowPromptView": return .hideFollow
+        case "TTKRepostButtonView": return .hideRepost
+        case "TTKFeedBottomPOIView","TTKFeedBottomPOINewRefactorView","TTKFeedBottomPOIRefactorView",
+             "TTKFeedPOIBannerView": return .hideLocation
         default: return Recognition.overlay(Visible.title(view))
         }
     }
-    private func applyOverlays(_ views:[UIView],_ cell: UIView) {
+    private func applyOverlays(_ views:[UIView],_ cell: UIView,focus: Bool) {
         let config = Model.shared.config
         if config[.noRefresh], let list = cell.ancestor(UIScrollView.self),
            let refresh = list.refreshControl, !refresh.isRefreshing, refresh.isEnabled {
@@ -160,8 +172,16 @@ extension Effect {
                     rollback.append { [weak tap] in tap?.isEnabled = true }
                 }
             }
-            guard view !== cell, view.bounds.height < cell.bounds.height * 0.5,
+            guard (config.wantsOverlays || focus), view !== cell, view.bounds.height < cell.bounds.height * 0.5 else { continue }
+            if focus && matches(view,"AWEFeedVideoButton") { hide(view); continue }
+            if config[.hideFollow] && matches(view,"AWEPlayInteractionUserAvatarView") {
+                for key in ["followIconView","followCompleteIconView","followAnimationView","followPromptView"] {
+                    if let child = obj(view,key) as? UIView, child.isDescendant(of:view) { hide(child) }
+                }
+            }
+            guard
                   let role = overlayRole(view) else { continue }
+            if focus { hide(view); continue }
             if matches(view,"AWEFeedVideoButton") { continue }
             if let count = Recognition.counter(for:role) {
                 let close = view.subviews + (view.superview?.subviews ?? []).filter {
