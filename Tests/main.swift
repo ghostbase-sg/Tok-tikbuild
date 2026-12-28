@@ -79,8 +79,15 @@ for link in ["http://www.tiktok.com/file","https://tiktok.com.evil.com/movie","h
 // Saved Build 4 preferences must remain readable on upgrade.
 let build4 = Data(##"{"schema":1,"language":"ru","enabled":["saveMedia","profiles"],"lists":{"tags":["#жара"]},"accent":"rose","mine":"system","others":"circle","myRadius":0.3,"otherRadius":0.3,"opacity":1,"speed":1.5}"##.utf8)
 var upgraded = try Settings.decode(build4)
-precondition(upgraded.hasPostMenu && upgraded[.tags] == ["#жара"] && upgraded.others == .circle && upgraded.saveTo == nil)
+precondition(upgraded.enabled == [.profiles] && upgraded[.tags] == ["#жара"] && upgraded.others == .circle && upgraded.saveTo == nil)
 precondition(upgraded.tabIcons == nil)
+let oldDownloadJSON = String(decoding:build4,as:UTF8.self).replacingOccurrences(of:"\"profiles\"",
+    with:#""quickSave","profiles"],"videoCopy":"standard","videoSize":"hd720","pinned":["saveMedia","ads""#)
+let previousDownloads = try Settings.decode(Data(oldDownloadJSON.utf8))
+precondition(previousDownloads.pinned == [.ads] && previousDownloads.videoSize == .hd720)
+let migratedSettings = String(decoding:try previousDownloads.encode(),as:UTF8.self)
+precondition(!["videoCopy","saveMedia","quickSave"].contains(where:{ migratedSettings.contains($0) }))
+rejects { _ = try Settings.decode(Data(oldDownloadJSON.replacingOccurrences(of:"quickSave",with:"unknownFlag").utf8)) }
 upgraded.tabIcons = .outline
 let roundTrip = try Settings.decode(upgraded.encode())
 precondition(roundTrip.tabIcons == .outline)
@@ -117,12 +124,12 @@ indexed.update(mixed)
 precondition(!indexed.rejectComment("какао"))
 upgraded.minSeconds = 81
 rejects { _ = try Settings.decode(upgraded.encode()) }
-precondition(!Settings().changesFeed && !Settings().changesComments && !Settings().changesChat)
+precondition(!Settings().extraPostActions && !Settings().wantsPlayer && !Settings().filtersFeed && !Settings().changesComments && !Settings().changesChat)
 var editing = Settings()
 editing[.noDouble] = true
-precondition(!editing.tracksCurrentPost)
+precondition(!editing.extraPostActions && !editing.wantsPlayer)
 editing[.noShift] = true
-precondition(editing.tracksCurrentPost && editing.changesComments && !editing.changesCommentCells)
+precondition(editing.changesComments && !editing.changesCommentCells)
 editing[.searchComments] = true
 precondition(!editing.changesCommentCells)
 editing[.blockMedia] = true
@@ -138,25 +145,24 @@ precondition(mirror.mirrors.count == 2 && mirror.mirrors.first!.absoluteString =
 let originOnly = MediaSource(Array(repeating:"",count:24) + [raw],kind:.video)
 precondition(originOnly?.mirrors == [URL(string:raw)!])
 let ordinary = MediaSource(["https://v3.tiktokcdn.com/file"],kind:.video)!
-func variants(_ allowed: Bool?,_ restriction: Int?,_ blocked: Bool,_ clean: Bool?,_ mark: Bool?,_ audio: Bool?) -> VideoRenditions {
-    let policy = PostPermission(allow:allowed,restriction:restriction,blocked:blocked,clean:clean,creatorMark:mark,audio:audio)
-    return VideoRenditions(permission:policy,clean:mirror,standard:ordinary,h264:nil)
+func permission(_ allowed: Bool?,_ restriction: Int?,_ blocked: Bool,_ clean: Bool?,_ mark: Bool?,_ audio: Bool?) -> PostPermission {
+    PostPermission(allow:allowed,restriction:restriction,blocked:blocked,clean:clean,creatorMark:mark,audio:audio)
 }
-for denied in [variants(nil,0,false,true,false,true),variants(true,nil,false,true,false,true),
-               variants(true,1,false,true,false,true),variants(true,0,true,true,false,true)] {
-    precondition(denied.select(.best) == nil && !denied.canExportAudio)
+for denied in [permission(nil,0,false,true,false,true),permission(true,nil,false,true,false,true),
+               permission(true,1,false,true,false,true),permission(true,0,true,true,false,true)] {
+    precondition(!denied.save && !denied.clean && !denied.audio)
 }
-for restricted in [variants(true,0,false,false,false,nil),variants(true,0,false,true,true,false),
-                   variants(true,0,false,true,nil,nil)] {
-    precondition(restricted.select(.clean) == nil && restricted.select(.best)?.file == ordinary && !restricted.canExportAudio)
+for restricted in [permission(true,0,false,false,false,nil),permission(true,0,false,true,true,false),
+                   permission(true,0,false,true,nil,nil)] {
+    precondition(restricted.save && !restricted.clean && !restricted.audio)
 }
-let both = variants(true,0,false,true,false,true)
-precondition(both.select(.clean)?.file == mirror && both.select(.best)?.clean == true && both.select(.standard)?.file == ordinary)
+let both = permission(true,0,false,true,false,true)
+precondition(both.save && both.clean && both.audio)
 precondition(MediaSource.fileType(Array("....ftypisom".utf8),kind:.video) == "mp4")
 precondition(MediaSource.fileType(Array("....ftypheic".utf8),kind:.video) == nil)
 precondition(MediaSource.fileType(Array("....ftypheic".utf8),kind:.image) == "heic")
 precondition(MediaSource.fileType(Array("<html>404 not found".utf8),kind:.image) == nil)
-print("PASS: Build 4 import, creator exceptions, duration boundaries, permission and rendition selection")
+print("PASS: Build 4 import, creator exceptions, duration boundaries, download permissions and media types")
 
 let cleanOK = PostPermission(allow:true,restriction:0,blocked:false,clean:true,creatorMark:false,audio:nil)
 let noClean = PostPermission(allow:true,restriction:0,blocked:false,clean:false,creatorMark:false,audio:true)

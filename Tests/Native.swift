@@ -69,6 +69,28 @@ enum NativeChecks {
             presented.dismiss(animated:false) { done.resume() }
         }
         precondition(vc.presentedViewController == nil)
+        // The shipping feed button should keep a full hit target across
+        // size changes. Recycling the cell must leave no guides behind.
+        let surface = UIView(frame:CGRect(x:0,y:0,width:390,height:844))
+        _ = surface.safeAreaLayoutGuide
+        let guides = surface.layoutGuides.count
+        for side in [true,false] {
+            for position in [0.0,0.5,1.0] {
+                let effect = Effect()
+                let button = Control(type:.custom)
+                effect.placeTools(button,in:surface,left:side,position:position)
+                for size in [CGSize(width:390,height:844),CGSize(width:844,height:390),CGSize(width:320,height:170)] {
+                    surface.frame.size = size
+                    surface.setNeedsLayout()
+                    surface.layoutIfNeeded()
+                    precondition(button.bounds.size == CGSize(width:44,height:44))
+                    precondition(surface.bounds.contains(button.frame))
+                    precondition(surface.hitTest(button.center,with:nil) === button)
+                }
+                effect.undo()
+                precondition(surface.subviews.isEmpty && surface.layoutGuides.count == guides)
+            }
+        }
         // A regional tab can disappear and reappear. Editing the two
         // remaining destinations must keep its slot and one way out.
         let routes = TokTab.hidden(["Главная","Профиль"],among:["home","+","profile"])
@@ -82,13 +104,13 @@ enum NativeChecks {
             let expected = locale == .ru ? "Сохранить":"Save"
             let translated = await Task.detached { tr("Сохранить","Save") }.value
             precondition(translated == expected && Model.shared.ru == (locale == .ru))
-            Model.shared.setPinned(.saveMedia,true)
-            Model.shared.setPinned(.saveMedia,true)
-            precondition(Model.shared.config.pinned == [.saveMedia])
-            Model.shared.toggle(.saveMedia).wrappedValue = true
-            precondition(Model.shared.config.hasPostMenu)
+            Model.shared.setPinned(.saveAudio,true)
+            Model.shared.setPinned(.saveAudio,true)
+            precondition(Model.shared.config.pinned == [.saveAudio])
+            Model.shared.toggle(.saveAudio).wrappedValue = true
+            precondition(Model.shared.config.extraPostActions)
             let saved = Model().config
-            precondition(saved[.saveMedia] && saved.pinned == [.saveMedia] && saved.language == locale)
+            precondition(saved[.saveAudio] && saved.pinned == [.saveAudio] && saved.language == locale)
             // A UI-only pin must not interrupt a video or close an active chat.
             var change = saved
             change.pinned = [.favorite]
@@ -98,23 +120,21 @@ enum NativeChecks {
             precondition(!messageChange.refreshes("post") && messageChange.refreshes("message"))
             change[.progress] = true
             precondition(HostChanges(from:saved,to:change).refreshes("post"))
-            Model.shared.toggle(.saveMedia).wrappedValue = false
-            precondition(!Model.shared.config.changesFeed)
+            Model.shared.toggle(.saveAudio).wrappedValue = false
+            let quick = Model().config
+            precondition(!quick.extraPostActions && !quick.wantsPlayer && quick.videoSize == nil)
+            precondition(quick.pinned == [.saveAudio] && !quick[.saveAudio] && !quick[.saveImages])
             for query in ["без водяного знака","no watermark"] {
                 let hits = SearchEntry.find(query)
-                precondition(hits.contains { $0.section == .media && $0.target(c) == Flag.saveMedia.rawValue })
-                precondition(hits.contains { $0.section == .media && $0.target(c) == "videoShortcut" })
+                precondition(hits.contains { $0.section == .media && $0.key == nil })
+                precondition(hits.contains { $0.section == .media && $0.target(quick) == "videoQuality" })
             }
-            Model.shared.enableCleanVideoShortcut()
-            let quick = Model().config
-            precondition(quick.hasPostMenu && quick.videoCopy == .clean && quick[.saveMedia] && quick[.quickSave])
-            precondition(quick.pinned == [.saveMedia] && !quick[.saveAudio] && !quick[.saveImages])
             Model.shared.setPinned(.live,true)
             Model.shared.changePin(.ads,replacing:.live)
             Model.shared.movePin(.ads,by:-1)
-            precondition(Model().config.pinned == [.ads,.saveMedia])
+            precondition(Model().config.pinned == [.ads,.saveAudio])
             Model.shared.movePin(.ads,by:-1)
-            precondition(Model.shared.config.pinned == [.ads,.saveMedia])
+            precondition(Model.shared.config.pinned == [.ads,.saveAudio])
             var personal = quick
             personal[.words] = ["private word"]
             personal[.authors] = ["example"]
@@ -122,7 +142,6 @@ enum NativeChecks {
             let shared = personal.replacingPersonalLists(with:Settings())
             precondition(shared.personalListCount == 0 && shared[.hiddenTabs] == ["shop"])
             precondition(shared.replacingPersonalLists(with:personal) == personal)
-            precondition(SearchEntry.find("no watermark").contains { $0.target(quick) == "videoCopy" })
             precondition(SearchEntry.find("faceid").contains { $0.flag == .lockChats })
             precondition(SearchEntry.find("cookie").contains { $0.section == .look })
             let flags = Set(Panel.allCases.flatMap(\.flags))
@@ -135,6 +154,34 @@ enum NativeChecks {
 }
 
 enum ExportChecks {
+    // Both local tracks are made by this test. Validate that the exact
+    // production checks that reject a silent variant also accept a complete
+    // file, and preserve its sound through a resize.
+    private static func withAudio(movie: URL,audio: URL,folder: URL) async throws {
+        let composition = AVMutableComposition()
+        for (kind,url) in [(AVMediaType.video,movie),(.audio,audio)] {
+            let asset = AVURLAsset(url:url)
+            guard let track = try await asset.loadTracks(withMediaType:kind).first,
+                  let target = composition.addMutableTrack(withMediaType:kind,preferredTrackID:kCMPersistentTrackID_Invalid)
+                else { throw JTError.missing }
+            let range = try await track.load(.timeRange)
+            try target.insertTimeRange(range,of:track,at:.zero)
+        }
+        let output = folder.appendingPathComponent("source.mp4")
+        guard let session = AVAssetExportSession(asset:composition,presetName:AVAssetExportPresetPassthrough)
+            else { throw JTError.unavailable }
+        session.outputURL = output
+        session.outputFileType = .mp4
+        await withCheckedContinuation { (done: CheckedContinuation<Void,Never>) in
+            session.exportAsynchronously { done.resume() }
+        }
+        guard session.status == .completed else { throw session.error ?? JTError.invalid }
+        let expected = MediaFiles.VideoCheck(duration:1,requiresAudio:true)
+        let original = try await MediaFiles.render(output,size:.source,audio:false,check:expected) { _ in }
+        let encoded = try await MediaFiles.render(output,size:.hd720,audio:false,check:expected) { _ in }
+        guard original == output && encoded != original else { throw JTError.invalid }
+    }
+
     private static func movie(at url: URL,width: Int,height: Int) async throws {
         let writer = try AVAssetWriter(outputURL:url,fileType:.mp4)
         let input = AVAssetWriterInput(mediaType:.video,outputSettings:[
@@ -220,6 +267,9 @@ enum ExportChecks {
             } catch TransferError.itemChanged {}
             try await MediaFiles.addToPhotos(album,video:false,stillCurrent:{ true })
         }
+        let voice = root.appendingPathComponent("track.caf")
+        try silence(at:voice)
+        let audio = try await MediaFiles.render(voice,size:.source,audio:true) { _ in }
         for (w,h) in [(900,1600),(1600,900)] {
             let folder = root.appendingPathComponent(String(w),isDirectory:true)
             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
@@ -255,14 +305,16 @@ enum ExportChecks {
                 _ = try await MediaFiles.render(file,size:.source,audio:true) { _ in }
                 throw JTError.invalid
             } catch TransferError.missingTrack {}
+            if w < h {
+                let combined = root.appendingPathComponent("combined",isDirectory:true)
+                try FileManager.default.createDirectory(at:combined,withIntermediateDirectories:true)
+                try await withAudio(movie:file,audio:audio,folder:combined)
+            }
             if writePhotos {
                 let ready = try await MediaFiles.nameExports([w < h ? smaller:original])
                 try await MediaFiles.addToPhotos(ready,video:true,stillCurrent:{ true })
             }
         }
-        let source = root.appendingPathComponent("silence.caf")
-        try silence(at:source)
-        let audio = try await MediaFiles.render(source,size:.source,audio:true) { _ in }
         let clip = AVURLAsset(url:audio)
         guard audio.pathExtension == "m4a", try await !clip.loadTracks(withMediaType:.audio).isEmpty,
               try await clip.loadTracks(withMediaType:.video).isEmpty else { throw JTError.invalid }

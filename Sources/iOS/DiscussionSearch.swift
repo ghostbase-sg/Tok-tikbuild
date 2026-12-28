@@ -40,6 +40,19 @@ enum DisplayComment {
 /// beyond the open panel, and no replaying index paths after row reuse.
 @MainActor
 final class DiscussionSearch: NSObject, UITextFieldDelegate {
+    private final class QueryField: UISearchTextField {
+        var close: (() -> Void)?
+        override func accessibilityPerformEscape() -> Bool {
+            guard let close else { return super.accessibilityPerformEscape() }
+            close()
+            return true
+        }
+        override var keyCommands: [UIKeyCommand]? {
+            (super.keyCommands ?? []) + [UIKeyCommand(input:UIKeyCommand.inputEscape,modifierFlags:[],action:#selector(escape))]
+        }
+        @objc private func escape() { close?() }
+    }
+
     // A row can return to the reuse pool before its highlight fades. Hide the
     // decoration immediately on detach, even in search-only configurations
     // where no general comment-cell callbacks are installed.
@@ -81,7 +94,7 @@ final class DiscussionSearch: NSObject, UITextFieldDelegate {
     private var found: [Result] = []
     private var index = -1
     private var term = ""
-    private let field = UISearchTextField()
+    private let field = QueryField()
     private let tools = PanelView()
     private let count = Badge()
     private let previous = Control(type:.system)
@@ -125,25 +138,26 @@ final class DiscussionSearch: NSObject, UITextFieldDelegate {
         tools.backgroundColor = .systemBackground
         tools.autoresizingMask = [.flexibleWidth,.flexibleBottomMargin]
         tools.accessibilityViewIsModal = false
-        let accent = UIColor(Model.shared.config.tint)
+        let accent = UIColor(Model.shared.config.readableTint)
         field.font = TypeScale.text(15)
         field.tintColor = accent
         field.accessibilityLabel = tr("Текст или автор","Comment or creator")
-        field.placeholder = tr("Текст или автор","Text or creator")
-        field.clearButtonMode = .whileEditing
+        field.placeholder = width < 350 ? tr("Поиск","Search"):tr("Текст или автор","Text or creator")
+        field.clearButtonMode = .always
         field.autocorrectionType = .no
         field.autocapitalizationType = .none
         field.returnKeyType = .search
         field.delegate = self
+        field.close = { [weak self] in self?.dismiss() }
         field.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
         field.addTarget(self,action:#selector(changed),for:.editingChanged)
         count.font = .monospacedDigitSystemFont(ofSize:12,weight:.medium)
         count.textAlignment = .center
         count.textColor = .secondaryLabel
-        count.setContentCompressionResistancePriority(.required,for:.horizontal)
+        count.setContentCompressionResistancePriority(.defaultHigh,for:.horizontal)
         count.adjustsFontSizeToFitWidth = true
         count.minimumScaleFactor = 0.72
-        count.widthAnchor.constraint(lessThanOrEqualToConstant:62).isActive = true
+        count.widthAnchor.constraint(lessThanOrEqualToConstant:width < 350 ? 49:62).isActive = true
         let icons = [
             (previous,"chevron.up",tr("Предыдущее совпадение","Previous match"),-1),
             (next,"chevron.down",tr("Следующее совпадение","Next match"),1),
@@ -153,10 +167,15 @@ final class DiscussionSearch: NSObject, UITextFieldDelegate {
             control.tintColor = step == 0 ? .label:accent
             control.accessibilityLabel = name
             control.setImage(UIImage(systemName:symbol,withConfiguration:UIImage.SymbolConfiguration(pointSize:15,weight:.semibold)),for:.normal)
-            control.widthAnchor.constraint(equalToConstant:width < 350 ? 36:42).isActive = true
+            control.widthAnchor.constraint(equalToConstant:width < 350 ? 40:44).isActive = true
             control.heightAnchor.constraint(equalToConstant:44).isActive = true
             control.addAction(UIAction { [weak self] _ in
-                if step == 0 { self?.dismiss() } else { self?.move(step) }
+                guard let self else { return }
+                if step == 0 { self.dismiss(); return }
+                // Tapping an arrow leaves editing and makes the last rows
+                // reachable even in tables that don't inset for the keyboard.
+                self.field.resignFirstResponder()
+                self.move(step)
             },for:.touchUpInside)
         }
         let row = UIStackView(arrangedSubviews:[field,count,previous,next,close])
@@ -202,9 +221,12 @@ final class DiscussionSearch: NSObject, UITextFieldDelegate {
             tools.alpha = 0
             UIView.animate(withDuration:0.18) { self.tools.alpha = 1 }
         }
+        NotificationCenter.default.addObserver(self,selector:#selector(keyboardChanged),
+                                               name:UIResponder.keyboardDidChangeFrameNotification,object:nil)
         field.becomeFirstResponder()
     }
     private func dismiss() {
+        NotificationCenter.default.removeObserver(self,name:UIResponder.keyboardDidChangeFrameNotification,object:nil)
         scan?.cancel()
         scan = nil
         marked?.removeFromSuperview()
@@ -218,6 +240,36 @@ final class DiscussionSearch: NSObject, UITextFieldDelegate {
         index = -1
         found = []
         updateCount()
+    }
+
+    @objc private func keyboardChanged() {
+        guard let list = liveList(), let cell = marked?.superview as? UITableViewCell,
+              found.indices.contains(index), found[index].isCurrent(obj(cell,"commentModel")),
+              list.indexPath(for:cell) == found[index].path else { return }
+        reveal(cell,in:list)
+    }
+
+    // Work in the table's content coordinates. The native panel can already
+    // compensate for part or all of the keyboard, depending on its height.
+    private func reveal(_ cell: UITableViewCell,in list: UITableView) {
+        guard let container, !list.isTracking, !list.isDecelerating, !list.hasUncommittedUpdates else { return }
+        let inset = list.adjustedContentInset
+        let viewport = list.bounds.inset(by:inset)
+        let bar = tools.convert(tools.bounds,to:list)
+        let keyboard = container.convert(container.keyboardLayoutGuide.layoutFrame,to:list)
+        let top = max(viewport.minY,bar.maxY)+4
+        let bottom = (keyboard.intersects(viewport) ? min(viewport.maxY,keyboard.minY):viewport.maxY)-4
+        guard bottom-top > 30 else { return }
+        let row = cell.convert(cell.bounds,to:list)
+        guard row.minY < top || row.maxY > bottom else { return }
+        let shift = row.height >= bottom-top ? row.minY-top:row.midY-(top+bottom)/2
+        let lower = -inset.top
+        let upper = max(lower,list.contentSize.height-list.bounds.height+inset.bottom)
+        let y = min(upper,max(lower,list.contentOffset.y+shift))
+        if abs(list.contentOffset.y-y) > 0.5 {
+            list.setContentOffset(CGPoint(x:list.contentOffset.x,y:y),animated:false)
+            list.layoutIfNeeded()
+        }
     }
 
     // A reused panel can retain the same list and manager while switching
@@ -235,13 +287,14 @@ final class DiscussionSearch: NSObject, UITextFieldDelegate {
         return list
     }
     @objc private func changed() {
+        guard field.markedTextRange == nil else { return }
+        term = normal(String((field.text ?? "").prefix(180)))
+        if !term.isEmpty { search(term,delayed:true); return }
         scan?.cancel()
         marked?.removeFromSuperview()
         found = []
         index = -1
-        term = normal(String((field.text ?? "").prefix(180)))
         updateCount()
-        if !term.isEmpty { search(term,delayed:true) }
     }
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         textField.resignFirstResponder()
@@ -254,9 +307,13 @@ final class DiscussionSearch: NSObject, UITextFieldDelegate {
         return false
     }
 
-    private func search(_ query: String,delayed: Bool) {
+    private func search(_ query: String,delayed: Bool,retries: Int = 2) {
         scan?.cancel()
+        marked?.removeFromSuperview()
+        found = []
+        index = -1
         count.text = "…"
+        count.accessibilityLabel = tr("Поиск по комментариям","Searching comments")
         count.isHidden = false
         previous.isEnabled = false
         next.isEnabled = false
@@ -269,22 +326,26 @@ final class DiscussionSearch: NSObject, UITextFieldDelegate {
             }
             guard !Task.isCancelled, self.term == query else { return }
             guard self.liveList() === list else { self.dismiss(); return }
-            guard !list.hasUncommittedUpdates else { self.finishIfCurrent(query); return }
+            guard !list.hasUncommittedUpdates else { self.refresh(query,retries:retries); return }
             let manager = obj(self.owner,"listManager")
             var results = [Result]()
             var visits = 0
             if let manager, matches(manager,"AWECommentListManager") {
                 let sections = list.numberOfSections
                 for section in 0..<sections {
-                    guard section < list.numberOfSections, !list.hasUncommittedUpdates else { break }
+                    guard sections == list.numberOfSections, !list.hasUncommittedUpdates else {
+                        self.refresh(query,retries:retries)
+                        return
+                    }
                     let rows = list.numberOfRows(inSection:section)
                     for row in 0..<rows {
                         if visits % 28 == 0 {
                             await Task.yield()
                             guard !Task.isCancelled, self.term == query else { return }
                             guard self.liveList() === list else { self.dismiss(); return }
-                            guard obj(self.owner,"listManager") === manager else {
-                                self.finishIfCurrent(query)
+                            guard obj(self.owner,"listManager") === manager, !list.hasUncommittedUpdates,
+                                  sections == list.numberOfSections, rows == list.numberOfRows(inSection:section) else {
+                                self.refresh(query,retries:retries)
                                 return
                             }
                         }
@@ -306,13 +367,26 @@ final class DiscussionSearch: NSObject, UITextFieldDelegate {
             guard !Task.isCancelled, self.term == query, self.tools.displayed else { return }
             self.found = results
             self.index = -1
-            self.updateCount()
-            if !results.isEmpty { self.move(1) }
-            else { UIAccessibility.post(notification:.announcement,argument:tr("Не найдено","No matches")) }
+            if !results.isEmpty { self.move(1,retries:retries) }
+            else {
+                self.updateCount()
+                UIAccessibility.post(notification:.announcement,argument:tr("Не найдено","No matches"))
+            }
         }
     }
-    private func finishIfCurrent(_ query: String) {
-        if !Task.isCancelled && term == query { updateCount() }
+    // Expanded replies can shift every following row. Never present a
+    // partial scan as a result count or silently highlight another comment.
+    private func refresh(_ query: String,retries: Int) {
+        guard !Task.isCancelled, term == query, !query.isEmpty, tools.displayed else { return }
+        if retries > 0 { search(query,delayed:true,retries:retries-1); return }
+        marked?.removeFromSuperview()
+        found = []
+        index = -1
+        updateCount()
+        count.text = "–"
+        let hint = tr("Комментарии обновляются. Повторите поиск.","Comments are updating. Search again.")
+        count.accessibilityLabel = hint
+        Notice.show(hint,in:container)
     }
     private func valid(_ path: IndexPath,in list: UITableView) -> Bool {
         path.count == 2 && !list.hasUncommittedUpdates && path.section >= 0 && path.section < list.numberOfSections &&
@@ -326,9 +400,11 @@ final class DiscussionSearch: NSObject, UITextFieldDelegate {
         previous.isEnabled = !found.isEmpty
         next.isEnabled = !found.isEmpty
     }
-    private func move(_ step: Int) {
+    private func move(_ step: Int,retries: Int = 2) {
         guard let list = liveList() else { dismiss(); return }
-        guard !found.isEmpty, !list.hasUncommittedUpdates else { return }
+        guard !found.isEmpty else { return }
+        let query = term
+        guard !list.hasUncommittedUpdates else { refresh(query,retries:retries); return }
         let selected = (index+step+found.count) % found.count
         let result = found[selected]
         var path = result.path
@@ -345,27 +421,33 @@ final class DiscussionSearch: NSObject, UITextFieldDelegate {
             path = moved
             current = at(path)
         }
-        guard result.isCurrent(current), let current, DisplayComment.matchesQuery(current,term) else {
-            // Data can be refreshed between taps by sorting or deleting a row.
-            if index >= 0 { changed() } else { found.remove(at:selected); updateCount() }
+        guard result.isCurrent(current), let current, DisplayComment.matchesQuery(current,query),
+              valid(path,in:list) else {
+            refresh(query,retries:retries)
             return
         }
-        found[selected] = Result(path,current)
+        marked?.removeFromSuperview()
+        if list.indexPathsForVisibleRows?.contains(path) != true {
+            list.scrollToRow(at:path,at:.middle,animated:false)
+            list.layoutIfNeeded()
+        }
+        guard liveList() === list, valid(path,in:list), let cell = list.cellForRow(at:path),
+              result.isCurrent(obj(cell,"commentModel")) else { refresh(query,retries:retries); return }
+        reveal(cell,in:list)
+        guard query == term, found.indices.contains(selected), list.indexPath(for:cell) == path,
+              let item = obj(cell,"commentModel"), result.isCurrent(item), DisplayComment.matchesQuery(item,query)
+        else { refresh(query,retries:retries); return }
+        found[selected] = Result(path,item)
         index = selected
         updateCount()
-        marked?.removeFromSuperview()
-        list.scrollToRow(at:path,at:.middle,animated:false)
-        list.layoutIfNeeded()
-        guard liveList() === list, let cell = list.cellForRow(at:path),
-              let item = obj(cell,"commentModel"), result.isCurrent(item) else { return }
         let highlight = Highlight(frame:cell.bounds)
         highlight.comment = item
         highlight.isUserInteractionEnabled = false
-        highlight.backgroundColor = UIColor(Model.shared.config.tint).withAlphaComponent(0.20)
+        highlight.backgroundColor = UIColor(Model.shared.config.readableTint).withAlphaComponent(0.18)
         highlight.autoresizingMask = [.flexibleWidth,.flexibleHeight]
         cell.addSubview(highlight)
         marked = highlight
-        UIView.animate(withDuration:UIAccessibility.isReduceMotionEnabled ? 0.1:1.1,delay:0.15,options:[.allowUserInteraction],animations:{ highlight.alpha = 0 }) { _ in
+        UIView.animate(withDuration:UIAccessibility.isReduceMotionEnabled ? 0.1:0.8,delay:0.75,options:[.allowUserInteraction],animations:{ highlight.alpha = 0 }) { _ in
             highlight.removeFromSuperview()
         }
         UIAccessibility.post(notification:.announcement,argument:count.accessibilityLabel)

@@ -78,15 +78,6 @@ extension Settings {
         !self[.words].isEmpty || !self[.tags].isEmpty || !self[.authors].isEmpty ||
         (minSeconds ?? 0) > 0 || (maxSeconds ?? 0) > 0
     }
-    var changesFeed: Bool {
-        filtersFeed || customHeader || wantsPlayer || hasPostMenu || wantsOverlays ||
-            !enabled.isDisjoint(with:[.noRefresh,.date,.region])
-    }
-    // Some actions need a reference to the current post without decorating
-    // every video. Disabling double-tap only needs the gesture callback.
-    var tracksCurrentPost: Bool {
-        changesFeed || !enabled.isDisjoint(with:[.noShift,.likeVideo,.favorite,.repost])
-    }
     var customHeader: Bool {
         self[.hideSearch] || self[.hideTako] || self[.hideLive] || !self[.topTabs].isEmpty || self[.oled]
     }

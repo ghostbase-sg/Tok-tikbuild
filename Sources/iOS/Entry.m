@@ -420,6 +420,7 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("AWEUserWorkCollectionViewCell","setModel:","cover");
     VIEW("AWEUserWorkCollectionViewCell","prepareForReuse","retire.cover");
     VIEW("AWEIMMessageBaseViewController","setConversation:","chat");
+    VIEW("AWEIMMessageBaseViewController","conversationDidUpdate","chat");
     VIEW("AWEIMMessageBaseViewController","viewWillAppear:","chat");
     VIEW("AWEIMMessageBaseViewController","viewDidAppear:","chat");
     VIEW("AWEIMMessageBaseCellView","updateCellViewModel:","message");

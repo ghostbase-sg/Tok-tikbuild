@@ -4,9 +4,9 @@ iOS 15+ · arm64 · TikTok 48.3.0 (483034) · RU / EN
 
 ## Начало работы
 
-Откройте **Профиль → ☰ → Настройки и конфиденциальность → JerkTok**. На новой установке функции выключены. Настройки Build 4 читаются автоматически. Используйте поиск на главном экране или закрепите до пяти переключателей кнопкой с булавкой.
+Откройте **Профиль → ☰ → Настройки и конфиденциальность → JerkTok**. Сохранение видео доступно сразу. Настройки Build 4 переносятся автоматически. Используйте поиск на главном экране или закрепите до пяти переключателей кнопкой с булавкой.
 
-- **Загрузки → Включить быструю загрузку** добавляет на публикацию стрелку. Нажмите её для сохранения разрешённой копии без водяного знака. Удерживайте для других вариантов. Если загрузки уже включены, выберите «Только без водяного знака» и «Сохранять одним нажатием». При отсутствии такой копии строгий режим ничего не подменяет.
+- **Сохранить видео** можно одним нажатием на стрелку в ленте, когда доступна разрешённая копия без водяного знака. Удерживайте стрелку для разового выбора качества. В разделе «Загрузки» настройте качество по умолчанию, место сохранения и положение кнопки.
 - **Исходный размер** выбирает лучшее доступное разрешение и битрейт без перекодирования. JerkTok получает файл напрямую с серверов TikTok и проверяет его до сохранения. Ссылки не передаются сторонним загрузчикам. Надписи, добавленные при монтаже, остаются в кадре.
 - **Оформление** позволяет скрыть «Профиль». Чтобы снова открыть JerkTok, коснитесь нижней панели двумя пальцами.
 - **Ghost Mode** использует видимые переключатели TikTok. Выберите пункты и откройте указанные разделы. Статус показывает последнюю проверку интерфейса. Выход из режима сохраняет выбор и оставляет настройки аккаунта как есть. Отдельных переключателей для историй, репостов, ленты друзей, набора текста и персональных исключений в этом режиме нет.
@@ -15,9 +15,9 @@ iOS 15+ · arm64 · TikTok 48.3.0 (483034) · RU / EN
 
 ## Getting started
 
-Open **Profile → ☰ → Settings and privacy → JerkTok**. Features start off on a fresh install. Build 4 preferences carry over. Search in either language or use the pin button to keep up to five switches on the main screen.
+Open **Profile → ☰ → Settings and privacy → JerkTok**. Saving videos is built in. Build 4 preferences carry over. Search in either language or use the pin button to keep up to five switches on the main screen.
 
-- **Downloads → Enable one-tap save** adds an arrow to posts. Tap it to save a permitted watermark-free copy. Touch and hold for more options. If downloads are already enabled, choose “No watermark only” and “One-tap save”. The strict option never substitutes a standard copy.
+- **Save video** with one tap on the arrow in the feed when a permitted watermark-free copy is available. Touch and hold the arrow to pick the quality for a single download. Set your default quality, destination and button position under Downloads.
 - **Original size** prefers the highest available resolution and bitrate without re-encoding. JerkTok downloads directly from TikTok and checks the file before saving. Links are never sent to third-party downloaders. Marks added during editing stay in the picture.
 - If you hide Profile under **Appearance**, a two-finger tap on the tab bar opens JerkTok.
 - **Ghost Mode** works with visible TikTok switches. Select which ones to turn off and open the listed pages. Status reflects the last observed switch state. Turning off Ghost Mode keeps your choices and leaves the account settings as they are. This mode does not cover Stories, reposts, Friends feed views, typing or per-person exceptions.

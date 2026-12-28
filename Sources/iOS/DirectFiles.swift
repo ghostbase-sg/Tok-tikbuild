@@ -126,20 +126,18 @@ extension Media {
         return Files(options:options,policy:policy,duration:duration)
     }
 
-    static func saveDirect(_ post: NSObject,in view: UIView,size: VideoSize,stillCurrent: @escaping Validity,
-                           prepared: Files? = nil) {
-        guard stillCurrent(), Model.shared.config[.saveMedia], let video = obj(post,"video") else { return }
+    static func saveDirect(_ post: NSObject,in view: UIView,size: VideoSize,stillCurrent: @escaping Validity) {
+        guard stillCurrent(), let video = obj(post,"video") else { return }
         let allowed = permission(post)
         guard allowed.clean else { Notice.show(noClean,in:view); return }
-        let files = prepared ?? directFiles(post,permission:allowed)
+        let files = directFiles(post,permission:allowed)
         let selected = files.ordered(size)
         guard !selected.isEmpty else { Notice.show(noClean,in:view); return }
         let valid: Validity = { [weak post,weak video] in
-            guard let post, let video, stillCurrent(), Model.shared.config[.saveMedia],
+            guard let post, let video, stillCurrent(),
                   obj(post,"video") === video else { return false }
             return permission(post).clean
         }
-        Transfer.start(selected.map(\.file),from:view,size:size,clean:true,stillCurrent:valid,
-                       expectedDuration:files.duration)
+        Transfer.saveVideo(selected,from:view,size:size,stillCurrent:valid,expectedDuration:files.duration)
     }
 }

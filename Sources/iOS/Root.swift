@@ -205,8 +205,7 @@ private struct FeatureTile: View {
             if c.wantsPrivacy.isEmpty { return tr("Выберите пункты","Choose options") }
             return tr("Выбрано — \(c.wantsPrivacy.count) из 4","\(c.wantsPrivacy.count) of 4 selected")
         }
-        guard c.hasMedia else { return tr("Видео, фото, звук","Video, photos, audio") }
-        return c.downloadDestination.title
+        return tr("Без водяного знака","No watermark")
     }
     var body: some View {
         NavigationLink { PanelScreen(panel:panel) } label: {

@@ -118,6 +118,8 @@ private final class ProgressSlider: UIControl, JTDecoration {
     private var position: Double = 0
     private var target: Double?
     private var startPoint: CGPoint = .zero
+    private var grabbedThumb = false
+    private var dragging = false
 
     init(player: AVPlayer?,native: NSObject?,owner: NSObject,post: NSObject,allowDrag: Bool) {
         seekCapable = allowDrag
@@ -195,6 +197,8 @@ private final class ProgressSlider: UIControl, JTDecoration {
         timer?.invalidate()
         timer = nil
         target = nil
+        grabbedThumb = false
+        dragging = false
         time.isHidden = true
         isHidden = true
     }
@@ -298,15 +302,24 @@ private final class ProgressSlider: UIControl, JTDecoration {
         return abs(p.y-bounds.midY) <= (nearThumb ? 22:12) && p.x >= -6 && p.x <= bounds.width+6
     }
     override func beginTracking(_ touch: UITouch,with event: UIEvent?) -> Bool {
-        guard duration > 0, let post, canSeek(post), obj(owner,"model") === post else { return false }
+        guard duration > 0, bounds.width > 0, let post, canSeek(post), obj(owner,"model") === post else { return false }
         startPoint = touch.location(in:self)
+        // The finger can land anywhere in the enlarged thumb target. Keep the
+        // current timestamp under the thumb until the user actually drags.
+        let delta = startPoint.x-bounds.width*CGFloat(position/duration)
+        grabbedThumb = abs(delta) <= 22
+        dragging = false
         preview(startPoint)
         return true
+    }
+    private func verticalSwipe(_ point: CGPoint) -> Bool {
+        let dx = abs(point.x-startPoint.x), dy = abs(point.y-startPoint.y)
+        return !dragging && dy > 9 && dy > dx*1.25
     }
     override func continueTracking(_ touch: UITouch,with event: UIEvent?) -> Bool {
         guard let post, canSeek(post) else { cancelTracking(with:event); return false }
         let p = touch.location(in:self)
-        if abs(p.y-startPoint.y) > 42 && abs(p.x-startPoint.x) < 14 {
+        if verticalSwipe(p) {
             cancelTracking(with:event)
             return false
         }
@@ -314,19 +327,38 @@ private final class ProgressSlider: UIControl, JTDecoration {
         return true
     }
     private func preview(_ point: CGPoint) {
-        target = duration*min(1,max(0,Double(point.x/max(1,bounds.width))))
+        let dx = point.x-startPoint.x
+        if abs(dx) >= 5 && abs(dx) >= abs(point.y-startPoint.y) { dragging = true }
+        if !grabbedThumb {
+            target = duration*min(1,max(0,Double(point.x/max(1,bounds.width))))
+        } else if !dragging { target = position }
+        else {
+            // Map the remaining rail on either side of the finger to the
+            // remaining duration. Both ends are reachable without a jump.
+            let span = dx >= 0 ? bounds.width-startPoint.x:startPoint.x
+            let fraction = min(1,Double(abs(dx)/max(1,span)))
+            target = position + (dx >= 0 ? duration-position : -position)*fraction
+        }
         setNeedsLayout()
     }
     override func cancelTracking(with event: UIEvent?) {
         super.cancelTracking(with:event)
+        clearPreview()
+    }
+    private func clearPreview() {
         target = nil
+        grabbedThumb = false
+        dragging = false
         setNeedsLayout()
     }
     override func endTracking(_ touch: UITouch?,with event: UIEvent?) {
         super.endTracking(touch,with:event)
-        if let target { seek(to:target) }
-        target = nil
-        setNeedsLayout()
+        defer { clearPreview() }
+        guard let touch, target != nil, window != nil, UIApplication.shared.applicationState == .active else { return }
+        let point = touch.location(in:self)
+        guard !verticalSwipe(point) else { return }
+        preview(point)
+        if let target, !grabbedThumb || dragging { seek(to:target) }
     }
     override func accessibilityIncrement() { seek(to:position+min(5,duration/10)) }
     override func accessibilityDecrement() { seek(to:position-min(5,duration/10)) }
@@ -491,19 +523,31 @@ extension Effect {
     }
     private func pipButton(in root: UIView) -> Control {
         let button = Control(type:.custom)
-        let c = Model.shared.config
-        let left = c[.toolsOnLeft]
-        let top = root.safeAreaInsets.top+55
-        let limit = max(top,root.bounds.height - root.safeAreaInsets.bottom - 155)
-        let offset = c.hasPostMenu ? CGFloat(c.toolPosition ?? 0)*(limit-top)+48:0
-        button.frame = CGRect(x:left ? 10:max(0,root.bounds.width-54),y:top+offset,width:44,height:44)
-        button.autoresizingMask = left ? .flexibleRightMargin:.flexibleLeftMargin
+        let tools = root.subviews.first { $0.accessibilityIdentifier == "sg.ghostbase.jerktok.postTools" && !$0.isHidden }
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.accessibilityIdentifier = "sg.ghostbase.jerktok.pip"
         button.backgroundColor = UIColor.black.withAlphaComponent(0.45)
         button.layer.cornerRadius = 22
+        button.layer.borderWidth = 1/max(1,root.traitCollection.displayScale)
+        button.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         button.tintColor = .white
         button.accessibilityLabel = tr("Картинка в картинке","Picture in Picture")
-        button.setImage(UIImage(systemName:"pip.enter"),for:.normal)
+        button.setImage(UIImage(systemName:"pip.enter",withConfiguration:
+            UIImage.SymbolConfiguration(pointSize:19,weight:.semibold)),for:.normal)
+        guard let tools else {
+            placeTools(button,in:root,left:Model.shared.config[.toolsOnLeft],position:0)
+            return button
+        }
         install(button,in:root)
+        let x = button.centerXAnchor.constraint(equalTo:tools.centerXAnchor)
+        let y = button.topAnchor.constraint(equalTo:tools.bottomAnchor,constant:6)
+        // Keep the pair together on rotation, allowing a very short panel
+        // to move the group above the home indicator.
+        y.priority = .init(900)
+        let bottom = button.bottomAnchor.constraint(lessThanOrEqualTo:root.safeAreaLayoutGuide.bottomAnchor,constant:-6)
+        bottom.priority = .init(990)
+        NSLayoutConstraint.activate([x,y,bottom,button.widthAnchor.constraint(equalToConstant:44),
+                                     button.heightAnchor.constraint(equalToConstant:44)])
         return button
     }
     private func systemPiP(_ component: NSObject,in root: UIView,post: NSObject) {

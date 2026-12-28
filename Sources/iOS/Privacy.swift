@@ -7,6 +7,7 @@ final class Privacy: NSObject, ObservableObject {
     static let shared = Privacy()
     @Published private(set) var marks: [Flag:Status] = [:]
     private var lastAttempt: [PrivacyControl:TimeInterval] = [:]
+    private var retries: [PrivacyControl:Int] = [:]
     private var previous: [Flag] = []
     private var generation = 0
     private struct Navigation {
@@ -32,6 +33,7 @@ final class Privacy: NSObject, ObservableObject {
     }
     @objc private func interrupted() {
         generation &+= 1
+        retries.removeAll()
         navigation = nil
         if marks.values.contains(.busy) { marks = marks.mapValues { $0 == .busy ? .pending:$0 } }
     }
@@ -48,6 +50,7 @@ final class Privacy: NSObject, ObservableObject {
         navigation = nil
         if !marks.isEmpty { marks = [:] }
         lastAttempt = [:]
+        retries.removeAll()
     }
     private func record(_ key: PrivacyControl,_ value: Status) {
         var next = marks
@@ -72,7 +75,8 @@ final class Privacy: NSObject, ObservableObject {
             guard control.isUserInteractionEnabled, control.displayed, let window = control.window, window.isKeyWindow,
                   let target = window.hitTest(control.convert(CGPoint(x:control.bounds.midX,y:control.bounds.midY),to:window),with:nil),
                   target === control || target.isDescendant(of:control), !loading else { return false }
-            if let list = control.ancestor(UIScrollView.self), list.isDragging || list.isDecelerating { return false }
+            if (control as? UIControl)?.isTracking == true { return false }
+            if let list = control.ancestor(UIScrollView.self), list.isTracking || list.isDragging || list.isDecelerating { return false }
             return number(control,"isEnabled")?.boolValue != false &&
             number(model,"enabled")?.boolValue != false &&
             number(model,"isEnable")?.boolValue != false &&
@@ -124,8 +128,16 @@ final class Privacy: NSObject, ObservableObject {
               let row = Row(cell), !Set(row.key.required).isDisjoint(with:c.wantsPrivacy) else { return }
         let key = row.key
         let state = row.state
-        if state == false, !row.loading { record(key,.off); return }
-        guard key.requested(in:c) else { record(key,.combined); return }
+        if state == false, !row.loading {
+            retries[key,default:0] &+= 1
+            record(key,.off)
+            return
+        }
+        guard key.requested(in:c) else {
+            retries[key,default:0] &+= 1
+            record(key,.combined)
+            return
+        }
         guard state == true, row.available else {
             if attempt < 3 {
                 if row.loading { record(key,.busy) }
@@ -136,6 +148,7 @@ final class Privacy: NSObject, ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime
         if let prior = lastAttempt[key], now-prior < 20 {
             if now-prior > 1 { record(key,.on) }
+            else if attempt == 0 { retry(cell,row:row,attempt:1,delay:1.45-(now-prior)) }
             return
         }
         lastAttempt[key] = now
@@ -155,8 +168,12 @@ final class Privacy: NSObject, ObservableObject {
     private func retry(_ cell: UIView,row: Row,attempt: Int,delay: Double) {
         let revision = generation
         let key = row.key
+        // The page and the cell both report display. A delayed check from a
+        // recycled cell must not update a newer switch or reset its status.
+        retries[key,default:0] &+= 1
+        let visit = retries[key]
         DispatchQueue.main.asyncAfter(deadline:.now()+delay) { [weak cell,weak model = row.model,weak control = row.control,weak window = cell.window] in
-            guard self.generation == revision else { return }
+            guard self.generation == revision, self.retries[key] == visit else { return }
             guard let cell, let model, let control, let window, cell.window === window,
                   UIApplication.shared.applicationState == .active,
                   let current = Row(cell), current.control === control, current.model === model, current.key == key else {
@@ -224,9 +241,19 @@ final class Privacy: NSObject, ObservableObject {
             }
         }
         let labels = Set(titles.values)
-        if !labels.isDisjoint(with:PrivacyControl.viewers.sections) { shared.separatePages = false }
-        else if !labels.isDisjoint(with:PrivacyControl.profiles.sections) &&
-                !labels.isDisjoint(with:PrivacyControl.posts.sections) { shared.separatePages = true }
+        let combined = !labels.isDisjoint(with:PrivacyControl.viewers.sections)
+        let split = !combined && !labels.isDisjoint(with:PrivacyControl.profiles.sections)
+            && !labels.isDisjoint(with:PrivacyControl.posts.sections)
+        if combined || split { shared.separatePages = split }
+        func target(_ key: PrivacyControl) -> IndexPath? {
+            // The first tap on “Viewers” can reveal an older two-page layout.
+            // Follow one selected destination only, never jump a second time.
+            if split && key == .viewers {
+                let first: PrivacyControl = shared.marks[.profiles] == .off && shared.marks[.posts] != .off ? .posts:.profiles
+                return first.destination(in:titles,includeParent:false)
+            }
+            return key.destination(in:titles,includeParent:false)
+        }
         guard let request, ProcessInfo.processInfo.systemUptime-request.started < 5,
               request.destination.requested(in:Model.shared.config), let prior = request.from,
               Host.instance.settingsController === prior,
@@ -235,7 +262,7 @@ final class Privacy: NSObject, ObservableObject {
               let window = request.window, window.isKeyWindow, list.window === window,
               list.displayed, !list.isTracking, !list.isDecelerating,
               UIApplication.shared.applicationState == .active,
-              let path = request.destination.destination(in:titles,includeParent:false),
+              let path = target(request.destination),
               let model = models[path], !yes(model,"grayOut"),
               number(model,"userInteractionEnabled")?.boolValue != false else { return }
         list.scrollToRow(at:path,at:.middle,animated:false)

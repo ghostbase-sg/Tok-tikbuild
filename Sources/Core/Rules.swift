@@ -3,20 +3,20 @@ import Foundation
 enum JTError: Error { case invalid, tooLarge, missing, unavailable }
 enum Flag: String, CaseIterable, Codable {
     case ghost, profiles, posts, active, read
-    case keepText, markRead, exactTime, lockChats, saveMedia, saveAudio, saveImages, date, region, links, pip, copyText, searchComments, blockMedia, noShift
+    case keepText, markRead, exactTime, lockChats, saveAudio, saveImages, date, region, links, pip, copyText, searchComments, blockMedia, noShift
     case ads, live, shop, ai, accounts, reposts, noRefresh, noDouble
     case likeVideo, likeComment, follow, unfollow, repost, comment, send, favorite
     case background, progress, remember, expand, stopStories, profileStats
     case dock, glass, centered, noTitles, oled, hideTako, hideSearch, hideLive
     case likes, comments, saves, shares, author, description, music
     case likeCount, commentCount, saveCount, shareCount
-    case quickSave, toolsOnLeft, copyCaption, filterShortcuts, focusMode, speedMenu
+    case toolsOnLeft, copyCaption, filterShortcuts, focusMode, speedMenu
     case holdFiltered, exactWords, voiceNotes, commentAuthors, commentTime
     case tabIndicator, tabHaptics, hideDisc, hideFollow, hideAvatar, hideRepost, hideLocation
     // Dependent switches need their parent and explanatory text. A backup
     // must not be able to consume a quick-access slot with an invisible row.
     var canPin: Bool {
-        ![Flag.profiles,.posts,.read,.active,.glass,.centered,.noTitles,.tabIndicator,.tabHaptics,.quickSave,.toolsOnLeft].contains(self)
+        ![Flag.profiles,.posts,.read,.active,.glass,.centered,.noTitles,.tabIndicator,.tabHaptics,.toolsOnLeft].contains(self)
     }
 }
 enum Group: String, CaseIterable {
@@ -28,7 +28,6 @@ enum TabIcons: String, Codable, CaseIterable { case original, outline, solid }
 enum LocaleChoice: String, Codable, CaseIterable { case auto, ru, en }
 enum Tint: String, Codable, CaseIterable { case rose, blue, mint, violet, amber }
 enum SaveTo: String, Codable, CaseIterable { case photos, files, share }
-enum VideoCopy: String, Codable, CaseIterable { case best, clean, standard }
 enum VideoSize: String, Codable, CaseIterable { case source, hd1080, hd720 }
 
 struct Settings: Codable, Equatable {
@@ -45,7 +44,6 @@ struct Settings: Codable, Equatable {
     var speed = 1.0
     // Absent keys keep the behaviour of an existing installation or a v1 backup.
     var saveTo: SaveTo?
-    var videoCopy: VideoCopy?
     var videoSize: VideoSize?
     var minSeconds: Int?
     var maxSeconds: Int?
@@ -74,7 +72,26 @@ struct Settings: Codable, Equatable {
     var wantsPrivacy: [Flag] { self[.ghost] ? [.profiles,.posts,.active,.read].filter { self[$0] } : [] }
     static func decode(_ data: Data) throws -> Settings {
         guard data.count <= 1_048_576 else { throw JTError.tooLarge }
-        let s = try JSONDecoder().decode(Self.self, from: data)
+        let decoder = JSONDecoder()
+        let s: Self
+        do {
+            s = try decoder.decode(Self.self,from:data)
+        } catch {
+            // Only retire the two switches that became built in. Preserve
+            // the rest of a Build 4 configuration and reject unknown flags.
+            guard var object = try JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw error }
+            let retired: Set<String> = ["saveMedia","quickSave"]
+            var migrated = false
+            for name in ["enabled","pinned"] {
+                guard let flags = object[name] as? [String], !retired.isDisjoint(with:flags) else { continue }
+                let keep = flags.filter { !retired.contains($0) }
+                if keep.isEmpty && name == "pinned" { object.removeValue(forKey:name) }
+                else { object[name] = keep }
+                migrated = true
+            }
+            guard migrated else { throw error }
+            s = try decoder.decode(Self.self,from:JSONSerialization.data(withJSONObject:object))
+        }
         guard s.schema == 1, (0.25...3).contains(s.speed),
               (0.15...1).contains(s.opacity), (0...0.5).contains(s.myRadius),
               (0...0.5).contains(s.otherRadius),

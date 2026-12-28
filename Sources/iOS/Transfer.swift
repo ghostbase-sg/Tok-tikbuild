@@ -593,19 +593,24 @@ enum Transfer {
         })
     }
 
-    static func start(_ files: [MediaSource],from view: UIView,size: VideoSize = .source,
-                      audio: Bool = false,clean: Bool? = nil,destination: SaveTo? = nil,
-                      stillCurrent: Media.Validity? = nil,expectedDuration: Double? = nil) {
+    static func saveVideo(_ options: [DirectVideo],from view: UIView,size: VideoSize,
+                          stillCurrent: @escaping Media.Validity,expectedDuration: Double?) {
+        guard !options.isEmpty, stillCurrent() else { return }
+        let label = tr("Сохраняем видео","Saving video")
+        run(from:view,kind:.video,audio:false,destination:nil,title:label,stillCurrent:stillCurrent) { folder,note in
+            let file = try await cleanVideo(options.map(\.file),into:folder,size:size,note:note,label:label,
+                                            stillCurrent:stillCurrent,expectedDuration:expectedDuration)
+            return [file]
+        }
+    }
+
+    static func start(_ files: [MediaSource],from view: UIView,audio: Bool = false,destination: SaveTo? = nil,
+                      stillCurrent: Media.Validity? = nil) {
         guard let kind = files.first?.kind, files.count <= 100,
+              kind == .video ? (audio && files.count == 1):!audio,
               files.allSatisfy({ $0.kind == kind }) else { return }
-        let copy = clean.map { $0 ? tr("Без водяного знака","No watermark"):tr("Обычная копия","Standard copy") }
-        let label = audio ? tr("Загрузка видео","Downloading video"):copy ?? tr("Сохраняем…","Saving…")
+        let label = audio ? tr("Загрузка видео","Downloading video"):tr("Сохраняем…","Saving…")
         run(from:view,kind:kind,audio:audio,destination:destination,title:label,stillCurrent:stillCurrent) { folder,note in
-            if kind == .video, clean == true, !audio {
-                let file = try await cleanVideo(files,into:folder,size:size,note:note,label:label,
-                                                stillCurrent:stillCurrent,expectedDuration:expectedDuration)
-                return [file]
-            }
             var urls = try await MediaFiles.collect(files,into:folder) { n,count,bytes,expected in
                 guard mayUpdate(note,stillCurrent) else { return }
                 if count > 1 {
@@ -615,10 +620,10 @@ enum Transfer {
             }
             guard await foreground() else { throw CancellationError() }
             guard stillCurrent?() != false else { throw TransferError.itemChanged }
-            if kind == .video, let input = urls.first {
-                let phase = audio ? tr("Извлекаем звук","Extracting audio"):tr("Готовим видео","Preparing video")
-                if audio || size != .source { note.update(phase) }
-                urls = [try await MediaFiles.render(input,size:size,audio:audio) { progress in
+            if audio, let input = urls.first {
+                let phase = tr("Извлекаем звук","Extracting audio")
+                note.update(phase)
+                urls = [try await MediaFiles.render(input,size:.source,audio:true) { progress in
                     guard mayUpdate(note,stillCurrent), progress.isFinite, (0...1).contains(progress) else { return }
                     note.update(phase+" · \(Int(progress*100))%",fraction:progress)
                 }]

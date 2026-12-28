@@ -46,6 +46,7 @@ extension Effect {
         }
         guard let post, identity != nil else { return }
         if config.customHeader { header(view) }
+        let menu = postTools(view,post:post)
         if !focus && (config[.date] || config[.region]), !yes(post,"isLive") {
             var parts: [String] = []
             if config[.date], let value = number(post,"createTime")?.doubleValue, value.isFinite, value > 0 {
@@ -57,12 +58,11 @@ extension Effect {
             }
             if !parts.isEmpty {
                 let label = stamp(parts.joined(separator:" · "),in:view)
-                let offset = config.hasPostMenu && config[.toolsOnLeft] ? 62.0:14.0
+                let offset = menu && config[.toolsOnLeft] ? 62.0:14.0
                 label.frame.origin = CGPoint(x:offset,y:view.safeAreaInsets.top+66)
                 label.frame.size.width = min(label.frame.width,max(1,view.bounds.width-offset-54))
             }
         }
-        postTools(view,post:post)
         if config.wantsPlayer {
             later(0.12) { [weak view] effect,item in
                 guard let view, view.displayed, obj(item,"model") === post else { return }

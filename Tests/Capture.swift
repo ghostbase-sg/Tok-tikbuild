@@ -151,7 +151,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                     try? fail.write(to:path,atomically:true,encoding:.utf8)
                     return
                 }
-                let report = "\(status) · settings row, RU/EN search, one-tap preference, pinned switches\n\(status) · portrait and landscape exports, no upscaling, missing audio and M4A\nSimulator Keychain · \(result)"
+                let report = "\(status) · settings row, RU/EN search, built-in saving, moved pins and private export\n\(status) · portrait and landscape exports, no upscaling, missing audio, preview rejection and M4A\nSimulator Keychain · \(result)"
                 let saved = photos ? "\nPASS · Photos add-only, ordered pair of images, original and resized video, stale post rejection":""
                 try? (report + saved).write(to:path,atomically:true,encoding:.utf8)
             }
@@ -171,21 +171,21 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         if page == .overlays { config[.likeCount] = true; config[.hideLocation] = true }
         if file == "pinned" {
             config.pinned = [.ads,.focusMode,.likeVideo]
-            config[.ads] = true; config[.saveMedia] = true; config[.focusMode] = true
+            config[.ads] = true; config[.focusMode] = true
         }
         if page == .confirm { config[.likeVideo] = true; config[.follow] = true; config[.comment] = true }
         if page == .discussion { config[.blockMedia] = true; config[.copyText] = true }
         if page == .media {
             switch file {
-            case "firstDownload","firstDownloadEN","quickDownload": break
+            case "firstDownload","firstDownloadEN": break
+            case "quickDownload": config.saveTo = .files; config.videoSize = .hd720; config[.toolsOnLeft] = true
             case "audioOnly": config[.saveAudio] = true
             default:
-                config[.saveMedia] = true; config[.saveAudio] = true; config[.saveImages] = true; config[.quickSave] = true
+                config[.saveAudio] = true; config[.saveImages] = true
             }
         }
         if page == .player { config.speed = 1.25; config[.speedMenu] = true; config[.progress] = true }
         Model.shared.config = config
-        if file == "quickDownload" { Model.shared.enableCleanVideoShortcut() }
         window.overrideUserInterfaceStyle = theme
         let target = ["avatars":"shape","tabs":"tabOrder","toolPosition":"videoButton"][file]
         var surface: UIView = window

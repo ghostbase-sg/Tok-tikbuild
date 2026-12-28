@@ -160,7 +160,7 @@ final class Host: NSObject {
         case "likes","comments","shares","saves":
             guard let f = Flag(rawValue:role), let counter = Recognition.counter(for:f) else { return false }
             return c[f] || c[counter]
-        case "post": return c.changesFeed
+        case "post": return true
         case "commentCell": return c.changesCommentCells
         case "discussion": return c.changesComments
         case "commentPhoto": return c[.saveImages]
@@ -188,9 +188,9 @@ final class Host: NSObject {
         Privacy.shared.sync(config)
         ChatLock.changed()
         if enabled("privacy") { roles.append("privacyPage") }
-        if config.tracksCurrentPost {
-            roles += ["feedCell","settledCell","settledPost","retireFeedCell","post","postChanged"]
-        } else { post = nil }
+        // Built-in saving needs the current visible post, but no player
+        // hooks, hierarchy scans, file resolution or network on a scroll.
+        roles += ["feedCell","settledCell","settledPost","retireFeedCell","post","postChanged"]
         if !config[.focusMode] { PostTools.focus = false }
         if config.wantsPlayer { roles.append("player") }
         if config[.progress] { roles += ["progressSource","progressRetire"] }
@@ -239,7 +239,6 @@ final class Host: NSObject {
             if tabs?.window == nil { tabs = TabLayout.discover() }
             if let tabs, effects.object(forKey:tabs) == nil { receive(tabs,"tabs") }
         }
-        guard c.tracksCurrentPost else { return }
         if post?.viewIfLoaded?.displayed != true {
             guard let visible = top, visible !== presented else { return }
             var stack = [visible]

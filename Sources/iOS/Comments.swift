@@ -92,7 +92,7 @@ private final class CommentAccessory: UIView, JTDecoration {
                     "likeButton","dislikeButton","shareButton","likesLabel","ttk_loadedPhotoPreview",
                     "ttk_loadedStickerPreview","ttk_loadedMultiPhotoPanelView","avatarView2",
                     "authorTagLabel","collabTagLabel","relationTagLabel","followTextView","replyUserLabel","commentLabel"] {
-            guard let view = obj(cell,key) as? UIView, view.isDescendant(of:cell) else { continue }
+            guard let view = obj(cell,key) as? UIView, view !== cell, view.isDescendant(of:cell) else { continue }
             let id = ObjectIdentifier(view)
             if Self.protectedKeys.contains(key) { protectedTargets.insert(id) }
             guard seen.insert(id).inserted else { continue }
@@ -171,7 +171,8 @@ private final class CommentAccessory: UIView, JTDecoration {
             // this small non-button label receives the additional menu target.
             let rect = time.convert(time.bounds,to:self)
             let hit = rect.insetBy(dx:-2,dy:-3).intersection(bounds)
-            button.frame = blockers.contains(where:{ $0 !== time && occupied($0)?.intersects(hit) == true }) ? .zero:hit
+            let safe = !hit.isEmpty && !blockers.contains(where:{ $0 !== time && occupied($0)?.intersects(hit) == true })
+            button.frame = safe ? hit:.zero
         } else {
             button.frame = .zero
         }

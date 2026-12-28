@@ -177,6 +177,12 @@ final class ChatLock: NSObject {
         }
     }
     static var any: Bool { !locks.isEmpty }
+    private static var needsSession: Bool {
+        let config = Model.shared.config
+        // A timestamp belongs to the cell alone. It doesn't need a menu,
+        // a lock screen, or observers on every conversation controller.
+        return any || config[.lockChats] || config[.keepText] || config[.voiceNotes]
+    }
     private static func bindInbox(_ wrapper: NSObject?,scope: String) {
         guard any, let wrapper, matches(wrapper,"AWEIMMessageConversation"),
               let conversation = obj(wrapper,"con"), let id = string(wrapper,"conversationID"),
@@ -220,7 +226,7 @@ final class ChatLock: NSObject {
         return binding.scope
     }
     static func attach(_ vc: UIViewController) {
-        guard vc.isViewLoaded else { return }
+        guard vc.isViewLoaded, needsSession else { return }
         let conversation = obj(vc,"conversation")
         guard let id = threadID(conversation) else {
             if any { unknown(vc) }
@@ -232,7 +238,14 @@ final class ChatLock: NSObject {
         }
         if any { bindInbox(conversation,scope:id) }
         let current = sessions.object(forKey:vc)
-        if current?.thread == id, current?.bar.superview === vc.viewIfLoaded { current?.refresh(); return }
+        if let current, current.thread == id, let host = vc.viewIfLoaded, current.bar.superview === host {
+            // A conversation update can fire for each arriving message.
+            // Keep the existing menu and an open history sheet intact.
+            if current.locked && !current.unlocked { current.cover(host) }
+            else if let history = current.history?.viewIfLoaded, history.superview === host { host.bringSubviewToFront(history) }
+            else if !current.bar.isHidden { host.bringSubviewToFront(current.bar) }
+            return
+        }
         current?.remove()
         let session = ChatLock(vc,id)
         sessions.setObject(session,forKey:vc)
@@ -249,7 +262,7 @@ final class ChatLock: NSObject {
         let caching = Model.shared.config[.keepText]
         if wasCaching && !caching { Task { await TextCache.store.releaseMemory() } }
         wasCaching = caching
-        if !Model.shared.config.changesChat && !any {
+        if !needsSession {
             for case let session as ChatLock in sessions.objectEnumerator()?.allObjects ?? [] { session.remove() }
             sessions.removeAllObjects()
         }
@@ -272,6 +285,15 @@ final class ChatLock: NSObject {
         }
         var current = cell.presenter
         while let vc = current {
+            // On a cold open the controller can appear before its conversation
+            // is identified. A rendered cell may resolve it, but never borrow
+            // another controller's scope while it is being reused.
+            if matches(vc,"AWEIMMessageBaseViewController") {
+                if sessions.object(forKey:vc)?.thread != id,
+                   threadID(obj(vc,"conversation")) == id { attach(vc) }
+                guard let session = sessions.object(forKey:vc) else { return nil }
+                return accepts(session) ? session:nil
+            }
             if let session = sessions.object(forKey:vc) { return accepts(session) ? session:nil }
             current = vc.parent
         }
@@ -324,6 +346,7 @@ final class ChatLock: NSObject {
         shield.backgroundColor = .systemBackground
         shield.frame = host.bounds
         shield.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+        shield.layer.zPosition = 100
         shield.accessibilityViewIsModal = true
         shield.accessibilityIdentifier = "JerkTok.chatShield"
         title.font = TypeScale.text(20,weight:650)
@@ -464,6 +487,12 @@ final class ChatLock: NSObject {
         shield.removeFromSuperview()
         bar.removeFromSuperview()
     }
+    private func cover(_ host: UIView) {
+        if host.window != nil { host.endEditing(true) }
+        shield.frame = host.bounds
+        if shield.superview !== host { host.addSubview(shield) }
+        if host.subviews.last !== shield { host.bringSubviewToFront(shield) }
+    }
     @objc func refresh() {
         guard let owner, let host = owner.viewIfLoaded, Self.sessions.object(forKey:owner) === self else { return }
         let currentID = threadID(obj(owner,"conversation"))
@@ -481,10 +510,7 @@ final class ChatLock: NSObject {
             open.setTitle(tr("  Открыть с Face ID","  Open with Face ID"),for:.normal)
             open.tintColor = UIColor(Model.shared.config.contrastOnTint)
             open.backgroundColor = UIColor(Model.shared.config.tint)
-            if host.window != nil { host.endEditing(true) }
-            shield.frame = host.bounds
-            if shield.superview !== host { host.addSubview(shield) }
-            host.bringSubviewToFront(shield)
+            cover(host)
             return
         }
         shield.removeFromSuperview()

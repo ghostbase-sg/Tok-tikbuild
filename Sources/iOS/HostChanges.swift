@@ -50,11 +50,11 @@ struct HostChanges {
         case "post":
             return theme || locale || old.minSeconds != new.minSeconds || old.maxSeconds != new.maxSeconds ||
                 old.speed != new.speed || old.progressWidth != new.progressWidth || old.toolPosition != new.toolPosition ||
-                old.videoSize != new.videoSize || old.videoCopy != new.videoCopy || old.saveTo != new.saveTo ||
+                old.videoSize != new.videoSize || old.saveTo != new.saveTo ||
                 !lists.isDisjoint(with:[.tags,.words,.authors,.exceptions,.alwaysShow,.topTabs]) ||
                 !flags.isDisjoint(with:[.ads,.live,.shop,.accounts,.ai,.reposts,.exactWords,.holdFiltered,.noRefresh,
                     .progress,.background,.pip,.date,.region,.copyCaption,.filterShortcuts,.focusMode,.speedMenu,
-                    .saveMedia,.saveImages,.saveAudio,.quickSave,.toolsOnLeft,.links,.hideTako,.hideSearch,.hideLive,.oled,
+                    .saveImages,.saveAudio,.toolsOnLeft,.links,.hideTako,.hideSearch,.hideLive,.oled,
                     .likes,.comments,.saves,.shares,.author,.music,.description,.likeCount,.commentCount,.saveCount,
                     .shareCount,.hideDisc,.hideFollow,.hideAvatar,.hideRepost,.hideLocation])
         case "likes","saves","comments","shares":

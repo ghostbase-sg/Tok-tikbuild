@@ -192,11 +192,9 @@ struct PostSettings: View {
                 SettingLine(.links,symbol:"safari",hint:tr("Скопируйте ссылку без меток отслеживания, поделитесь ею или откройте в Safari.",
                                                            "Copy, share or open a link in Safari without tracking tags."))
             }
-            if c.hasPostMenu {
-                NavigationLink(destination:PanelScreen(panel:.media,target:"videoButton")) {
-                    Label(tr("Настроить кнопку на видео","Customize the post button"),systemImage:"slider.horizontal.3")
-                        .font(.subheadline.weight(.medium)).frame(minHeight:44)
-                }
+            NavigationLink(destination:PanelScreen(panel:.media,target:"videoButton")) {
+                Label(tr("Настроить кнопку на видео","Customize the post button"),systemImage:"slider.horizontal.3")
+                    .font(.subheadline.weight(.medium)).frame(minHeight:44)
             }
         }
     }

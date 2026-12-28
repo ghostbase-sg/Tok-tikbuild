@@ -17,8 +17,6 @@ extension Flag {
         case .keepText: return BilingualLabel("Антиудаление","Anti-Delete")
         case .lockChats: return BilingualLabel("Face ID для отдельных чатов","Chat lock with Face ID")
         case .exactTime: return BilingualLabel("Время с секундами","Show seconds")
-        case .saveMedia: return BilingualLabel("Загрузка видео","Video downloads")
-        case .quickSave: return BilingualLabel("Сохранять одним нажатием","One-tap save")
         case .toolsOnLeft: return BilingualLabel("Кнопка слева","Button on the left")
         case .copyCaption: return BilingualLabel("Копировать описание","Copy caption")
         case .filterShortcuts: return BilingualLabel("Фильтры прямо в ленте","Filter from a post")
@@ -188,7 +186,7 @@ extension Panel {
         case .feed: return [.ads,.live,.shop,.ai,.accounts,.reposts,.noRefresh,.noDouble,.holdFiltered,.filterShortcuts,.exactWords]
         case .confirm: return [.likeVideo,.likeComment,.follow,.unfollow,.repost,.comment,.send,.favorite]
         case .player: return [.progress,.remember,.background,.pip,.stopStories,.speedMenu]
-        case .media: return [.saveMedia,.saveAudio,.saveImages,.quickSave,.toolsOnLeft]
+        case .media: return [.toolsOnLeft,.saveImages,.saveAudio]
         case .discussion: return [.copyText,.searchComments,.blockMedia,.expand,.noShift,.commentAuthors,.commentTime]
         case .look: return [.dock,.glass,.centered,.noTitles,.tabIndicator,.tabHaptics,.oled,.hideTako,.hideSearch,.hideLive,.profileStats]
         case .overlays: return [.focusMode,.likes,.comments,.saves,.shares,.author,.description,.music,.likeCount,.commentCount,.saveCount,.shareCount,.hideDisc,.hideFollow,.hideAvatar,.hideRepost,.hideLocation]
@@ -225,57 +223,59 @@ extension Flag {
     var section: Panel {
         Panel.allCases.first(where:{ $0.flags.contains(self) }) ?? .prefs
     }
-    var quickLabel: String {
+    var quickLabel:String { quickName.text }
+    var quickName:BilingualLabel {
         switch self {
-        case .markRead: return tr("Кнопка «Прочитать все» в чатах","Mark all chats as read button")
-        case .keepText: return tr("Антиудаление сообщений","Message Anti-Delete")
-        case .exactTime: return tr("Время сообщений с секундами","Show seconds in chats")
-        case .saveImages: return tr("Загрузка фото и аватаров","Photo and avatar downloads")
-        case .saveAudio: return tr("Загрузка аудиодорожек","Audio downloads")
-        case .copyText: return tr("Копирование комментариев без имени","Copy comments without usernames")
-        case .blockMedia: return tr("Блокировка фото и стикеров в комментариях","Block comment photos and stickers")
-        case .noShift: return tr("Не сдвигать видео при открытии комментариев","Keep video in place in comments")
-        case .noRefresh: return tr("Отключить обновление ленты свайпом","Disable pull to refresh in feed")
-        case .expand: return tr("Раскрывать ответы на комментарии","Expand comment replies")
-        case .profileStats: return tr("Статистика на обложках в профиле","Stats on profile covers")
-        case .hideSearch: return tr("Скрыть поиск в шапке ленты","Hide feed search button")
-        case .hideLive: return tr("Скрыть кнопку LIVE","Hide LIVE button")
-        case .filterShortcuts: return tr("Фильтры в меню публикации","Filters in the post menu")
-        case .focusMode: return tr("«Чистый экран» в меню видео","Clear display in the video menu")
-        case .holdFiltered: return tr("Закрывать скрытые публикации шторкой","Cover filtered posts instead of skipping")
-        case .exactWords: return tr("Фильтровать только целые слова","Match whole words in filters")
-        case .commentAuthors: return tr("Скрывать автора через меню комментария","Mute authors from comments")
-        case .likeVideo: return tr("Подтверждать лайк видео","Confirm video likes")
-        case .likeComment: return tr("Подтверждать лайк комментария","Confirm comment likes")
-        case .follow: return tr("Подтверждать подписку","Confirm follows")
-        case .unfollow: return tr("Подтверждать отписку","Confirm unfollows")
-        case .repost: return tr("Подтверждать репост","Confirm reposts")
-        case .comment: return tr("Подтверждать отправку комментария","Confirm posting comments")
-        case .send: return tr("Подтверждать отправку видео","Confirm sending videos")
-        case .favorite: return tr("Подтверждать добавление в избранное","Confirm adding to Favorites")
-        case .likes: return tr("Скрыть кнопку лайка","Hide Like button")
-        case .comments: return tr("Скрыть кнопку комментариев","Hide Comment button")
-        case .saves: return tr("Скрыть кнопку избранного","Hide Favorites button")
-        case .shares: return tr("Скрыть кнопку отправки","Hide Share button")
-        case .likeCount: return tr("Скрыть количество лайков","Hide like count")
-        case .commentCount: return tr("Скрыть количество комментариев","Hide comment count")
-        case .saveCount: return tr("Скрыть количество сохранений","Hide save count")
-        case .shareCount: return tr("Скрыть количество отправок","Hide share count")
-        case .author: return tr("Скрыть имя автора","Hide creator name")
-        case .description: return tr("Скрыть описание","Hide caption")
-        case .music: return tr("Скрыть название звука","Hide sound title")
-        case .hideDisc: return tr("Скрыть пластинку","Hide spinning record")
-        case .hideFollow: return tr("Скрыть кнопку подписки","Hide Follow button")
-        case .hideAvatar: return tr("Скрыть аватар автора","Hide creator avatar")
-        case .hideRepost: return tr("Скрыть кнопку репоста","Hide repost button")
-        case .hideLocation: return tr("Скрыть плашку места","Hide location banner")
-        case .ads: return tr("Пропускать рекламу","Skip ads")
-        case .live: return tr("Пропускать прямые эфиры","Skip LIVE videos")
-        case .ai: return tr("Пропускать контент ИИ","Skip AI-generated content")
-        case .accounts: return tr("Пропускать рекомендации аккаунтов","Skip suggested accounts")
-        case .reposts: return tr("Пропускать репосты","Skip reposts")
-        case .shop: return tr("Пропускать TikTok Shop","Skip TikTok Shop")
-        default: return title
+        case .markRead: return BilingualLabel("Кнопка «Прочитать все» в чатах","Mark all chats as read button")
+        case .keepText: return BilingualLabel("Антиудаление сообщений","Message Anti-Delete")
+        case .exactTime: return BilingualLabel("Время сообщений с секундами","Show seconds in chats")
+        case .saveImages: return BilingualLabel("Загрузка фото и аватаров","Photo and avatar downloads")
+        case .saveAudio: return BilingualLabel("Загрузка аудиодорожек","Audio downloads")
+        case .toolsOnLeft: return BilingualLabel("Кнопка загрузки слева","Download button on the left")
+        case .copyText: return BilingualLabel("Копирование комментариев без имени","Copy comments without usernames")
+        case .blockMedia: return BilingualLabel("Блокировка фото и стикеров в комментариях","Block comment photos and stickers")
+        case .noShift: return BilingualLabel("Не сдвигать видео при открытии комментариев","Keep video in place in comments")
+        case .noRefresh: return BilingualLabel("Отключить обновление ленты свайпом","Disable pull to refresh in feed")
+        case .expand: return BilingualLabel("Раскрывать ответы на комментарии","Expand comment replies")
+        case .profileStats: return BilingualLabel("Статистика на обложках в профиле","Stats on profile covers")
+        case .hideSearch: return BilingualLabel("Скрыть поиск в шапке ленты","Hide feed search button")
+        case .hideLive: return BilingualLabel("Скрыть кнопку LIVE","Hide LIVE button")
+        case .filterShortcuts: return BilingualLabel("Фильтры в меню публикации","Filters in the post menu")
+        case .focusMode: return BilingualLabel("«Чистый экран» в меню видео","Clear display in the video menu")
+        case .holdFiltered: return BilingualLabel("Закрывать скрытые публикации шторкой","Cover filtered posts instead of skipping")
+        case .exactWords: return BilingualLabel("Фильтровать только целые слова","Match whole words in filters")
+        case .commentAuthors: return BilingualLabel("Скрывать автора через меню комментария","Mute authors from comments")
+        case .likeVideo: return BilingualLabel("Подтверждать лайк видео","Confirm video likes")
+        case .likeComment: return BilingualLabel("Подтверждать лайк комментария","Confirm comment likes")
+        case .follow: return BilingualLabel("Подтверждать подписку","Confirm follows")
+        case .unfollow: return BilingualLabel("Подтверждать отписку","Confirm unfollows")
+        case .repost: return BilingualLabel("Подтверждать репост","Confirm reposts")
+        case .comment: return BilingualLabel("Подтверждать отправку комментария","Confirm posting comments")
+        case .send: return BilingualLabel("Подтверждать отправку видео","Confirm sending videos")
+        case .favorite: return BilingualLabel("Подтверждать добавление в избранное","Confirm adding to Favorites")
+        case .likes: return BilingualLabel("Скрыть кнопку лайка","Hide Like button")
+        case .comments: return BilingualLabel("Скрыть кнопку комментариев","Hide Comment button")
+        case .saves: return BilingualLabel("Скрыть кнопку избранного","Hide Favorites button")
+        case .shares: return BilingualLabel("Скрыть кнопку отправки","Hide Share button")
+        case .likeCount: return BilingualLabel("Скрыть количество лайков","Hide like count")
+        case .commentCount: return BilingualLabel("Скрыть количество комментариев","Hide comment count")
+        case .saveCount: return BilingualLabel("Скрыть количество сохранений","Hide save count")
+        case .shareCount: return BilingualLabel("Скрыть количество отправок","Hide share count")
+        case .author: return BilingualLabel("Скрыть имя автора","Hide creator name")
+        case .description: return BilingualLabel("Скрыть описание","Hide caption")
+        case .music: return BilingualLabel("Скрыть название звука","Hide sound title")
+        case .hideDisc: return BilingualLabel("Скрыть пластинку","Hide spinning record")
+        case .hideFollow: return BilingualLabel("Скрыть кнопку подписки","Hide Follow button")
+        case .hideAvatar: return BilingualLabel("Скрыть аватар автора","Hide creator avatar")
+        case .hideRepost: return BilingualLabel("Скрыть кнопку репоста","Hide repost button")
+        case .hideLocation: return BilingualLabel("Скрыть плашку места","Hide location banner")
+        case .ads: return BilingualLabel("Пропускать рекламу","Skip ads")
+        case .live: return BilingualLabel("Пропускать прямые эфиры","Skip LIVE videos")
+        case .ai: return BilingualLabel("Пропускать контент ИИ","Skip AI-generated content")
+        case .accounts: return BilingualLabel("Пропускать рекомендации аккаунтов","Skip suggested accounts")
+        case .reposts: return BilingualLabel("Пропускать репосты","Skip reposts")
+        case .shop: return BilingualLabel("Пропускать TikTok Shop","Skip TikTok Shop")
+        default: return label
         }
     }
     var terms: String {
@@ -284,8 +284,8 @@ extension Flag {
         case .read: return "чтение прочтение галочки read status receipts"
         case .active: return "онлайн в сети online activity presence"
         case .posts,.profiles: return "история зрители гости посещения viewer history"
-        case .saveMedia: return "скачать видео сохранить без водяного знака без вотермарки загрузки качество исходник no watermark watermark-free mp4 download video"
-        case .saveImages: return "карусель стикеры фотография сохранить скачать аватарки изображения carousel photos sticker profile picture"
+        case .toolsOnLeft: return "стрелка скачать расположение слева справа на видео video download button position left right"
+        case .saveImages: return "карусель стикеры фотография сохранить скачать аватарки изображения комментариев carousel photos sticker profile picture comments save download"
         case .saveAudio: return "извлечь звук m4a аудио музыка audio track sound"
         case .keepText: return "anti-delete antidelete удалённые сообщения история история чата отозванные recalled unsend message history"
         case .lockChats: return "пароль заблокировать диалог faceid lock"
@@ -306,7 +306,6 @@ extension Flag {
         case .commentTime: return "секунды время дата комментария comment timestamp seconds date"
         case .searchComments: return "поиск комментариев автор текст find search text comments"
         case .blockMedia: return "спрятать заблокировать стикер фото изображения blacklist stickers photos"
-        case .quickSave: return "в одно касание быстрые загрузки скачать one tap quick save"
         case .reposts: return "репосты друзей reposts friends"
         case .links: return "поделиться ссылка браузер трекинг параметры tracking copy safari browser clean url"
         case .date: return "точное время публикации дата видео seconds upload timestamp"

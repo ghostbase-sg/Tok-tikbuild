@@ -56,19 +56,57 @@ enum PostTools {
 }
 
 extension Effect {
-    func postTools(_ view: UIView,post: NSObject) {
-        let c = Model.shared.config
-        guard c.hasPostMenu else { return }
-        if c.hasMedia {
-            rollback.append { [weak view] in
-                if let view { Transfer.postWillChange(view) }
+    // Keep the control inside the current safe area on rotation and when
+    // switching playback modes. No layout callbacks in the scroll path.
+    func placeTools(_ button: Control,in view: UIView,left: Bool,position: Double) {
+        let fraction = CGFloat(min(1,max(0,position)))
+        button.translatesAutoresizingMaskIntoConstraints = false
+        let safe = view.safeAreaLayoutGuide
+        install(button,in:view)
+        let side = left ? button.leftAnchor.constraint(equalTo:safe.leftAnchor,constant:10)
+                        : button.rightAnchor.constraint(equalTo:safe.rightAnchor,constant:-10)
+        let vertical: NSLayoutConstraint
+        if fraction == 0 {
+            vertical = button.topAnchor.constraint(equalTo:safe.topAnchor,constant:55)
+        } else if fraction == 1 {
+            vertical = button.topAnchor.constraint(equalTo:safe.bottomAnchor,constant:-155)
+        } else {
+            let guide = UILayoutGuide()
+            view.addLayoutGuide(guide)
+            rollback.append { [weak view,weak guide] in
+                if let view, let guide, guide.owningView === view { view.removeLayoutGuide(guide) }
             }
+            NSLayoutConstraint.activate([
+                guide.leftAnchor.constraint(equalTo:safe.leftAnchor),
+                guide.topAnchor.constraint(equalTo:safe.topAnchor),
+                guide.widthAnchor.constraint(equalToConstant:0),
+                guide.heightAnchor.constraint(equalTo:safe.heightAnchor,multiplier:fraction)
+            ])
+            vertical = button.topAnchor.constraint(equalTo:guide.bottomAnchor,constant:55-fraction*210)
+        }
+        vertical.priority = .defaultHigh
+        let floor = button.bottomAnchor.constraint(lessThanOrEqualTo:safe.bottomAnchor,constant:-6)
+        let ceiling = button.topAnchor.constraint(greaterThanOrEqualTo:safe.topAnchor,constant:6)
+        floor.priority = .init(990)
+        ceiling.priority = .init(991)
+        NSLayoutConstraint.activate([
+            side,vertical,ceiling,floor,
+            button.widthAnchor.constraint(equalToConstant:44),
+            button.heightAnchor.constraint(equalToConstant:44)
+        ])
+    }
+    @discardableResult
+    func postTools(_ view: UIView,post: NSObject) -> Bool {
+        let c = Model.shared.config
+        let quickTitle = Media.quickTitle(post)
+        let quick = quickTitle != nil
+        guard quick || c.extraPostActions else { return false }
+        rollback.append { [weak view] in
+            if let view { Transfer.postWillChange(view) }
         }
         let button = Control(type:.custom)
         let version = revision
         let postID = identity
-        let quickTitle = Media.quickTitle(post)
-        let quick = quickTitle != nil
         func icon(_ name: String) -> UIImage? {
             UIImage(systemName:name,withConfiguration:UIImage.SymbolConfiguration(pointSize:19,weight:.semibold))
         }
@@ -79,16 +117,10 @@ extension Effect {
         button.layer.borderWidth = 1 / max(1,view.traitCollection.displayScale)
         button.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         let focused = c[.focusMode] && PostTools.focus
-        button.setImage(icon(focused ? "eye":(c.hasMedia ? "arrow.down.to.line":"ellipsis")),for:.normal)
+        button.setImage(icon(focused ? "eye":(quick ? "arrow.down.to.line":"ellipsis")),for:.normal)
         button.accessibilityLabel = focused ? tr("Показать интерфейс","Show controls"):
             (quickTitle ?? tr("Действия JerkTok","JerkTok actions"))
         if quick || focused { button.accessibilityHint = tr("Удерживайте для меню","Touch and hold for more actions") }
-        let left = c[.toolsOnLeft]
-        let top = view.safeAreaInsets.top+55
-        let limit = max(top,view.bounds.height - view.safeAreaInsets.bottom - 155)
-        let y = top + CGFloat(c.toolPosition ?? 0) * (limit-top)
-        button.frame = CGRect(x:left ? 10:max(0,view.bounds.width-54),y:y,width:44,height:44)
-        button.autoresizingMask = left ? [.flexibleRightMargin,.flexibleBottomMargin]:[.flexibleLeftMargin,.flexibleBottomMargin]
         // A permission sheet may trigger the same post's view lifecycle again.
         // Its new effect revision is fine; recycling the cell for a different
         // model, a different ID or an off-screen post is not.
@@ -157,7 +189,8 @@ extension Effect {
                 if focused { toggle(post,view) } else { Media.quick(post,from:view,stillCurrent:current) }
             },for:.primaryActionTriggered)
         }
-        install(button,in:view)
+        placeTools(button,in:view,left:c[.toolsOnLeft],position:c.toolPosition ?? 0)
+        return true
     }
 
     func avatarDownload(_ profile: NSObject,in view: UIView) {

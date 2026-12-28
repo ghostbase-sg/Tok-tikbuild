@@ -18,8 +18,12 @@ struct SearchEntry: Identifiable {
         self.terms = terms
         self.flag = flag
         self.group = group
-        self.title = Self.words(label.both)
-        self.context = Self.words(label.both + " " + terms + " " + section.label.both)
+        // A pinned switch can have a longer name than the original row.
+        // Index both translations once, including after a language change.
+        var titles = label.both
+        if let aliases = flag?.quickName.both, aliases != titles { titles += " " + aliases }
+        self.title = Self.words(titles)
+        self.context = Self.words(titles + " " + terms + " " + section.label.both)
     }
 
     private static func words(_ input:String) -> String {
@@ -28,8 +32,9 @@ struct SearchEntry: Identifiable {
     }
     private static let catalog: [SearchEntry] = {
         var list = [SearchEntry]()
+        let videos = "скачать видео без водяного знака водяной знак сохранить загрузить вотермарка вотермарки в одно касание удерживать стрелку mp4 no watermark watermark-free download save videos one tap touch hold"
         for panel in Panel.allCases {
-            list.append(SearchEntry(panel,nil,panel.label))
+            list.append(SearchEntry(panel,nil,panel.label,panel == .media ? videos:""))
             for f in panel.flags {
                 var terms = f.terms
                 if panel == .confirm { terms += " подтверждать подтвердить спросить перед confirm ask before" }
@@ -66,12 +71,9 @@ struct SearchEntry: Identifiable {
         add(.look,"tabIcons","Значки нижних вкладок","Tab bar icons","стиль иконки контур заливка sf symbols original outline solid glyphs")
         add(.feed,"duration","Длительность видео","Video length","продолжительность короткие длинные секунды duration short long seconds")
         add(.discussion,"opacity","Прозрачность комментариев","Comment opacity","прозрачные прозрачность сдвиг transparency")
-        add(.media,"videoCopy","Копия без водяного знака","Watermark-free copy","водяной знак вотермарка сохранить загрузить скачать видео без водяного знака быстрое сохранение download save video no watermark one tap")
-        add(.media,"videoBest","Лучшая доступная копия","Best available copy","автовыбор автоматически запасной вариант auto fallback")
-        add(.media,"videoStandard","Обычная копия","Standard copy","стандартная копия TikTok original version")
-        add(.media,"videoQuality","Качество видео","Video quality","разрешение размер скачать исходник без перекодирования сжатия 720p 1080p resolution original quality source without re-encoding compression")
+        add(.media,"videoQuality","Качество видео","Video quality",videos+" разрешение размер исходник без перекодирования сжатия 720p 1080p resolution original quality source without re-encoding compression")
         add(.media,"saveTo","Место сохранения","Save destination","фото файлы поделиться photos files share downloads")
-        add(.media,"videoButton","Кнопка на видео","Post button","позиция отступ высота слева справа position height")
+        add(.media,"videoButton","Кнопка на видео","Video button","позиция положение стрелка отступ высота слева справа post arrow position height")
         add(.player,"speed","Скорость воспроизведения","Playback speed","ускорение замедлить 3x 3х")
         add(.player,"progressWidth","Толщина шкалы времени","Seek bar thickness","толщина полосы progress width")
         add(.prefs,"language","Язык JerkTok","JerkTok language","язык приложения настройки русский английский app language russian english auto ru en")
@@ -107,15 +109,6 @@ struct SearchEntry: Identifiable {
         case .privacy: return c[.ghost] ? key:Flag.ghost.rawValue
         case .feed: return group == .exceptions && !c[.reposts] ? Flag.reposts.rawValue:key
         case .discussion: return group == .blockedImages && !c[.blockMedia] && c[.blockedImages].isEmpty ? Flag.blockMedia.rawValue:key
-        case .media:
-            if key == "videoButton" || flag == .toolsOnLeft { return c.hasPostMenu ? key:Flag.saveMedia.rawValue }
-            if key == "saveTo", !c.hasMedia { return Flag.saveMedia.rawValue }
-            if key == "videoQuality", !c[.saveMedia] { return Flag.saveMedia.rawValue }
-            if !c.downloadsVisualMedia {
-                if key == "videoCopy" { return "videoShortcut" }
-                if key == "videoBest" || key == "videoStandard" || flag == .quickSave { return Flag.saveMedia.rawValue }
-            }
-            return key
         case .look:
             let needsBar = ["tabIcons","tabScale","tabSpacing","hiddenTabs","tabOrder","glass","centered","noTitles","tabIndicator","tabHaptics"]
             return !c[.dock] && needsBar.contains(key) ? Flag.dock.rawValue:key
@@ -126,17 +119,6 @@ struct SearchEntry: Identifiable {
     func prerequisite(_ c:Settings) -> String? {
         guard let key, let route = target(c), route != key,
               let parent = Flag(rawValue:route) else { return nil }
-        if section == .media {
-            if key == "videoButton" || flag == .toolsOnLeft {
-                return tr("Включите действие для меню публикации.","Enable an action for the post menu first.")
-            }
-            if key == "saveTo" {
-                return tr("Сначала выберите тип загрузок.","Enable a download type first.")
-            }
-            if key == "videoBest" || key == "videoStandard" || flag == .quickSave {
-                return tr("Сначала включите загрузку видео или фото.","Enable video or photo downloads first.")
-            }
-        }
         return tr("Сначала включите «\(parent.title)».","Turn on “\(parent.title)” first.")
     }
 }
@@ -171,7 +153,11 @@ struct SearchResults: View {
                                     .frame(width:22).accessibilityHidden(true)
                                 VStack(alignment:.leading,spacing:4) {
                                     Text(hit.flag?.quickLabel ?? hit.label.text).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
-                                    if hit.key != nil && hit.key != "pins" {
+                                    if hit.section == .media && hit.key == nil {
+                                        Text(tr("Видео без водяного знака","Watermark-free videos"))
+                                            .font(.footnote).foregroundColor(TokPalette.detail)
+                                            .fixedSize(horizontal:false,vertical:true)
+                                    } else if hit.key != nil && hit.key != "pins" {
                                         Text(hit.section.title).font(.footnote).foregroundColor(.secondary)
                                     }
                                     if let prerequisite {

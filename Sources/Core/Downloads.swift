@@ -63,34 +63,9 @@ struct PostPermission: Equatable {
     }
 }
 
-struct VideoRenditions {
-    struct Choice: Equatable {
-        let file: MediaSource
-        let clean: Bool
-    }
-    let clean: MediaSource?
-    let standard: MediaSource?
-    let h264: MediaSource?
-    let canExportAudio: Bool
-    init(permission: PostPermission,clean: MediaSource?,standard: MediaSource?,h264: MediaSource?) {
-        self.clean = permission.clean ? clean:nil
-        self.standard = permission.save ? standard ?? h264:nil
-        self.h264 = permission.save && standard != nil && standard != h264 ? h264:nil
-        canExportAudio = permission.audio
-    }
-    func select(_ option: VideoCopy) -> Choice? {
-        switch option {
-        case .clean: return clean.map { Choice(file:$0,clean:true) }
-        case .standard: return standard.map { Choice(file:$0,clean:false) }
-        case .best: return select(.clean) ?? select(.standard)
-        }
-    }
-}
-
 extension Settings {
-    var hasMedia: Bool { self[.saveMedia] || self[.saveAudio] || self[.saveImages] }
-    var hasPostMenu: Bool {
-        hasMedia || !enabled.isDisjoint(with:[.copyCaption,.filterShortcuts,.focusMode,.speedMenu,.links])
+    var extraPostActions: Bool {
+        !enabled.isDisjoint(with:[.saveAudio,.saveImages,.copyCaption,.filterShortcuts,.focusMode,.speedMenu,.links])
     }
     // The menu itself needs the post hook only; attach to the player when a
     // non-default rate is actually chosen.

@@ -192,7 +192,7 @@ struct EditList: View {
             ToolbarItem(placement:.navigationBarTrailing) {
                 if history.last?.after == values {
                     Button(action:undo) {
-                        Image(systemName:"arrow.uturn.backward").frame(minWidth:36,minHeight:44)
+                        Image(systemName:"arrow.uturn.backward").frame(minWidth:44,minHeight:44)
                     }
                     .accessibilityLabel(tr("Отменить удаление","Undo deletion"))
                     .accessibilityIdentifier("JerkTok.filter.undo")
@@ -359,7 +359,9 @@ struct DataSettings: View {
         }
         .alert(tr("Импортировать настройки?","Import settings?"),isPresented:$offer,presenting:proposed) { values in
             if model.config.personalListCount + values.personalListCount > 0 {
-                Button(tr("Сохранить мои списки","Keep my lists")) {
+                Button(model.config.personalListCount > 0
+                        ? tr("Применить и оставить мои списки","Apply and keep my lists")
+                        : tr("Без личных списков","Without personal lists")) {
                     apply(values.replacingPersonalLists(with:model.config))
                 }
             }
