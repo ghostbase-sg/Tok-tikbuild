@@ -69,8 +69,7 @@ struct SearchEntry: Identifiable {
         add(.media,"videoCopy","Копия без водяного знака","Watermark-free copy","водяной знак вотермарка сохранить загрузить скачать видео без водяного знака быстрое сохранение download save video no watermark one tap")
         add(.media,"videoBest","Лучшая доступная копия","Best available copy","автовыбор автоматически запасной вариант auto fallback")
         add(.media,"videoStandard","Обычная копия","Standard copy","стандартная копия TikTok original version")
-        add(.media,"videoQuality","Качество видео","Video quality","разрешение размер скачать исходник 720p 1080p resolution original quality")
-        add(.media,"videoBackup","Резервная загрузка через DrummerDuck","DrummerDuck video fallback","drummer duck резервный сервис лимиты согласие только tiktok автоматически спрашивать ссылка ip адрес видео без водяного знака external service backup automatic ask privacy limits link no watermark")
+        add(.media,"videoQuality","Качество видео","Video quality","разрешение размер скачать исходник без перекодирования сжатия 720p 1080p resolution original quality source without re-encoding compression")
         add(.media,"saveTo","Место сохранения","Save destination","фото файлы поделиться photos files share downloads")
         add(.media,"videoButton","Кнопка на видео","Post button","позиция отступ высота слева справа position height")
         add(.player,"speed","Скорость воспроизведения","Playback speed","ускорение замедлить 3x 3х")
@@ -78,7 +77,7 @@ struct SearchEntry: Identifiable {
         add(.prefs,"language","Язык JerkTok","JerkTok language","язык приложения настройки русский английский app language russian english auto ru en")
         add(.prefs,"pins","Быстрый доступ","Quick access","закрепить открепить закрепления булавка пин избранные настройки pin unpin pinned shortcuts favourites favorites")
         add(.prefs,"installation","Установка и вход","Installation and sign-in","диагностика журнал подпись связка ключей login keychain diagnostic log bundle")
-        add(.prefs,"transfer","Импорт и экспорт","Import and export","перенос сохранить настройки восстановить json backup")
+        add(.prefs,"transfer","Импорт и экспорт","Import and export","перенос сохранить настройки восстановить поделиться без личных списков скрыть ники фильтры json backup share without personal lists usernames filters")
         add(.prefs,"reset","Сброс настроек","Reset settings","сбросить restore defaults")
         add(.inbox,"eraseMessages","Очистка истории","Clear message history","очистить кеш удалить текст erase clear text cache")
         return list
@@ -111,7 +110,7 @@ struct SearchEntry: Identifiable {
         case .media:
             if key == "videoButton" || flag == .toolsOnLeft { return c.hasPostMenu ? key:Flag.saveMedia.rawValue }
             if key == "saveTo", !c.hasMedia { return Flag.saveMedia.rawValue }
-            if key == "videoQuality" || key == "videoBackup", !c[.saveMedia] { return Flag.saveMedia.rawValue }
+            if key == "videoQuality", !c[.saveMedia] { return Flag.saveMedia.rawValue }
             if !c.downloadsVisualMedia {
                 if key == "videoCopy" { return "videoShortcut" }
                 if key == "videoBest" || key == "videoStandard" || flag == .quickSave { return Flag.saveMedia.rawValue }
@@ -160,12 +159,15 @@ struct SearchResults: View {
                     ForEach(results) { hit in
                         if hit.id != results.first?.id { Divider().padding(.leading,35) }
                         let prerequisite = hit.prerequisite(model.config)
-                        NavigationLink {
+                        let pinned = hit.flag.map { model.config.pinned?.contains($0) == true } ?? false
+                        let link = NavigationLink {
                             if hit.key == "pins" { PinSettings() }
                             else { PanelScreen(panel:hit.section,match:hit) }
                         } label: {
                             HStack(spacing:12) {
-                                Image(systemName:hit.key == "pins" ? "pin":hit.section.icon).font(.system(size:17,weight:.medium))
+                                Image(systemName:pinned ? "pin.fill":(hit.key == "pins" ? "pin":hit.section.icon))
+                                    .font(.system(size:17,weight:.medium))
+                                    .foregroundColor(pinned ? model.config.readableTint:.primary)
                                     .frame(width:22).accessibilityHidden(true)
                                 VStack(alignment:.leading,spacing:4) {
                                     Text(hit.flag?.quickLabel ?? hit.label.text).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
@@ -186,6 +188,10 @@ struct SearchResults: View {
                             }.multilineTextAlignment(.leading).foregroundColor(.primary).padding(.vertical,12)
                                 .frame(minHeight:53).contentShape(Rectangle())
                         }.buttonStyle(RowPress()).accessibilityIdentifier("JerkTok.result."+hit.id)
+                        if let flag = hit.flag, flag.canPin {
+                            link.accessibilityHint(pinned ? tr("Закреплено","Pinned"):"")
+                                .modifier(PinAction(flag:flag))
+                        } else { link }
                     }
                 }
             }
@@ -196,11 +202,13 @@ struct SearchResults: View {
 struct PinSettings: View {
     @ObservedObject var model = Model.shared
     @State private var query = ""
+    @FocusState private var focus:Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         let pinned = model.config.pinned?.filter(\.canPin) ?? []
         let matches = Set(SearchEntry.find(query).compactMap(\.flag))
-        SettingsPage {
-            SearchLine(placeholder:tr("Найти переключатель","Find a switch"),text:$query)
+        SettingsPage(search:query) {
+            SearchLine(placeholder:tr("Найти переключатель","Find a switch"),text:$query,focus:$focus)
             if normal(query).isEmpty {
                 Card {
                     SettingValue {
@@ -217,8 +225,12 @@ struct PinSettings: View {
                             choice(flag,pinned:pinned)
                         }
                     }
-                }
+                }.animation(reduced ? nil:.easeInOut(duration:0.19),value:pinned)
             } else if !matches.contains(where:\.canPin) { Note(tr("Ничего не найдено","No matching switches")) }
+            if pinned.count >= 5 {
+                Note(tr("Все места заняты. Выберите новый переключатель, а затем тот, который он заменит.",
+                        "All slots are taken. Choose a new switch, then choose which pin to replace."))
+            }
             ForEach(Panel.allCases,id:\.self) { panel in
                 let options = panel.flags.filter { $0.canPin && (normal(query).isEmpty ? !pinned.contains($0):matches.contains($0)) }
                 if !options.isEmpty {
@@ -232,17 +244,40 @@ struct PinSettings: View {
             }
         }.navigationTitle(tr("Быстрый доступ","Quick access")).navigationBarTitleDisplayMode(.inline)
     }
-    private func choice(_ option:Flag,pinned:[Flag]) -> some View {
+    @ViewBuilder private func choice(_ option:Flag,pinned:[Flag]) -> some View {
         let selected = pinned.contains(option)
         let full = !selected && pinned.count >= 5
-        return Button { model.setPinned(option,!selected) } label: {
-            HStack(spacing:10) {
-                Image(systemName:selected ? "minus.circle.fill":"plus.circle")
-                    .foregroundColor(selected ? .red:model.config.readableTint).font(.system(size:19))
-                Text(option.quickLabel).foregroundColor(.primary).multilineTextAlignment(.leading)
-                Spacer(minLength:4)
-            }.padding(.vertical,10).frame(minHeight:50).contentShape(Rectangle())
-        }.disabled(full).opacity(full ? 0.45:1).buttonStyle(RowPress())
-            .accessibilityValue(selected ? tr("Закреплено","Pinned"):tr("Не закреплено","Unpinned"))
+        let label = HStack(spacing:10) {
+            Image(systemName:full ? "arrow.left.arrow.right.circle":(selected ? "minus.circle.fill":"plus.circle"))
+                .foregroundColor(selected ? .red:model.config.readableTint).font(.system(size:19))
+                .accessibilityHidden(true)
+            Text(option.quickLabel).foregroundColor(.primary).multilineTextAlignment(.leading)
+                .fixedSize(horizontal:false,vertical:true)
+            Spacer(minLength:4)
+        }.padding(.vertical,10).frame(minHeight:50).contentShape(Rectangle())
+        if full {
+            Menu {
+                Section(tr("Что заменить?","Which pin should be replaced?")) {
+                    PinReplacements(flag:option,pinned:pinned)
+                }
+            } label: { label }
+                .buttonStyle(RowPress())
+                .accessibilityHint(tr("Выберите закрепление для замены","Choose a pin to replace"))
+        } else {
+            HStack(spacing:0) {
+                Button { model.changePin(option) } label: { label }.buttonStyle(RowPress())
+                    .accessibilityValue(selected ? tr("Закреплено","Pinned"):tr("Не закреплено","Unpinned"))
+                    .accessibilityHint(selected ? tr("Открепить","Unpin"):tr("Закрепить","Pin"))
+                if selected, pinned.count > 1, let index = pinned.firstIndex(of:option) {
+                    Menu {
+                        PinMoves(flag:option,pinned:pinned)
+                    } label: {
+                        Image(systemName:"arrow.up.arrow.down").font(.system(size:16,weight:.medium))
+                            .foregroundColor(TokPalette.detail).frame(width:44,height:44).contentShape(Rectangle())
+                    }.accessibilityLabel(tr("Переместить «\(option.quickLabel)»","Move \(option.quickLabel)"))
+                        .accessibilityValue(tr("\(index+1) из \(pinned.count)","\(index+1) of \(pinned.count)"))
+                }
+            }
+        }
     }
 }

@@ -71,6 +71,7 @@ private final class FeedPause: NSObject {
     private let hadModel: Bool
     private let postID: String?
     private var allowResume = false
+    private var revision = 0
 
     init(_ controller: NSObject,_ player: NSObject,in root: UIView) {
         self.root = root
@@ -89,19 +90,31 @@ private final class FeedPause: NSObject {
         if Self.pending === self { Self.pending = nil }
     }
 
-    func release(allowResume: Bool) {
+    func release(allowResume: Bool,afterPrompt: Bool) {
         guard player != nil, UIApplication.shared.applicationState == .active else { return }
         self.allowResume = allowResume
+        revision &+= 1
         Self.pending = self
-        Self.finish()
+        Self.finish(delay:afterPrompt ? 0.38:0.08)
+    }
+
+    static func take(_ controller: NSObject,in root: UIView) -> FeedPause? {
+        guard let pending, pending.root === root, pending.controller === controller,
+              !pending.hadModel || pending.model != nil, obj(controller,"model") === pending.model,
+              string(pending.model,"itemID") == pending.postID,
+              let player = pending.player, obj(controller,"videoController") === player else { return nil }
+        Self.pending = nil
+        return pending
     }
 
     // A replacement may take over our pause. Only a deliberate reveal or a
     // change of filter can start the very same video in the foreground.
-    static func finish() {
+    static func finish(delay: Double = 0.08) {
         guard let pending, Host.instance.presented == nil else { return }
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.08) { [weak pending] in
-            guard let pending, Self.pending === pending, Host.instance.presented == nil else { return }
+        let revision = pending.revision
+        DispatchQueue.main.asyncAfter(deadline:.now()+delay) { [weak pending] in
+            guard let pending, Self.pending === pending, pending.revision == revision,
+                  Host.instance.presented == nil else { return }
             Self.pending = nil
             guard let root = pending.root, let controller = pending.controller, let player = pending.player,
                   !pending.hadModel || pending.model != nil, obj(controller,"model") === pending.model,
@@ -121,6 +134,46 @@ private final class FeedPause: NSObject {
 }
 
 @MainActor
+private final class FeedReveal {
+    // Effects survive changes to the speed, layout and menu, but are retired
+    // when the cell leaves the feed. A one-time choice has the same lifetime.
+    static var active: NSMapTable<Effect,FeedReveal>?
+    weak var root: UIView?
+    let postID: String
+    let reason: String
+    init(_ effect: Effect,view: UIView,id: String,reason: String) {
+        root = view
+        postID = id
+        self.reason = reason
+        if Self.active == nil {
+            Self.active = NSMapTable(keyOptions:[.weakMemory,.objectPointerPersonality],valueOptions:.strongMemory)
+        }
+        Self.active?.setObject(self,forKey:effect)
+    }
+}
+
+// Feed gestures can be installed above the cell. Consume their taps and long
+// presses only on the cover, leaving both its own controls and feed pans intact.
+@MainActor
+private final class CoverTouch: UILongPressGestureRecognizer {
+    override func canPrevent(_ other: UIGestureRecognizer) -> Bool {
+        guard let view, let ancestor = other.view, ancestor !== view,
+              view.isDescendant(of:ancestor) else { return false }
+        return other is UITapGestureRecognizer || other is UILongPressGestureRecognizer
+    }
+}
+
+// Most covers fit without a second scroll view intercepting a feed swipe.
+// Only enable scrolling when large Dynamic Type or landscape needs it.
+private final class CoverViewport: UIScrollView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let overflow = contentSize.height > bounds.height + 1
+        if overflow != isScrollEnabled { isScrollEnabled = overflow }
+    }
+}
+
+@MainActor
 private final class FeedCurtain: UIView, JTDecoration {
     private weak var effect: Effect?
     private weak var controller: NSObject?
@@ -130,58 +183,121 @@ private final class FeedCurtain: UIView, JTDecoration {
     private let original = Model.shared.config
     private var revealed = false
     private let hadModel: Bool
+    private let postID: String?
+    private let revision: Int
+    private let reason: String
+    private let creator: String?
+    private weak var question: UIAlertController?
+    private weak var headingLabel: UILabel?
+    private var acceptingException = false
     private let skipButton = Control(type:.custom)
+    private let viewport = CoverViewport()
     private var automatic: Bool
+    private var advancing = false
 
     init(_ effect: Effect,in view: UIView,reason: String) {
         self.effect = effect
+        self.revision = effect.revision
+        self.reason = reason
+        postID = effect.identity
         controller = effect.owner
-        model = obj(effect.owner,"model")
-        hadModel = model != nil
+        let item = obj(effect.owner,"model")
+        model = item
+        hadModel = item != nil
+        if let item, matches(item,"AWEAwemeModel"), let id = effect.identity,
+           id != "0", id != "-1", let handle = PostTools.author(item),
+           !Model.shared.rules.allowed.contains(account(handle)) { creator = handle }
+        else { creator = nil }
         root = view
         automatic = !Model.shared.config[.holdFiltered]
         super.init(frame:view.bounds)
         autoresizingMask = [.flexibleWidth,.flexibleHeight]
-        backgroundColor = UIColor(white:0.065,alpha:1)
+        backgroundColor = original[.oled] ? .black:UIColor(white:0.065,alpha:1)
         overrideUserInterfaceStyle = .dark
         accessibilityViewIsModal = true
         accessibilityIdentifier = "JerkTok.filteredPost"
+        let shield = CoverTouch(target:self,action:#selector(touchCover(_:)))
+        shield.minimumPressDuration = 0
+        shield.cancelsTouchesInView = false
+        shield.delaysTouchesBegan = false
+        shield.delaysTouchesEnded = false
+        addGestureRecognizer(shield)
         let symbol = UIImageView(image:UIImage(systemName:"eye.slash.fill",withConfiguration:
-            UIImage.SymbolConfiguration(pointSize:35,weight:.medium)))
+            UIImage.SymbolConfiguration(pointSize:34,weight:.medium)))
         symbol.contentMode = .center
         symbol.tintColor = .secondaryLabel
+        symbol.isAccessibilityElement = false
         let heading = label(tr("Публикация скрыта","Post hidden"),size:21,weight:700)
-        let text = Flag(rawValue:reason)?.title ?? Group(rawValue:reason)?.title ??
-            (reason == "minSeconds" ? tr("Короче выбранной длины","Shorter than your minimum"):
-                tr("Длиннее выбранной длины","Longer than your maximum"))
-        let subtitle = label(text,size:15,weight:400)
+        headingLabel = heading
+        heading.accessibilityTraits.insert(.header)
+        let subtitle = label(FeedSignals.explanation(reason),size:15,weight:400)
         subtitle.textColor = .secondaryLabel
         let show = Control(type:.custom)
-        button(show,tr("Показать","Show post"),primary:false)
-        button(skipButton,tr("Дальше","Skip"),primary:true)
-        show.addAction(UIAction { [weak self] _ in self?.reveal() },for:.touchUpInside)
-        skipButton.addAction(UIAction { [weak self] _ in self?.advance(manual:true) },for:.touchUpInside)
-        let actions = UIStackView(arrangedSubviews:[show,skipButton])
-        actions.distribution = .fillEqually
-        actions.spacing = 12
-        actions.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical:.horizontal
-        let stack = UIStackView(arrangedSubviews:[symbol,heading,subtitle,actions])
+        button(show,tr("Показать один раз","Show once"),primary:true)
+        show.accessibilityHint = tr("Открывает эту публикацию, сохраняя фильтры.","Reveals this post and keeps your filters.")
+        button(skipButton,tr("Дальше","Skip"),primary:false)
+        skipButton.accessibilityHint = tr("Переход к следующей публикации.","Moves to the next post.")
+        onRelease(show) { $0.reveal() }
+        onRelease(skipButton) { $0.advance(manual:true) }
+        let stack = UIStackView(arrangedSubviews:[symbol,heading,subtitle,show,skipButton])
+        if let creator {
+            let allow = Control(type:.custom)
+            button(allow,tr("Всегда показывать \(creator)","Always show \(creator)"),primary:false)
+            allow.backgroundColor = .clear
+            allow.accessibilityIdentifier = "JerkTok.alwaysShowCreator"
+            allow.accessibilityHint = tr("Откроется подтверждение исключения для этого автора.",
+                                         "Asks before making an exception for this creator.")
+            onRelease(allow) { $0.offerException() }
+            stack.addArrangedSubview(allow)
+        }
         stack.axis = .vertical
-        stack.spacing = 5
+        stack.spacing = 9
         stack.setCustomSpacing(16,after:symbol)
-        stack.setCustomSpacing(22,after:subtitle)
+        stack.setCustomSpacing(24,after:subtitle)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        viewport.translatesAutoresizingMaskIntoConstraints = false
+        viewport.contentInsetAdjustmentBehavior = .never
+        viewport.delaysContentTouches = false
+        viewport.alwaysBounceVertical = false
+        addSubview(viewport)
+        viewport.addSubview(stack)
+        let layout = viewport.contentLayoutGuide
+        let frame = viewport.frameLayoutGuide
         let width = stack.widthAnchor.constraint(equalToConstant:328)
         width.priority = .defaultHigh
+        let center = layout.heightAnchor.constraint(equalTo:frame.heightAnchor)
+        center.priority = .defaultLow
         NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo:safeAreaLayoutGuide.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo:safeAreaLayoutGuide.centerYAnchor),
+            viewport.topAnchor.constraint(equalTo:safeAreaLayoutGuide.topAnchor),
+            viewport.bottomAnchor.constraint(equalTo:safeAreaLayoutGuide.bottomAnchor),
+            viewport.leadingAnchor.constraint(equalTo:leadingAnchor),viewport.trailingAnchor.constraint(equalTo:trailingAnchor),
+            layout.widthAnchor.constraint(equalTo:frame.widthAnchor),
+            layout.heightAnchor.constraint(greaterThanOrEqualTo:frame.heightAnchor),center,
+            stack.centerXAnchor.constraint(equalTo:layout.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo:layout.centerYAnchor),
+            stack.topAnchor.constraint(greaterThanOrEqualTo:layout.topAnchor,constant:12),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo:layout.bottomAnchor,constant:-12),
             stack.widthAnchor.constraint(lessThanOrEqualTo:safeAreaLayoutGuide.widthAnchor,constant:-36),width
         ])
         skipButton.isHidden = FeedStep(view) == nil
     }
     required init?(coder: NSCoder) { nil }
+
+    @objc private func touchCover(_ gesture: CoverTouch) {
+        if gesture.state == .began { automatic = false }
+    }
+
+    private func onRelease(_ button: Control,_ run: @escaping (FeedCurtain) -> Void) {
+        button.addAction(UIAction { [weak self] _ in
+            self?.automatic = false
+            // The outer feed can still be tracking the finger during
+            // touchUpInside. Resolve after UIKit finishes that touch.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.ready else { return }
+                run(self)
+            }
+        },for:.touchUpInside)
+    }
 
     private func label(_ title: String,size: CGFloat,weight: Int) -> UILabel {
         let v = UILabel()
@@ -189,9 +305,7 @@ private final class FeedCurtain: UIView, JTDecoration {
         v.font = TypeScale.text(size,weight:weight)
         v.adjustsFontForContentSizeCategory = true
         v.textAlignment = .center
-        v.numberOfLines = 2
-        v.adjustsFontSizeToFitWidth = true
-        v.minimumScaleFactor = 0.75
+        v.numberOfLines = 0
         return v
     }
 
@@ -199,40 +313,74 @@ private final class FeedCurtain: UIView, JTDecoration {
         let c = Model.shared.config
         button.backgroundColor = primary ? UIColor(c.tint):.tertiarySystemFill
         button.setTitleColor(primary ? UIColor(c.contrastOnTint):.white,for:.normal)
+        button.setTitleColor((primary ? UIColor(c.contrastOnTint):UIColor.white).withAlphaComponent(0.55),for:.highlighted)
         button.setTitle(title,for:.normal)
         button.titleLabel?.font = TypeScale.text(16,weight:600)
-        button.titleLabel?.adjustsFontSizeToFitWidth = true
-        button.titleLabel?.minimumScaleFactor = 0.7
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.titleLabel?.lineBreakMode = .byWordWrapping
+        button.titleLabel?.numberOfLines = 0
+        button.titleLabel?.textAlignment = .center
         button.layer.cornerRadius = 12
         button.layer.cornerCurve = .continuous
         let height = button.heightAnchor.constraint(greaterThanOrEqualToConstant:48)
         height.priority = .defaultHigh
         height.isActive = true
-        button.accessibilityIdentifier = primary ? "JerkTok.skipPost":"JerkTok.showPost"
+        button.accessibilityIdentifier = primary ? "JerkTok.showPost":"JerkTok.skipPost"
     }
 
     private var samePost: Bool {
         guard let controller, let root, root === (controller as? UIViewController)?.viewIfLoaded else { return false }
-        return (!hadModel || model != nil) && obj(controller,"model") === model
+        return (!hadModel || model != nil) && obj(controller,"model") === model &&
+            (postID == nil || string(model,"itemID") == postID)
+    }
+
+    private var ready: Bool {
+        guard !advancing, let root, superview === root, samePost, effect?.revision == revision,
+              FeedStep.centered(root), let window = root.window, window.isKeyWindow,
+              Host.instance.presented == nil else { return false }
+        return true
     }
 
     func present() {
-        guard let effect, let root, samePost else { return }
+        guard let effect, let root, let controller, samePost else { return }
+        pause = FeedPause.take(controller,in:root)
+        let observer = NotificationCenter.default
+        observer.addObserver(self,selector:#selector(active),name:UIApplication.didBecomeActiveNotification,object:nil)
+        observer.addObserver(self,selector:#selector(cancelQuestion),name:UIApplication.willResignActiveNotification,object:nil)
         effect.install(self,in:root)
         effect.rollback.append { [weak self] in self?.retire() }
         advance(manual:false)
+        if !advancing, UIAccessibility.isVoiceOverRunning, ready {
+            UIAccessibility.post(notification:.layoutChanged,argument:headingLabel)
+        }
         for delay in [0.20,0.55,1.10] {
             effect.later(delay) { [weak self] _,_ in self?.advance(manual:false) }
         }
     }
 
+    @objc private func active() {
+        guard ready else { return }
+        advance(manual:false)
+        effect?.later(0.25) { [weak self] _,_ in self?.advance(manual:false) }
+    }
+
     private func advance(manual: Bool) {
-        guard let root, let controller, superview === root, samePost, FeedStep.centered(root) else { return }
+        guard ready, question == nil, let root, let controller else { return }
         let step = FeedStep(root)
         skipButton.isHidden = step == nil
-        if manual || automatic, step?.advance(manual:manual) == true {
-            automatic = false
-            return
+        if manual || automatic, let step {
+            advancing = true
+            if step.advance(manual:manual) {
+                automatic = false
+                // The native feed can decline a move while it refreshes. Do
+                // not queue another skip if the same post stays on screen.
+                effect?.later(0.55) { [weak self] _,_ in
+                    self?.advancing = false
+                    self?.advance(manual:false)
+                }
+                return
+            }
+            advancing = false
         }
         if let player = obj(controller,"videoController"), JTFilteredPlayback(controller,false) {
             pause = FeedPause(controller,player,in:root)
@@ -240,23 +388,91 @@ private final class FeedCurtain: UIView, JTDecoration {
     }
 
     private func reveal() {
-        guard let root, let controller, let effect, superview === root, samePost else { return }
+        guard ready, question == nil, let root, let controller, let effect else { return }
         automatic = false
         revealed = true
+        if let postID, postID != "0", postID != "-1" {
+            _ = FeedReveal(effect,view:root,id:postID,reason:reason)
+        }
         effect.undo()
         effect.feed(controller,root,revealed:true)
         UIAccessibility.post(notification:.layoutChanged,argument:nil)
     }
 
+    private func offerException() {
+        guard ready, question == nil, let creator, let model, PostTools.author(model) == creator,
+              let presenter = Host.instance.top, !(presenter is UIAlertController),
+              presenter.viewIfLoaded?.window === window, presenter.presentedViewController == nil,
+              !presenter.isBeingDismissed else { return }
+        automatic = false
+        if Model.shared.rules.allowed.contains(account(creator)) { reveal(); return }
+        let alert = UIAlertController(
+            title:tr("Всегда показывать \(creator)?","Always show \(creator)?"),
+            message:tr("Фильтры ленты больше не скроют публикации этого автора. Изменить выбор можно в разделе «Всегда показывать».",
+                       "Feed filters will no longer hide posts by this creator. You can change this in Always show these creators."),
+            preferredStyle:.alert)
+        alert.addAction(UIAlertAction(title:tr("Отмена","Cancel"),style:.cancel) { [weak self] _ in
+            self?.question = nil
+        })
+        alert.addAction(UIAlertAction(title:tr("Всегда показывать","Always show"),style:.default) { [weak self,weak alert] _ in
+            guard let self, let alert, self.question === alert, self.ready, let current = self.model,
+                  PostTools.author(current) == creator, let root = self.root else { return }
+            self.question = nil
+            let key = account(creator)
+            if Model.shared.rules.allowed.contains(key) { self.reveal(); return }
+            var config = Model.shared.config
+            guard config[.alwaysShow].count < 500 else {
+                Notice.show(tr("В списке уже 500 авторов","This list already has 500 creators"),in:root)
+                return
+            }
+            config[.alwaysShow].append(creator)
+            config[.authors].removeAll { account($0) == key }
+            self.acceptingException = true
+            Model.shared.config = config
+            self.acceptingException = false
+            guard Model.shared.rules.allowed.contains(key) else { return }
+            Notice.show(tr("\(creator) добавлен в «Всегда показывать»","Always showing posts by \(creator)"),in:root)
+        })
+        question = alert
+        presenter.present(alert,animated:true)
+    }
+
+    @objc private func cancelQuestion() {
+        if let question, question.presentingViewController != nil, !question.isBeingDismissed {
+            question.dismiss(animated:false)
+        }
+        question = nil
+    }
+
     private func retire() {
+        NotificationCenter.default.removeObserver(self)
+        cancelQuestion()
         guard samePost else { return }
-        pause?.release(allowResume:revealed || original != Model.shared.config)
+        pause?.release(allowResume:revealed || original != Model.shared.config,afterPrompt:acceptingException)
         pause = nil
     }
 }
 
 extension Effect {
     static func resumeFilteredPost() { FeedPause.finish() }
+    func keepsReveal(_ view: UIView,reason: String?) -> Bool {
+        guard let item = FeedReveal.active?.object(forKey:self) else { return false }
+        guard item.root === view, item.postID == identity, Model.shared.config.filtersFeed,
+              reason == nil || item.reason == reason else {
+            FeedReveal.active?.removeObject(forKey:self)
+            return false
+        }
+        return true
+    }
+    static func coveredAction(_ sender: NSObject) -> Bool {
+        guard let post = Host.instance.post, let root = post.viewIfLoaded,
+              root.subviews.contains(where:{ $0 is FeedCurtain && $0.displayed }) else { return false }
+        if sender === post { return true }
+        if let view = sender as? UIView { return view.isDescendant(of:root) }
+        if let vc = sender as? UIViewController { return vc.viewIfLoaded?.isDescendant(of:root) == true }
+        guard let current = obj(post,"model") else { return false }
+        return obj(sender,"aweme") === current || obj(sender,"model") === current
+    }
     func filterPost(_ view: UIView,reason: String) {
         FeedCurtain(self,in:view,reason:reason).present()
     }

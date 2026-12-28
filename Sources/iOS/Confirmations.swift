@@ -134,6 +134,7 @@ enum Confirmations {
     static func route(_ sender: NSObject,_ action: String,_ next: JTContinuation) {
         let c = Model.shared.config
         if action == "double" && c[.noDouble] { return }
+        if c.filtersFeed, Effect.coveredAction(sender) { return }
         guard let flag = Flag(rawValue:action == "double" ? "likeVideo":action),
               flag != committed, c[flag] else { next.resume(); return }
         let item = subject(sender,flag)
@@ -151,7 +152,8 @@ enum Confirmations {
             guard let source, let window, window.isKeyWindow, Host.instance.top === source,
                   source.viewIfLoaded?.window === window, source.viewIfLoaded?.displayed == true,
                   !source.isBeingDismissed, !source.isMovingFromParent,
-                  source.presentedViewController == nil, Model.shared.config[flag] else { return }
+                  source.presentedViewController == nil, Model.shared.config[flag],
+                  !Model.shared.config.filtersFeed || !Effect.coveredAction(sender) else { return }
             let currentItem = subject(sender,flag)
             guard currentItem === item, identity(currentItem,flag) == targetID, actionState(currentItem,flag) == state else {
                 Notice.show(tr("Объект изменился. Действие отменено.","The item changed. Action cancelled."),in:source.viewIfLoaded)

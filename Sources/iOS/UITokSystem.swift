@@ -92,6 +92,7 @@ extension EnvironmentValues {
 }
 
 struct SettingsPage<Content:View>: View {
+    var search:String? = nil
     @ViewBuilder var content: () -> Content
     @Environment(\.settingsTarget) private var target
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -103,6 +104,11 @@ struct SettingsPage<Content:View>: View {
                     .frame(maxWidth:730).frame(maxWidth:.infinity)
             }
             .background(CanvasColor())
+            .onChange(of:search) { value in
+                // Closing a long results list must return to the search field,
+                // not the same offset somewhere in the normal settings list.
+                if value?.isEmpty == true { reader.scrollTo("JerkTok.search",anchor:.top) }
+            }
             .task(id:target) {
                 guard let target else { return }
                 // Allow the pushed page and any newly enabled rows to settle.
@@ -220,26 +226,103 @@ struct SettingChoices<Content:View>: View {
     }
 }
 
+extension Model {
+    func changePin(_ flag:Flag,replacing previous:Flag? = nil) {
+        guard flag.canPin else { return }
+        let current = config.pinned ?? []
+        if let previous {
+            guard !current.contains(flag), let index = current.firstIndex(of:previous) else { return }
+            var updated = current
+            updated[index] = flag
+            config.pinned = updated
+        } else {
+            setPinned(flag,!current.contains(flag))
+        }
+        reportPinChange(flag,from:current)
+    }
+
+    func movePin(_ flag:Flag,by offset:Int) {
+        guard offset == 1 || offset == -1, let current = config.pinned,
+              let index = current.firstIndex(of:flag), current.indices.contains(index+offset) else { return }
+        var updated = current
+        updated.swapAt(index,index+offset)
+        config.pinned = updated
+        reportPinChange(flag,from:current)
+    }
+
+    private func reportPinChange(_ flag:Flag,from previous:[Flag]) {
+        let pinned = config.pinned ?? []
+        guard pinned != previous else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        guard UIAccessibility.isVoiceOverRunning else { return }
+        let status: String
+        if let i = pinned.firstIndex(of:flag) {
+            status = tr("Закреплено, \(i+1) из \(pinned.count)","Pinned, \(i+1) of \(pinned.count)")
+        } else { status = tr("Откреплено","Unpinned") }
+        UIAccessibility.post(notification:.announcement,argument:flag.quickLabel + ". " + status)
+    }
+}
+
+struct PinMoves: View {
+    let flag:Flag
+    let pinned:[Flag]
+    var body: some View {
+        if let index = pinned.firstIndex(of:flag) {
+            if index > 0 {
+                Button { Model.shared.movePin(flag,by:-1) } label: {
+                    Label(tr("Переместить выше","Move up"),systemImage:"arrow.up")
+                }
+            }
+            if index+1 < pinned.count {
+                Button { Model.shared.movePin(flag,by:1) } label: {
+                    Label(tr("Переместить ниже","Move down"),systemImage:"arrow.down")
+                }
+            }
+        }
+    }
+}
+
+struct PinReplacements: View {
+    let flag:Flag
+    let pinned:[Flag]
+    var body: some View {
+        ForEach(pinned,id:\.self) { previous in
+            Button(previous.quickLabel) { Model.shared.changePin(flag,replacing:previous) }
+        }
+    }
+}
+
 struct PinAction: ViewModifier {
     let flag:Flag
     @ObservedObject var model = Model.shared
-    private var pinned:Bool { model.config.pinned?.contains(flag) == true }
-    private var full:Bool { !pinned && (model.config.pinned?.count ?? 0) >= 5 }
-    private var title:String {
-        if pinned { return tr("Открепить","Unpin") }
-        if full { return tr("Уже закреплено 5","Already pinned 5") }
-        return tr("Закрепить в JerkTok","Pin to JerkTok")
-    }
-    private func pin() { model.setPinned(flag,!pinned) }
+    @State private var replacing = false
     @ViewBuilder func body(content:Content) -> some View {
         if flag.canPin {
-            let row = content.contextMenu {
-                Button(action:pin) {
-                    Label(title,systemImage:pinned || full ? "pin.slash":"pin")
-                }.disabled(full)
+            let pinned = model.config.pinned ?? []
+            let active = pinned.contains(flag)
+            let full = !active && pinned.count >= 5
+            let title = full ? tr("Заменить закрепление","Replace a pin"):
+                (active ? tr("Открепить","Unpin"):tr("Закрепить в JerkTok","Pin to JerkTok"))
+            content.contextMenu {
+                if full {
+                    Menu {
+                        PinReplacements(flag:flag,pinned:pinned)
+                    } label: { Label(title,systemImage:"arrow.left.arrow.right") }
+                } else {
+                    Button { model.changePin(flag) } label: {
+                        Label(title,systemImage:active ? "pin.slash":"pin")
+                    }
+                    if active { PinMoves(flag:flag,pinned:pinned) }
+                }
             }
-            if full { row }
-            else { row.accessibilityAction(named:Text(title),pin) }
+            .accessibilityAction(named:Text(title)) {
+                if full { replacing = true } else { model.changePin(flag) }
+            }
+            .confirmationDialog(tr("Что заменить?","Which pin should be replaced?"),
+                                isPresented:$replacing,titleVisibility:.visible) {
+                PinReplacements(flag:flag,pinned:pinned)
+                Button(tr("Отмена","Cancel"),role:.cancel) {}
+            }
         } else { content }
     }
 }
@@ -377,7 +460,7 @@ struct ValueSlider: View {
 struct SearchLine: View {
     let placeholder: String
     @Binding var text: String
-    @FocusState private var focus: Bool
+    @FocusState.Binding var focus: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var size
     var body: some View {
@@ -385,9 +468,12 @@ struct SearchLine: View {
         HStack(spacing:11) {
             HStack(spacing:9) {
                 Image(systemName:"magnifyingglass").font(.system(size:16,weight:.medium)).foregroundColor(.secondary)
+                    .frame(minHeight:44).contentShape(Rectangle()).onTapGesture { focus = true }.accessibilityHidden(true)
                 TextField("",text:$text,prompt:Text(short).foregroundColor(TokPalette.detail)).focused($focus)
                     .submitLabel(.search).textInputAutocapitalization(.never).disableAutocorrection(true)
-                    .tokFont(16).accessibilityLabel(placeholder).accessibilityIdentifier("JerkTok.search")
+                    .onSubmit { focus = false }
+                    .tokFont(16).frame(minHeight:44).contentShape(Rectangle()).onTapGesture { focus = true }
+                    .accessibilityLabel(placeholder).accessibilityIdentifier("JerkTok.search")
                 if !text.isEmpty {
                     Button { text = "" } label: {
                         Image(systemName:"xmark.circle.fill").font(.system(size:18)).foregroundColor(.secondary)
@@ -396,7 +482,6 @@ struct SearchLine: View {
                 }
             }.padding(.leading,13).padding(.trailing,6).frame(minHeight:44)
                 .background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:11,style:.continuous))
-                .contentShape(Rectangle()).onTapGesture { focus = true }
             if focus {
                 Button { text = ""; focus = false } label: {
                     if size.isAccessibilitySize { Image(systemName:"xmark").font(.system(size:18,weight:.medium)) }
@@ -407,5 +492,7 @@ struct SearchLine: View {
                     .transition(.move(edge:.trailing).combined(with:.opacity))
             }
         }.animation(reduced ? nil:.easeInOut(duration:0.18),value:focus)
+            .onDisappear { focus = false }
+            .id("JerkTok.search")
     }
 }

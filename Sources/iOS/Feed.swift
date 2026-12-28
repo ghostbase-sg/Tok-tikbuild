@@ -34,9 +34,12 @@ extension Effect {
             nodes = result
             return result
         }
-        if !revealed, config.filtersFeed, let reason = FeedSignals.reason(owner,post:post,views:visible) {
-            filterPost(view,reason:reason)
-            return
+        if !revealed {
+            let reason = config.filtersFeed ? FeedSignals.reason(owner,post:post,views:visible):nil
+            if !keepsReveal(view,reason:reason), let reason {
+                filterPost(view,reason:reason)
+                return
+            }
         }
         if config[.noRefresh] || config.wantsOverlays || focus {
             applyOverlays(config.wantsOverlays || focus ? visible():[],view,focus:focus)

@@ -6,7 +6,8 @@ struct MediaSource: Equatable, Sendable {
     enum Kind: String, Sendable { case video, image, voice }
     let mirrors: [URL]
     let kind: Kind
-    init?(_ candidates: [String],kind: Kind) {
+    let requiresAudio: Bool
+    init?(_ candidates: [String],kind: Kind,requiresAudio: Bool = false) {
         var unique = Set<URL>()
         var urls: [URL] = []
         // A post can repeat every URL in the primary array before exposing
@@ -21,6 +22,7 @@ struct MediaSource: Equatable, Sendable {
         guard !urls.isEmpty else { return nil }
         mirrors = urls
         self.kind = kind
+        self.requiresAudio = kind == .video && requiresAudio
     }
     static func fileType(_ bytes: [UInt8],kind: Kind) -> String? {
         guard bytes.count >= 12 else { return nil }

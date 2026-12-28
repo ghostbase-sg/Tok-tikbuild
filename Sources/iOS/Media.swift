@@ -69,8 +69,8 @@ enum Media {
 
     private static func videos(_ post: NSObject,_ permission: PostPermission) -> VideoRenditions {
         let video = obj(post,"video")
-        // Only download assets explicitly exposed as such by the post. Never
-        // substitute a streaming URL, modify a watermark, or rewrite a URL.
+        // Standard and audio exports stay on the post's explicit downloads.
+        // Clean video has a separate, quality-aware list of direct files.
         return VideoRenditions(permission:permission,
             clean:permission.clean ? source(obj(video,"downloadNoWatermarkURL"),.video):nil,
             standard:source(obj(video,"downloadURL"),.video),
@@ -142,13 +142,8 @@ enum Media {
             guard c[.saveImages], photos.count <= 100 else { return nil }
             return photos.count == 1 ? tr("Сохранить фото","Save photo"):tr("Сохранить всю карусель","Save full carousel")
         }
-        // A non-nil download model can contain an empty or unusable URL
-        // list. In that case the first tap should open the explanatory menu.
-        guard c[.saveMedia], let video = obj(post,"video") else { return nil }
-        if c.videoCopy == .clean, source(obj(video,"downloadNoWatermarkURL"),.video) == nil {
-            guard publicVideo(post,permission:policy) != nil else { return nil }
-            return tr("Искать копию без знака через DrummerDuck","Look for a watermark-free copy with DrummerDuck")
-        }
+        guard c[.saveMedia], let video = obj(post,"video"),
+              c.videoCopy != .clean || canOfferVideo(video) else { return nil }
         return c.videoCopy == .clean ? tr("Сохранить видео без водяного знака","Save video without a watermark"):
             tr("Сохранить видео","Save video")
     }
@@ -169,17 +164,17 @@ enum Media {
             Transfer.start(standard,from:view,clean:false,stillCurrent:stillCurrent)
         } else if c[.saveMedia], photos.isEmpty {
             let option = c.videoCopy ?? .best
-            let copies = videos(post,p)
-            if option != .standard, p.clean, copies.clean != nil || publicVideo(post,permission:p) != nil {
-                saveVideo(post,from:view,files:copies.clean.map { [$0] } ?? [],size:c.videoSize ?? .source,
-                          stillCurrent:stillCurrent)
-                return
+            let size = c.videoSize ?? .source
+            if option != .standard && p.clean {
+                let files = directFiles(post,permission:p)
+                if !files.options.isEmpty {
+                    saveDirect(post,in:view,size:size,stillCurrent:stillCurrent,prepared:files)
+                    return
+                }
             }
-            guard let choice = copies.select(option) else {
-                Notice.show(option == .clean ? noClean:noPermission,in:view)
-                return
-            }
-            Transfer.start([choice.file],from:view,size:c.videoSize ?? .source,clean:choice.clean,stillCurrent:stillCurrent)
+            guard option != .clean else { Notice.show(noClean,in:view); return }
+            guard let file = videos(post,p).standard else { Notice.show(noPermission,in:view); return }
+            Transfer.start([file],from:view,size:size,clean:false,stillCurrent:stillCurrent)
         } else { Notice.show(tr("Удерживайте кнопку для выбора файла","Hold the button to choose a file"),in:view) }
     }
     typealias Action = (String,String,@escaping (NSObject,UIView) -> Void) -> UIAction
@@ -266,14 +261,11 @@ enum Media {
                 guard allowed.save, clean != true || allowed.clean, !audio || allowed.audio else {
                     Notice.show(noPermission,in:view); return
                 }
-                if clean == true, !audio, files.first?.kind == .video || files.isEmpty {
-                    // Menu construction can precede a URL refresh. Resolve
-                    // the current clean file again on the initiating tap.
-                    let fresh = videos(current,allowed).clean
-                    saveVideo(current,from:view,files:fresh.map { [$0] } ?? [],size:size,stillCurrent:stillCurrent)
-                } else {
-                    Transfer.start(files,from:view,size:size,audio:audio,clean:clean,stillCurrent:stillCurrent)
+                if clean == true, !audio, files.first?.kind == .video {
+                    saveDirect(current,in:view,size:size,stillCurrent:stillCurrent)
+                    return
                 }
+                Transfer.start(files,from:view,size:size,audio:audio,clean:clean,stillCurrent:stillCurrent)
             }
             if #available(iOS 16.0,*) { item.subtitle = subtitle }
             else if let subtitle { item.title = title+" · "+subtitle }
@@ -282,33 +274,34 @@ enum Media {
         let album = photoList(post)
         let copies = videos(post,policy)
         if c[.saveMedia], album.isEmpty {
-            let reserveOnly = copies.clean == nil && publicVideo(post,permission:policy) != nil
+            let available = directFiles(post,permission:policy)
+            let cleanFile = available.ordered(size).first?.file
             var quality = [UIMenuElement]()
             var choices: [(MediaSource?,Bool,String,String,Bool)] = [
-                (copies.clean,true,tr("Без водяного знака","No watermark"),"arrow.down.circle.fill",true),
+                (cleanFile,true,tr("Без водяного знака","No watermark"),"arrow.down.circle.fill",true),
                 (copies.standard,false,tr("Обычная копия","Standard copy"),"arrow.down.circle",true),
                 (copies.h264,false,"H.264","film",false)
             ]
             if choice == .standard { choices.swapAt(0,1) }
             for (file,clean,title,icon,direct) in choices {
-                guard file != nil || (clean && reserveOnly) else { continue }
-                let source = file.map { [$0] } ?? []
-                let detail = clean && reserveOnly ? "DrummerDuck · " + size.title:size.title
+                guard let file else { continue }
                 // A download can have the same mirror list as the H.264
                 // variant. Use the role, not URL equality, for direct actions.
                 if direct {
-                    downloads.append(save(title,icon,source,clean:clean,size:size,subtitle:detail))
+                    downloads.append(save(title,icon,[file],clean:clean,size:size,
+                                          subtitle:clean ? available.detail(size):size.title))
                 }
-                let more = VideoSize.allCases.map {
-                    save($0.title,$0 == size ? "checkmark.circle":"arrow.down",source,clean:clean,size:$0,
-                         subtitle:clean && reserveOnly ? "DrummerDuck":nil)
+                let more = VideoSize.allCases.map { target in
+                    let detail = clean ? available.detail(target):nil
+                    return save(target.title,target == size ? "checkmark.circle":"arrow.down", [file],
+                                clean:clean,size:target,subtitle:detail == target.title ? nil:detail)
                 }
                 quality.append(UIMenu(title:title,image:UIImage(systemName:icon),children:more))
             }
-            if copies.clean == nil && !reserveOnly {
+            if cleanFile == nil {
                 downloads.insert(unavailableClean(policy),at:choice == .clean ? 0:downloads.count)
             }
-            if copies.standard == nil && copies.clean == nil && !reserveOnly {
+            if copies.standard == nil && cleanFile == nil {
                 downloads.append(disabled(tr("Нет готового видео для скачивания","No video file available for download"),icon:"video.slash"))
             }
             if !quality.isEmpty {

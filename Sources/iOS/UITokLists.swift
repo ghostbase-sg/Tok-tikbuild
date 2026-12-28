@@ -74,7 +74,14 @@ struct EditList: View {
     @State private var entry = ""
     @State private var filter = ""
     @State private var clear = false
+    @State private var pendingRemoval = [String]()
+    @State private var history = [Removal]()
     @FocusState private var focused: Bool
+    private struct Removal {
+        let before, after:[String]
+        let query:String
+        let previews:[String:UIImage]
+    }
     private var values: [String] { model.config[group] }
     private var filtered: [String] {
         let key = normal(filter)
@@ -89,6 +96,7 @@ struct EditList: View {
     }
     var body: some View {
         let rows = filtered
+        let searching = !normal(filter).isEmpty
         let pending = additions.count
         List {
             if group != .blockedImages {
@@ -120,10 +128,18 @@ struct EditList: View {
                 Section { Text(group.explanation).font(.subheadline).foregroundColor(.secondary) }
             } else if values.count > 6 || !filter.isEmpty {
                 Section {
-                    Label {
+                    HStack(spacing:10) {
+                        Image(systemName:"magnifyingglass").foregroundColor(.secondary).accessibilityHidden(true)
                         TextField(tr("Найти в списке","Find in list"),text:$filter)
                             .textInputAutocapitalization(.never).disableAutocorrection(true)
-                    } icon: { Image(systemName:"magnifyingglass").foregroundColor(.secondary) }
+                            .submitLabel(.search)
+                        if !filter.isEmpty {
+                            Button { filter = "" } label: {
+                                Image(systemName:"xmark.circle.fill").foregroundColor(.secondary)
+                                    .frame(width:44,height:44).contentShape(Rectangle())
+                            }.buttonStyle(.borderless).accessibilityLabel(tr("Очистить поиск","Clear search"))
+                        }
+                    }.frame(minHeight:44)
                 }
             }
             Section {
@@ -150,14 +166,21 @@ struct EditList: View {
                             }.buttonStyle(.borderless)
                         }
                     } else { Text(s) }
-                }.onDelete { indexes in remove(indexes.map { rows[$0] }) }
+                }.onDelete { indexes in
+                    remove(indexes.compactMap { rows.indices.contains($0) ? rows[$0]:nil })
+                }
             } header: {
                 SettingValue {
-                    Text("\(values.count) / 500").monospacedDigit()
+                    Text(searching ? tr("\(rows.count) из \(values.count)","\(rows.count) of \(values.count)"):
+                        "\(values.count) / 500").monospacedDigit().textCase(nil)
                 } value: {
-                    if !values.isEmpty {
-                        Button(role:.destructive) { clear = true } label: {
-                            Text(tr("Очистить","Clear")).textCase(nil).frame(minHeight:44)
+                    if !rows.isEmpty {
+                        Button(role:.destructive) {
+                            pendingRemoval = rows
+                            clear = true
+                        } label: {
+                            Text(searching ? tr("Удалить найденные","Remove matches"):tr("Очистить","Clear"))
+                                .textCase(nil).frame(minHeight:44)
                         }
                     }
                 }
@@ -165,9 +188,24 @@ struct EditList: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle(group.title).navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement:.primaryAction) { EditButton() } }
-        .confirmationDialog(tr("Очистить список?","Clear this list?"),isPresented:$clear,titleVisibility:.visible) {
-            Button(tr("Удалить все записи","Remove all entries"),role:.destructive) { remove(values) }
+        .toolbar {
+            ToolbarItem(placement:.navigationBarTrailing) {
+                if history.last?.after == values {
+                    Button(action:undo) {
+                        Image(systemName:"arrow.uturn.backward").frame(minWidth:36,minHeight:44)
+                    }
+                    .accessibilityLabel(tr("Отменить удаление","Undo deletion"))
+                    .accessibilityIdentifier("JerkTok.filter.undo")
+                }
+            }
+            ToolbarItem(placement:.primaryAction) { EditButton() }
+        }
+        .confirmationDialog(searching ? tr("Удалить только найденные записи?","Remove only the matching entries?"):
+                                tr("Очистить список?","Clear this list?"),isPresented:$clear,titleVisibility:.visible) {
+            Button(tr("Удалить (\(pendingRemoval.count))","Remove (\(pendingRemoval.count))"),role:.destructive) {
+                remove(pendingRemoval)
+                pendingRemoval = []
+            }
             Button(tr("Отмена","Cancel"),role:.cancel) {}
         }
     }
@@ -183,17 +221,61 @@ struct EditList: View {
         c[group] = values + pending
         model.config = c
         guard model.config[group] == c[group] else { return }
+        history.removeAll()
         entry = ""
         filter = ""
         focused = true
     }
     private func remove(_ pending:[String]) {
-        if group == .blockedImages {
-            for s in pending { Visible.blockedPreviews.removeObject(forKey:s as NSString) }
-        }
+        let before = values
         let keys = Set(pending)
-        model.config[group] = values.filter { !keys.contains($0) }
-        if values.isEmpty { filter = "" }
+        let after = before.filter { !keys.contains($0) }
+        guard before != after else { return }
+        model.config[group] = after
+        guard values == after else { return }
+        var previews = [String:UIImage]()
+        if group == .blockedImages {
+            for key in keys {
+                previews[key] = Visible.blockedPreviews.object(forKey:key as NSString)
+                Visible.blockedPreviews.removeObject(forKey:key as NSString)
+            }
+        }
+        // Keep only this editor's recent changes in memory. An unrelated
+        // change to this list must never be replaced by an old snapshot.
+        if history.last?.after != before { history.removeAll() }
+        if history.count == 5 { history.removeFirst() }
+        history.append(Removal(before:before,after:after,query:filter,previews:previews))
+        if filtered.isEmpty { filter = "" }
+        UIImpactFeedbackGenerator(style:.soft).impactOccurred()
+        if UIAccessibility.isVoiceOverRunning {
+            let count = before.count-after.count
+            UIAccessibility.post(notification:.announcement,argument:
+                tr("Удалено \(count). Кнопка отмены вверху.","Removed \(count). Undo is in the toolbar."))
+        }
+    }
+    private func undo() {
+        guard let last = history.last, last.after == values else { return }
+        model.config[group] = last.before
+        guard values == last.before else { return }
+        for (key,image) in last.previews { Visible.blockedPreviews.setObject(image,forKey:key as NSString) }
+        history.removeLast()
+        if filter.isEmpty { filter = last.query }
+        UISelectionFeedbackGenerator().selectionChanged()
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification:.announcement,argument:tr("Удаление отменено","Deletion undone"))
+        }
+    }
+}
+
+extension Settings {
+    // Usernames, keywords and blocked image identifiers are kept separate
+    // from tab order and visibility, which are part of the layout.
+    private static let personalGroups = Group.allCases.filter { ![Group.tabOrder,.hiddenTabs,.topTabs].contains($0) }
+    var personalListCount:Int { Self.personalGroups.filter { !self[$0].isEmpty }.count }
+    func replacingPersonalLists(with other:Settings) -> Settings {
+        var result = self
+        for group in Self.personalGroups { result.lists[group.rawValue] = other.lists[group.rawValue] }
+        return result
     }
 }
 
@@ -202,6 +284,7 @@ struct DataSettings: View {
     @State private var exporting = false
     @State private var importing = false
     @State private var payload: Payload?
+    @State private var fileName = "JerkTok-settings"
     @State private var proposed: Settings?
     @State private var offer = false
     @State private var reading = false
@@ -234,13 +317,13 @@ struct DataSettings: View {
                     row(tr("Импорт из файла","Import from file"),symbol:"square.and.arrow.down") { importing = true }
                 }
                 Divider().padding(.leading,34)
-                row(tr("Экспорт в файл","Export to file"),symbol:"square.and.arrow.up") {
-                    do { payload = Payload(try model.config.encode()); exporting = true }
-                    catch { importFailure = false; fileFailed = true }
-                }.disabled(reading)
+                exportRow.disabled(reading)
             }.indexed("transfer")
-            Note(tr("В файл входят настройки и фильтры. История чатов, блокировки и выбор режима DrummerDuck остаются на устройстве.",
-                    "The file includes preferences and filters. Chat history, chat locks and your DrummerDuck choice stay on this device."))
+            Note(model.config.personalListCount > 0
+                ? tr("Для обмена выберите «Без личных списков». Ники, фильтры и список заблокированных изображений останутся на устройстве. История чатов и блокировки чатов не экспортируются.",
+                     "Choose Without personal lists to leave out usernames, filters and blocked images. Chat history and chat locks are never exported.")
+                : tr("В файл входят настройки и оформление. История чатов и блокировки остаются на устройстве.",
+                     "The file includes preferences and appearance. Chat history and chat locks stay on this device."))
             Card {
                 NavigationLink { Installation() } label: {
                     HStack(spacing:12) {
@@ -270,29 +353,33 @@ struct DataSettings: View {
                 if !cancelled(error) { importFailure = true; fileFailed = true }
             }
         }
-        .fileExporter(isPresented:$exporting,document:payload,contentType:.json,defaultFilename:"JerkTok-settings") {
+        .fileExporter(isPresented:$exporting,document:payload,contentType:.json,defaultFilename:fileName) {
             if case .failure(let error) = $0, !cancelled(error) { importFailure = false; fileFailed = true }
             payload = nil
         }
         .alert(tr("Импортировать настройки?","Import settings?"),isPresented:$offer,presenting:proposed) { values in
-            Button(tr("Заменить","Replace"),role:.destructive) { apply(values) }
+            if model.config.personalListCount + values.personalListCount > 0 {
+                Button(tr("Сохранить мои списки","Keep my lists")) {
+                    apply(values.replacingPersonalLists(with:model.config))
+                }
+            }
+            Button(tr("Заменить всё","Replace all"),role:.destructive) { apply(values) }
             Button(tr("Отмена","Cancel"),role:.cancel) { proposed = nil }
         } message: { values in
             let count = values.enabled.count
-            let lists = values.lists.values.filter { !$0.isEmpty }.count
-            Text(tr("Активных переключателей — \(count). Списков — \(lists). Текущие настройки JerkTok будут заменены.",
-                    "\(count) switches enabled, \(lists) lists. These values will replace your current JerkTok settings."))
+            let lists = values.personalListCount
+            Text(tr("В файле включено \(count) настроек. Личных списков — \(lists). При полной замене текущие настройки и списки будут удалены.",
+                    "The file has \(count) enabled switches and \(lists) personal lists. Replace all will overwrite your current settings and lists."))
         }
         .confirmationDialog(tr("Сбросить настройки JerkTok?","Reset JerkTok settings?"),
                             isPresented:$reset,titleVisibility:.visible) {
             Button(tr("Сбросить","Reset"),role:.destructive) {
-                model.videoBackup = .ask
                 apply(Settings())
             }
             Button(tr("Отмена","Cancel"),role:.cancel) {}
         } message: {
-            Text(tr("Настройки вернутся к исходным. Для DrummerDuck снова потребуется согласие перед каждой загрузкой. История, блокировки чатов и настройки аккаунта TikTok сохранятся.",
-                    "Preferences return to defaults. JerkTok will ask before each DrummerDuck request. Chat history, chat locks and TikTok account settings stay as they are."))
+            Text(tr("Настройки вернутся к исходным. История, блокировки чатов и настройки аккаунта TikTok сохранятся.",
+                    "Preferences return to defaults. Chat history, chat locks and TikTok account settings stay as they are."))
         }
         .alert(tr("Не удалось обработать файл","Couldn’t process file"),isPresented:$fileFailed) {
             Button("OK") {}
@@ -303,6 +390,38 @@ struct DataSettings: View {
                 : tr("Проверьте свободное место и выберите другую папку в «Файлах».",
                      "Check your available storage and choose another folder in Files."))
         }
+    }
+    @ViewBuilder private var exportRow:some View {
+        let title = tr("Экспорт в файл","Export to file")
+        if model.config.personalListCount > 0 {
+            Menu {
+                Button { export(includePersonal:false) } label: {
+                    Label(tr("Без личных списков","Without personal lists"),systemImage:"person.crop.circle.badge.minus")
+                }
+                Button { export(includePersonal:true) } label: {
+                    Label(tr("Включая личные списки","Include personal lists"),systemImage:"doc.on.doc")
+                }
+            } label: {
+                HStack(spacing:12) {
+                    Image(systemName:"square.and.arrow.up").font(.system(size:17)).frame(width:22)
+                    Text(title).multilineTextAlignment(.leading)
+                    Spacer(minLength:0)
+                    Image(systemName:"chevron.up.chevron.down").font(.system(size:12,weight:.semibold))
+                        .foregroundColor(.secondary).accessibilityHidden(true)
+                }.frame(minHeight:52).contentShape(Rectangle()).foregroundColor(.primary)
+            }.buttonStyle(RowPress())
+        } else {
+            row(title,symbol:"square.and.arrow.up") { export(includePersonal:false) }
+        }
+    }
+    private func export(includePersonal:Bool) {
+        let current = model.config
+        let output = includePersonal ? current:current.replacingPersonalLists(with:Settings())
+        do {
+            fileName = !includePersonal && current.personalListCount > 0 ? "JerkTok-preset":"JerkTok-settings"
+            payload = Payload(try output.encode())
+            exporting = true
+        } catch { importFailure = false; fileFailed = true }
     }
     private func load(_ url:URL) {
         reading = true
@@ -340,8 +459,12 @@ struct DataSettings: View {
         }.buttonStyle(RowPress())
     }
     private func apply(_ value: Settings) {
-        Visible.blockedPreviews.removeAllObjects()
+        let previous = model.config[.blockedImages]
         model.config = value
+        let remaining = Set(model.config[.blockedImages])
+        for key in previous where !remaining.contains(key) {
+            Visible.blockedPreviews.removeObject(forKey:key as NSString)
+        }
         proposed = nil
     }
 }

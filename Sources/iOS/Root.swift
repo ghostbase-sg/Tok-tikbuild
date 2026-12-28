@@ -3,20 +3,32 @@ import SwiftUI
 struct Root: View {
     @ObservedObject var model = Model.shared
     @Environment(\.dismiss) var dismiss
-    var page: Panel? = nil
-    var initialQuery = ""
+    let page: Panel?
+    @State private var query:String
+    @FocusState private var searching:Bool
+    init(page:Panel? = nil,initialQuery:String = "") {
+        self.page = page
+        _query = State(initialValue:initialQuery)
+    }
+    private var inSearch:Bool { page == nil && (searching || !query.isEmpty) }
+    private func back() {
+        if inSearch {
+            searching = false
+            query = ""
+        } else { dismiss() }
+    }
     var body: some View {
         NavigationView {
             SwiftUI.Group {
-                if let page { page.page() } else { MainPage(query:initialQuery) }
+                if let page { page.page() } else { MainPage(query:$query,searching:$searching) }
             }
             .navigationTitle(page?.title ?? "JerkTok")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.navigationBarLeading) {
-                    Button { dismiss() } label: {
+                    Button(action:back) {
                         Image(systemName:"chevron.left").font(.system(size:18,weight:.semibold)).foregroundColor(.primary)
-                    }.accessibilityLabel(tr("Назад","Back"))
+                    }.accessibilityLabel(inSearch ? tr("Закрыть поиск","Close search"):tr("Назад","Back"))
                 }
                 ToolbarItem(placement:.principal) {
                     if let page {
@@ -92,12 +104,12 @@ struct PanelScreen: View {
 
 private struct MainPage: View {
     @ObservedObject var model = Model.shared
-    @State private var query:String
+    @Binding var query:String
+    @FocusState.Binding var searching:Bool
     @Environment(\.sizeCategory) var typeSize
-    init(query:String) { _query = State(initialValue:query) }
     var body: some View {
-        SettingsPage {
-            SearchLine(placeholder:tr("Поиск по настройкам","Search settings"),text:$query)
+        SettingsPage(search:query) {
+            SearchLine(placeholder:tr("Поиск по настройкам","Search settings"),text:$query,focus:$searching)
             if normal(query).isEmpty {
                 featured
                 if let pinned = model.config.pinned?.filter(\.canPin), !pinned.isEmpty {

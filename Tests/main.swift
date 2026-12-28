@@ -158,48 +158,37 @@ precondition(MediaSource.fileType(Array("....ftypheic".utf8),kind:.image) == "he
 precondition(MediaSource.fileType(Array("<html>404 not found".utf8),kind:.image) == nil)
 print("PASS: Build 4 import, creator exceptions, duration boundaries, permission and rendition selection")
 
-// A public resolver can send many encodings of one post. Never confuse the
-// ordinary "download" entry or a different post with the selected clean file.
-func checkPublicVideo() throws {
-    let id = "7412345678901234567"
-    let link = "https://www.tiktok.com/@jt_example/video/\(id)"
-    let original = PublicVideo(postID:id,shareLink:URL(string:link+"?sender_id=123#share")!,duration:12)!
-    precondition(original.url.absoluteString == link)
-    for bad in ["https://vm.tiktok.com/x",link+"1",link+"/extra",
-                "https://www.tiktok.com.e.invalid/@jt_example/video/\(id)",
-                "https://www.tiktok.com/@jt_example/photo/\(id)"] {
-        precondition(PublicVideo(postID:id,shareLink:URL(string:bad)!,duration:12) == nil)
-    }
-    let first = "https://v1.tiktokcdn.com/video/one"
-    let second = "https://v2.tiktokcdn.com/video/one"
-    let small = "https://v1.tiktokcdn.com/video/low"
-    let wrong = "https://v1.tiktokcdn.com/video/ordinary"
-    func item(_ source: String, _ w: Int = 1080,_ h: Int = 1920) -> [String:Any] {
-        ["quality":"\(h)p","width":w,"height":h,"url":source,"mimeType":"video/mp4",
-         "container":"mp4","bitrate":2400000,"size":3600000]
-    }
-    var flagged = item("https://v1.tiktokcdn.com/video/marked",1440,2560)
-    flagged["watermark"] = true
-    let variants = [item(first),item(second),item(first),item(small,720,1280),flagged,item(wrong),
-                    ["quality":"download","url":wrong],item("https://unrelated.invalid/video/one")]
-    func payload(_ clip: Any,_ data: [[String:Any]],_ ms: Int = 12000) throws -> Data {
-        let media: [String:Any] = ["type":"video","durationMs":ms,"variants":data]
-        let post: [String:Any] = ["id":clip,"url":link,"source":"tiktok","media":[media]]
-        return try JSONSerialization.data(withJSONObject:["ok":true,"data":post])
-    }
-    let preferred = try original.choices(from:payload(id,variants),size:.source)
-    precondition(preferred.count == 2 && preferred[0].mirrors.map(\.absoluteString) == [first,second])
-    let capped = try original.choices(from:payload(id,variants),size:.hd720)
-    precondition(capped.first?.mirrors.first?.absoluteString == small)
-    rejects { _ = try original.choices(from:payload("7412345678901234566",variants),size:.source) }
-    rejects { _ = try original.choices(from:payload(UInt64(id)!,variants),size:.source) }
-    rejects { _ = try original.choices(from:payload(id,variants,32101),size:.source) }
-    rejects { _ = try original.choices(from:payload(id,[flagged]),size:.source) }
-    rejects { _ = try original.choices(from:payload(id,[item(first+"?watermark=1")]),size:.source) }
-    rejects { _ = try original.choices(from:Data(count:524289),size:.source) }
+let cleanOK = PostPermission(allow:true,restriction:0,blocked:false,clean:true,creatorMark:false,audio:nil)
+let noClean = PostPermission(allow:true,restriction:0,blocked:false,clean:false,creatorMark:false,audio:true)
+let cleanDownload = DirectVideo(mirror,origin:.dedicated,width:576,height:1024)!
+func actualVideo(_ w: Int,_ h: Int,_ bps: Int,_ mediaID: Int) -> DirectVideo {
+    let file = MediaSource(["https://v1.tiktokcdn.com/video/\(mediaID).mp4?mime_type=video_mp4"],kind:.video)
+    return DirectVideo(file,origin:.quality,width:w,height:h,bitrate:bps,requiresAudio:true)!
 }
-try checkPublicVideo()
-print("PASS: public URL minimization, carousel/ID rejection, clean variant selection and mirror grouping")
+let fullHD = actualVideo(1080,1920,3_100_000,1)
+let hd = actualVideo(720,1280,2_000_000,2)
+let horizontal = actualVideo(1280,720,2_400_000,3)
+let ultra = actualVideo(2160,3840,7_000_000,4)
+let list = [cleanDownload,fullHD,hd,horizontal,hd,ultra]
+let ranked = DirectVideo.ordered(list,permission:cleanOK,size:.source)
+precondition(ranked == [ultra,fullHD,horizontal,hd,cleanDownload] && ranked.first!.file.requiresAudio)
+precondition(DirectVideo.ordered(list,permission:cleanOK,size:.hd1080).first == fullHD)
+precondition(DirectVideo.ordered(list,permission:cleanOK,size:.hd720).first == horizontal)
+precondition(DirectVideo.ordered(list,permission:noClean,size:.source).isEmpty)
+let many = (5...14).map { actualVideo(720,1280,2_000_000,$0) }
+let reserve = DirectVideo.ordered(many + [cleanDownload],permission:cleanOK,size:.source)
+precondition(reserve.count == 6 && reserve.last == cleanDownload)
+precondition(DirectVideo(ordinary,origin:.quality,excluding:Set(ordinary.mirrors)) == nil)
+let backupOnly = DirectVideo(mirror,origin:.primary,excluding:[mirror.mirrors[0]])
+precondition(backupOnly?.file.mirrors == [mirror.mirrors[1]])
+for denied in ["index.m3u8","seg.m4s","track.mpd","audio/x","preview/x","file?wm=1","file?logo_type=1",
+               "x.mov?miMe_type=audio_mp4","x?is_watermark=1","x?watermark_type=none&wm=true","x#fragment"] {
+    precondition(!DirectVideo.allows(URL(string:"https://v1.tiktokcdn.com/"+denied)!))
+}
+precondition(!DirectVideo.allows(URL(string:"https://www.tiktok.com/@demo/video/7300000000000000000")!))
+precondition(!DirectVideo.allows(URL(string:"https://v1.tiktokcdn.com.example.com/x.mp4")!))
+precondition(DirectVideo.allows(URL(string:raw)!))
+print("PASS: direct-video permission, source quality, size caps, reserved copy, duplicate and marked files")
 
 let viewer = PrivacyControl.recognize("История просмотров",page:"Зрители",subtitle:nil)
 precondition(viewer == .viewers)

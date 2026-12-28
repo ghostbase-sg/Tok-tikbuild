@@ -13,7 +13,7 @@ struct DiscussionAttachment {
     let source: MediaSource?
     // TikTok can update a comment's attachments in place. The outer cell and
     // its commentModel alone are insufficient to identify a thumbnail.
-    private struct Reference {
+    fileprivate struct Reference {
         enum Slot { case sticker, album(Int), detail, preview }
         let slot: Slot
         weak var item: NSObject?
@@ -40,7 +40,7 @@ struct DiscussionAttachment {
             }
         }
     }
-    private let reference: Reference
+    fileprivate let reference: Reference
 
     private static let imageKeys = NSMapTable<UIImage,NSString>(keyOptions:[.weakMemory,.objectPointerPersonality],
                                                               valueOptions:.strongMemory)
@@ -228,17 +228,40 @@ extension Effect {
             cover.backgroundColor = .secondarySystemBackground
             cover.tintColor = .secondaryLabel
             cover.layer.cornerRadius = min(10,box.layer.cornerRadius > 0 ? box.layer.cornerRadius:10)
-            cover.setImage(UIImage(systemName:"eye.slash"),for:.normal)
-            cover.accessibilityLabel = tr("Скрытое изображение","Blocked image")
-            let show = UIAction(title:tr("Показать один раз","Show once"),image:UIImage(systemName:"eye")) { [weak cover,weak cell,weak model] _ in
-                guard let cell, let model, obj(cell,"commentModel") === model else { return }
+            let version = revision
+            let current: () -> Bool = { [weak self,weak box,weak cell,weak model,reference = item.reference] in
+                guard self?.revision == version, let box, let cell, let model,
+                      Model.shared.config[.blockMedia], Model.shared.rules.blockedArt.contains(key) else { return false }
+                return reference.matches(model,cell:cell,box:box)
+            }
+            let restore: () -> Bool = { [weak cell] in
+                guard let cell, current() else { return false }
+                DiscussionAttachment.unblock(key)
+                Notice.show(tr("Изображение снова видно","Image unblocked"),in:cell)
+                return true
+            }
+            let allowTitle = tr("Убрать из скрытых","Unblock")
+            let showTitle = tr("Показать один раз","Show once")
+            let allow = UIAction(title:allowTitle,image:UIImage(systemName:"arrow.uturn.backward")) { _ in _ = restore() }
+            let show = UIAction(title:showTitle,image:UIImage(systemName:"eye")) { [weak cover] _ in
+                guard current() else { return }
                 cover?.isHidden = true
             }
-            let allow = UIAction(title:tr("Убрать из скрытых","Unblock"),image:UIImage(systemName:"eye.circle")) { [weak cell,weak model] _ in
-                guard let cell, let model, obj(cell,"commentModel") === model else { return }
-                DiscussionAttachment.unblock(key)
+            var style = UIButton.Configuration.plain()
+            style.image = UIImage(systemName:"eye.slash")
+            style.imagePlacement = .top
+            style.imagePadding = 3
+            style.contentInsets = .zero
+            if box.bounds.width >= 84, box.bounds.height >= 62,
+               !box.traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+                let caption = NSAttributedString(string:tr("Вернуть…","Restore…"),attributes:[.font:TypeScale.text(12,weight:550)])
+                style.attributedTitle = AttributedString(caption)
             }
-            cover.menu = UIMenu(children:[show,allow])
+            cover.configuration = style
+            cover.accessibilityLabel = tr("Скрытое изображение","Blocked image")
+            cover.accessibilityHint = tr("Показать один раз или убрать из скрытых","Show once or unblock")
+            cover.accessibilityCustomActions = [UIAccessibilityCustomAction(name:allowTitle) { _ in restore() }]
+            cover.menu = UIMenu(children:[allow,show])
             cover.showsMenuAsPrimaryAction = true
             if !box.isUserInteractionEnabled {
                 box.isUserInteractionEnabled = true

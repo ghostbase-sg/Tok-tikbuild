@@ -3,6 +3,30 @@ import UIKit
 
 @MainActor
 enum FeedSignals {
+    // Explain the matched rule without repeating a word the person muted.
+    static func explanation(_ reason: String) -> String {
+        let config = Model.shared.config
+        func length(_ seconds: Int) -> String {
+            if seconds < 60 { return tr("\(seconds) с","\(seconds) sec") }
+            if seconds % 60 == 0 { return tr("\(seconds/60) мин","\(seconds/60) min") }
+            return tr("\(seconds/60) мин \(seconds%60) с","\(seconds/60) min \(seconds%60) sec")
+        }
+        switch reason {
+        case "minSeconds":
+            let value = length(config.minSeconds ?? 0)
+            return tr("Видео короче \(value)","This video is shorter than \(value)")
+        case "maxSeconds":
+            let value = length(config.maxSeconds ?? 0)
+            return tr("Видео длиннее \(value)","This video is longer than \(value)")
+        case Group.words.rawValue: return tr("В описании есть слово или фраза из вашего списка","The caption matches a word or phrase you filtered")
+        case Group.tags.rawValue: return tr("В публикации есть скрытый хештег","This post uses a hashtag you filtered")
+        case Group.authors.rawValue: return tr("Этот автор в списке скрытых","This creator is on your hidden list")
+        default:
+            guard let flag = Flag(rawValue:reason) else { return tr("Сработал фильтр ленты","Matched a feed filter") }
+            return tr("Включён фильтр «\(flag.title)»","Filtered by “\(flag.title)”")
+        }
+    }
+
     static func supportedCard(_ controller: NSObject) -> Bool {
         matches(controller,"TTKLivePreviewPageBaseViewController") || matches(controller,"TTKFeedUserRecommendCardViewController")
             || matches(controller,"TTKUserRecommendContainerViewController")

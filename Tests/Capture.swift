@@ -22,7 +22,6 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         ("downloads",.media,.light,.ru), ("downloadsEN",.media,.dark,.en),
         ("firstDownload",.media,.light,.ru), ("firstDownloadEN",.media,.dark,.en),
         ("quickDownload",.media,.dark,.ru), ("audioOnly",.media,.light,.ru),
-        ("backup",.media,.light,.ru), ("backupEN",.media,.dark,.en),
         ("overlays",.overlays,.dark,.ru), ("player",.player,.light,.en),
         ("playerRU",.player,.dark,.ru), ("commentsRU",.discussion,.light,.ru),
         ("feedRU",.feed,.dark,.ru), ("links",.links,.light,.ru),
@@ -138,7 +137,6 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         guard let window else { return }
         guard !pages.isEmpty else {
             let path = directory.appendingPathComponent("result.txt")
-            Model.shared.videoBackup = .ask
             Model.shared.config = Settings()
             Task.detached(priority:.userInitiated) {
                 let result = LocalKeychain.check()
@@ -187,11 +185,9 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         }
         if page == .player { config.speed = 1.25; config[.speedMenu] = true; config[.progress] = true }
         Model.shared.config = config
-        Model.shared.videoBackup = file == "backupEN" ? .automatic:.ask
         if file == "quickDownload" { Model.shared.enableCleanVideoShortcut() }
         window.overrideUserInterfaceStyle = theme
-        let target = ["avatars":"shape","tabs":"tabOrder","toolPosition":"videoButton",
-                      "backup":"videoBackup","backupEN":"videoBackup"][file]
+        let target = ["avatars":"shape","tabs":"tabOrder","toolPosition":"videoButton"][file]
         var surface: UIView = window
         if file.hasPrefix("compact") || file.hasPrefix("large") {
             // Same shipping settings hierarchy, hosted at a compact width or

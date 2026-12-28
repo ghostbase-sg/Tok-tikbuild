@@ -5,7 +5,7 @@ import ImageIO
 
 enum TransferError: Error {
     case noPermission, fileExpired, missingTrack, unsupported, photos, noSpace, itemChanged
-    case denied, limited, timedOut, processing
+    case denied, limited, timedOut, processing, durationMismatch, missingAudio
 }
 
 // Each candidate is a rendition, not another file to save. Keep transfers
@@ -26,9 +26,10 @@ private actor VideoAttempts {
 
     static func retryable(_ error: Error) -> Bool {
         // Only failures specific to a mirror or encoding are retryable.
-        // Consent, access, protection, storage and offline errors are final.
+        // Access, protection, storage and offline errors are final.
         switch error {
-        case TransferError.fileExpired,TransferError.missingTrack,TransferError.unsupported:
+        case TransferError.fileExpired,TransferError.missingTrack,TransferError.unsupported,
+             TransferError.durationMismatch,TransferError.missingAudio:
             return true
         case let e as URLError:
             return [.timedOut,.networkConnectionLost,.cannotFindHost,.cannotConnectToHost,.dnsLookupFailed,
@@ -40,22 +41,21 @@ private actor VideoAttempts {
         default: return false
         }
     }
-    func checkBudget() throws {
+    private func checkBudget() throws {
         try Task.checkCancellation()
         guard bytes > 12 else { throw JTError.tooLarge }
         guard seconds >= 1 else { throw TransferError.timedOut }
     }
 
-    private func fetch(_ url: URL,into directory: URL,backup: Bool,progress: @escaping Progress) async throws -> URL {
+    private func fetch(_ url: URL,into directory: URL,progress: @escaping Progress) async throws -> URL {
         let session = MediaFiles.session(idle:12,total:min(150,seconds))
-        let request = MediaDownload(folder:directory,index:0,kind:.video,limit:bytes,backup:backup,report:progress)
+        let request = MediaDownload(folder:directory,index:0,kind:.video,limit:bytes,directVideo:true,report:progress)
         let start = ProcessInfo.processInfo.systemUptime
         var stored = 0
         defer {
             session.invalidateAndCancel()
             bytes -= max(stored,request.completedBytes)
-            // Count only file transfers, not the time spent choosing whether
-            // to use a backup, waiting for the foreground or transcoding.
+            // Foreground waits and local transcoding don't consume network time.
             seconds -= ProcessInfo.processInfo.systemUptime-start
         }
         let output = try await request.start(url,in:session)
@@ -63,10 +63,14 @@ private actor VideoAttempts {
         return output.url
     }
 
-    func first(_ files: [MediaSource],backup: Bool,check: Check,progress: @escaping Progress,
+    func first(_ files: [MediaSource],expectedDuration: Double?,check: Check,progress: @escaping Progress,
                render: @escaping @MainActor @Sendable (Float) -> Void) async throws -> URL {
         var last: Error = TransferError.fileExpired
+        var candidates = 0
         for file in files where file.kind == .video {
+            guard candidates < 6 else { break }
+            guard file.mirrors.contains(where:{ !tried.contains($0) }) else { continue }
+            candidates += 1
             for url in file.mirrors where tried.insert(url).inserted {
                 try await check()
                 try checkBudget()
@@ -75,11 +79,11 @@ private actor VideoAttempts {
                                                        attributes:[.protectionKey:FileProtectionType.complete])
                 do {
                     await progress(0,0)
-                    let input = try await fetch(url,into:directory,backup:backup,progress:progress)
+                    let input = try await fetch(url,into:directory,progress:progress)
                     try await check()
-                    guard !backup || input.pathExtension == "mp4" else { throw TransferError.unsupported }
                     await render(0)
-                    let output = try await MediaFiles.render(input,size:size,audio:false,progress:render)
+                    let requirements = MediaFiles.VideoCheck(duration:expectedDuration,requiresAudio:file.requiresAudio)
+                    let output = try await MediaFiles.render(input,size:size,audio:false,check:requirements,progress:render)
                     try await check()
                     return output
                 } catch {
@@ -87,6 +91,9 @@ private actor VideoAttempts {
                     try Task.checkCancellation()
                     guard Self.retryable(error) else { throw error }
                     last = error
+                    // Mirrors are the same rendition. A healthy silent track
+                    // cannot gain sound by downloading it from another edge.
+                    if (error as? TransferError) == .missingAudio { break }
                 }
             }
         }
@@ -218,15 +225,68 @@ enum MediaFiles {
         return (ext,size)
     }
 
-    static func render(_ file: URL,size: VideoSize,audio: Bool,
-                       progress: @escaping @MainActor @Sendable (Float) -> Void) async throws -> URL {
-        let asset = AVURLAsset(url:file)
+    struct VideoCheck: Sendable {
+        let duration: Double?
+        let requiresAudio: Bool
+    }
+
+    private static func checkVideo(_ asset: AVURLAsset,_ check: VideoCheck) async throws -> CGSize {
+        try Task.checkCancellation()
         guard try await !asset.load(.hasProtectedContent) else { throw TransferError.denied }
-        let tracks = try await asset.loadTracks(withMediaType:audio ? .audio:.video)
-        guard let track = tracks.first else { throw TransferError.missingTrack }
-        if !audio {
-            guard size != .source else { return file }
+        let tracks = try await asset.loadTracks(withMediaType:.video)
+        guard !tracks.isEmpty else { throw TransferError.missingTrack }
+        guard try await asset.load(.isPlayable) else { throw TransferError.unsupported }
+        let duration = try await asset.load(.duration).seconds
+        guard duration.isFinite, duration > 0 else { throw TransferError.unsupported }
+        // Ignore subsecond rounding and audio padding, but reject previews
+        // even if the container carries the full-length audio track.
+        let expected = check.duration.flatMap { $0.isFinite && $0 > 0 ? $0:nil } ?? duration
+        let tolerance = min(expected * 0.2, max(0.5,min(2,expected * 0.03)))
+        guard abs(duration-expected) <= tolerance else { throw TransferError.durationMismatch }
+        var videoSize: CGSize?
+        var shortTrack = false
+        for track in tracks {
+            try Task.checkCancellation()
+            guard try await track.load(.isEnabled), try await track.load(.isPlayable) else { continue }
             let dimensions = try await track.load(.naturalSize)
+            guard dimensions.width.isFinite, dimensions.height.isFinite,
+                  dimensions.width > 0, dimensions.height > 0 else { continue }
+            let length = try await track.load(.timeRange).duration.seconds
+            guard length.isFinite, length > 0 else { continue }
+            guard abs(length-expected) <= tolerance else { shortTrack = true; continue }
+            videoSize = dimensions
+            break
+        }
+        guard let dimensions = videoSize else {
+            throw shortTrack ? TransferError.durationMismatch:TransferError.missingTrack
+        }
+        if check.requiresAudio {
+            for audio in try await asset.loadTracks(withMediaType:.audio) {
+                try Task.checkCancellation()
+                guard try await audio.load(.isEnabled), try await audio.load(.isPlayable) else { continue }
+                let length = try await audio.load(.timeRange).duration.seconds
+                if length.isFinite, length > 0 { return dimensions }
+            }
+            throw TransferError.missingAudio
+        }
+        return dimensions
+    }
+
+    static func render(_ file: URL,size: VideoSize,audio: Bool,check: VideoCheck? = nil,
+                       progress: @escaping @MainActor @Sendable (Float) -> Void) async throws -> URL {
+        try Task.checkCancellation()
+        let asset = AVURLAsset(url:file)
+        let dimensions: CGSize?
+        if let check, !audio {
+            dimensions = try await checkVideo(asset,check)
+        } else {
+            guard try await !asset.load(.hasProtectedContent) else { throw TransferError.denied }
+            let tracks = try await asset.loadTracks(withMediaType:audio ? .audio:.video)
+            guard let track = tracks.first else { throw TransferError.missingTrack }
+            dimensions = audio || size == .source ? nil:try await track.load(.naturalSize)
+        }
+        if !audio {
+            guard size != .source, let dimensions else { return file }
             let ceiling: CGFloat = size == .hd1080 ? 1080:720
             if min(abs(dimensions.width),abs(dimensions.height)) <= ceiling,
                max(abs(dimensions.width),abs(dimensions.height)) <= (size == .hd1080 ? 1920:1280) {
@@ -244,6 +304,7 @@ enum MediaFiles {
         },onCancel:{
             Task { await encoder.cancel() }
         })
+        if let check, !audio { _ = try await checkVideo(AVURLAsset(url:output),check) }
         return output
     }
 
@@ -503,12 +564,6 @@ enum Transfer {
         try fm.createDirectory(at:dir,withIntermediateDirectories:false,attributes:[.protectionKey:FileProtectionType.complete])
         return dir
     }
-    static func lookupPrompt(_ visible: Bool) {
-        guard let note = Notice.activeTransfer, task != nil else { return }
-        note.isHidden = visible
-        note.isUserInteractionEnabled = !visible
-    }
-
     private static func updateFile(_ note: Notice,label: String,bytes: Int64,expected: Int64) {
         if expected > 0 {
             let fraction = min(1,max(0,Float(bytes)/Float(expected)))
@@ -521,64 +576,34 @@ enum Transfer {
 
     private static func cleanVideo(_ files: [MediaSource],into folder: URL,size: VideoSize,
                                    note: Notice,label: String,stillCurrent: Media.Validity?,
-                                   backup: (@MainActor () async throws -> [MediaSource])?) async throws -> URL {
+                                   expectedDuration: Double?) async throws -> URL {
         let attempts = VideoAttempts(folder:folder,size:size)
         let check: VideoAttempts.Check = {
             guard await foreground(), note.cancel.isEnabled else { throw CancellationError() }
             guard note.window != nil, stillCurrent?() != false else { throw TransferError.itemChanged }
         }
-        func first(_ sources: [MediaSource],label: String,external: Bool) async throws -> URL {
-            note.update(label)
-            return try await attempts.first(sources,backup:external,check:check,progress:{ bytes,expected in
-                guard mayUpdate(note,stillCurrent) else { return }
-                updateFile(note,label:label,bytes:bytes,expected:expected)
-            },render:{ fraction in
-                guard mayUpdate(note,stillCurrent), fraction.isFinite, (0...1).contains(fraction) else { return }
-                let phase = size == .source ? tr("Проверяем видео","Checking video"):tr("Готовим видео","Preparing video")
-                if fraction == 0 { note.update(phase) }
-                else { note.update(phase+" · \(Int(fraction*100))%",fraction:fraction) }
-            })
-        }
-        if !files.isEmpty {
-            do { return try await first(files,label:label,external:false) }
-            catch {
-                try Task.checkCancellation()
-                guard backup != nil, VideoAttempts.retryable(error) else { throw error }
-                try await attempts.checkBudget()
-            }
-        }
-        guard let backup else { throw TransferError.fileExpired }
-        try await check()
-        note.update(tr("Поиск копии · DrummerDuck","Looking up video · DrummerDuck"))
-        // Changing the sharing preference withdraws the outstanding decision
-        // for this operation. The original, local save is unaffected.
-        let pending = task
-        let observer = NotificationCenter.default.addObserver(forName:.jtVideoBackupChanged,object:nil,queue:nil) { _ in
-            pending?.cancel()
-        }
-        defer { NotificationCenter.default.removeObserver(observer) }
-        // Exactly one lookup. A declined prompt or lookup error must never
-        // trigger a second request or a silent switch to a standard copy.
-        let alternatives = try await backup()
-        try await check()
-        let videos = Array(alternatives.lazy.filter { $0.kind == .video }.prefix(3))
-        guard !videos.isEmpty else { throw VideoLookupError.unavailable }
-        return try await first(videos,label:tr("Резервная копия · DrummerDuck","Backup copy · DrummerDuck"),external:true)
+        return try await attempts.first(files,expectedDuration:expectedDuration,check:check,progress:{ bytes,expected in
+            guard mayUpdate(note,stillCurrent) else { return }
+            updateFile(note,label:label,bytes:bytes,expected:expected)
+        },render:{ fraction in
+            guard mayUpdate(note,stillCurrent), fraction.isFinite, (0...1).contains(fraction) else { return }
+            let phase = size == .source ? tr("Проверяем видео","Checking video"):tr("Готовим видео","Preparing video")
+            if fraction == 0 { note.update(phase) }
+            else { note.update(phase+" · \(Int(fraction*100))%",fraction:fraction) }
+        })
     }
 
     static func start(_ files: [MediaSource],from view: UIView,size: VideoSize = .source,
                       audio: Bool = false,clean: Bool? = nil,destination: SaveTo? = nil,
-                      stillCurrent: Media.Validity? = nil,
-                      backup: (@MainActor () async throws -> [MediaSource])? = nil) {
-        let acceptsEmpty = clean == true && !audio && backup != nil
-        guard let kind = files.first?.kind ?? (acceptsEmpty ? .video:nil), files.count <= 100,
+                      stillCurrent: Media.Validity? = nil,expectedDuration: Double? = nil) {
+        guard let kind = files.first?.kind, files.count <= 100,
               files.allSatisfy({ $0.kind == kind }) else { return }
         let copy = clean.map { $0 ? tr("Без водяного знака","No watermark"):tr("Обычная копия","Standard copy") }
         let label = audio ? tr("Загрузка видео","Downloading video"):copy ?? tr("Сохраняем…","Saving…")
         run(from:view,kind:kind,audio:audio,destination:destination,title:label,stillCurrent:stillCurrent) { folder,note in
             if kind == .video, clean == true, !audio {
                 let file = try await cleanVideo(files,into:folder,size:size,note:note,label:label,
-                                                stillCurrent:stillCurrent,backup:backup)
+                                                stillCurrent:stillCurrent,expectedDuration:expectedDuration)
                 return [file]
             }
             var urls = try await MediaFiles.collect(files,into:folder) { n,count,bytes,expected in
@@ -735,7 +760,10 @@ enum Transfer {
     }
     private static func message(_ error: Error) -> String {
         switch error {
-        case let error as VideoLookupError: return error.message
+        case TransferError.missingAudio:
+            return tr("В этой копии нет звука. Видео не сохранено.","This copy has no audio. The video wasn’t saved.")
+        case TransferError.durationMismatch:
+            return tr("Длительность файла не совпадает с роликом. Видео не сохранено.","The file length didn’t match this video. Nothing was saved.")
         case is CancellationError: return cancelled
         case TransferError.denied: return tr("Доступ к файлу запрещён","File access is restricted")
         case TransferError.limited: return tr("Слишком много запросов. Повторите позже.","Too many requests. Try again later.")

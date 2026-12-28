@@ -40,8 +40,8 @@ struct FeedSettings: View {
                             hint:tr("Скрывайте автора и хештеги из меню ролика.","Hide a creator or hashtags from the video menu."))
                 Divider().padding(.leading,34)
                 SettingLine(.holdFiltered,symbol:"eye.slash",
-                            hint:tr("Нажмите «Показать», чтобы посмотреть скрытую публикацию, или «Дальше» для пропуска.",
-                                    "Tap Show post to reveal a filtered post or Skip to move on."))
+                            hint:tr("Нажмите «Показать один раз», чтобы открыть скрытую публикацию, или «Дальше» для пропуска.",
+                                    "Tap Show once to reveal a filtered post or Skip to move on."))
             }
             Card(tr("Жесты","Gestures")) {
                 Switches([.noRefresh,.noDouble])

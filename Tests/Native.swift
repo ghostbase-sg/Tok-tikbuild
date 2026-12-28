@@ -75,16 +75,6 @@ enum NativeChecks {
         precondition(routes == ["home"])
         let order = TokTab.mergedOrder(["Профиль","Главная"],preserving:["home","shop","profile"])
         precondition(order.map(TokTab.key) == ["profile","shop","home"])
-        Model.shared.videoBackup = .ask
-        let untrusted = Data(String(decoding:try! Settings().encode(),as:UTF8.self).dropLast().utf8)
-            + Data(",\"videoBackup\":\"automatic\"}".utf8)
-        Model.shared.config = try! Settings.decode(untrusted)
-        precondition(Model.shared.videoBackup == .ask)
-        let page = PublicVideo(postID:"123",shareLink:URL(string:"https://www.tiktok.com/@jt/video/123?utm_campaign=x#fragment")!,duration:5)!
-        let request = try! VideoLookup.request(page)
-        precondition(request.httpMethod == "POST" && !request.httpShouldHandleCookies && request.url?.query == nil)
-        let payload = try! JSONDecoder().decode([String:String].self,from:request.httpBody!)
-        precondition(payload == ["url":"https://www.tiktok.com/@jt/video/123"])
         for locale in [LocaleChoice.ru,.en] {
             var c = Settings()
             c.language = locale
@@ -119,8 +109,20 @@ enum NativeChecks {
             let quick = Model().config
             precondition(quick.hasPostMenu && quick.videoCopy == .clean && quick[.saveMedia] && quick[.quickSave])
             precondition(quick.pinned == [.saveMedia] && !quick[.saveAudio] && !quick[.saveImages])
+            Model.shared.setPinned(.live,true)
+            Model.shared.changePin(.ads,replacing:.live)
+            Model.shared.movePin(.ads,by:-1)
+            precondition(Model().config.pinned == [.ads,.saveMedia])
+            Model.shared.movePin(.ads,by:-1)
+            precondition(Model.shared.config.pinned == [.ads,.saveMedia])
+            var personal = quick
+            personal[.words] = ["private word"]
+            personal[.authors] = ["example"]
+            personal[.hiddenTabs] = ["shop"]
+            let shared = personal.replacingPersonalLists(with:Settings())
+            precondition(shared.personalListCount == 0 && shared[.hiddenTabs] == ["shop"])
+            precondition(shared.replacingPersonalLists(with:personal) == personal)
             precondition(SearchEntry.find("no watermark").contains { $0.target(quick) == "videoCopy" })
-            precondition(SearchEntry.find("DrummerDuck").contains { $0.target(quick) == "videoBackup" })
             precondition(SearchEntry.find("faceid").contains { $0.flag == .lockChats })
             precondition(SearchEntry.find("cookie").contains { $0.section == .look })
             let flags = Set(Panel.allCases.flatMap(\.flags))
@@ -224,8 +226,21 @@ enum ExportChecks {
             let file = folder.appendingPathComponent("clip.mp4")
             try await movie(at:file,width:w,height:h)
             _ = try MediaFiles.inspect(file,kind:.video,limit:10_000_000)
-            let original = try await MediaFiles.render(file,size:.source,audio:false) { _ in }
-            let smaller = try await MediaFiles.render(file,size:.hd720,audio:false) { _ in }
+            // Validate actual video streams, including both ways a rendition
+            // can be an incomplete substitute for the requested clip.
+            do {
+                _ = try await MediaFiles.render(file,size:.source,audio:false,
+                    check:.init(duration:1,requiresAudio:true)) { _ in }
+                throw JTError.invalid
+            } catch TransferError.missingAudio {}
+            do {
+                _ = try await MediaFiles.render(file,size:.source,audio:false,
+                    check:.init(duration:10,requiresAudio:false)) { _ in }
+                throw JTError.invalid
+            } catch TransferError.durationMismatch {}
+            let full = MediaFiles.VideoCheck(duration:1,requiresAudio:false)
+            let original = try await MediaFiles.render(file,size:.source,audio:false,check:full) { _ in }
+            let smaller = try await MediaFiles.render(file,size:.hd720,audio:false,check:full) { _ in }
             let noUpscale = try await MediaFiles.render(file,size:.hd1080,audio:false) { _ in }
             guard original == file, smaller != file, noUpscale == file else { throw JTError.invalid }
             let asset = AVURLAsset(url:smaller)

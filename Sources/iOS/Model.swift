@@ -58,24 +58,11 @@ private final class TextLanguage: @unchecked Sendable {
     }
 }
 
-enum VideoBackup: String, CaseIterable, Sendable { case ask, automatic, never }
-
 @MainActor
 final class Model: ObservableObject {
     static let shared = Model()
     private let defaults = UserDefaults.standard
     private let key = "sg.ghostbase.JerkTok.v1"
-    // Permission to share public links belongs to this installation. A
-    // third-party preset must never be able to grant it through import.
-    private static let consentKey = "sg.ghostbase.JerkTok.publicVideo.drummerDuck.v1"
-    @Published var videoBackup: VideoBackup {
-        didSet {
-            guard oldValue != videoBackup else { return }
-            if videoBackup == .ask { defaults.removeObject(forKey:Self.consentKey) }
-            else { defaults.set(videoBackup.rawValue,forKey:Self.consentKey) }
-            NotificationCenter.default.post(name:.jtVideoBackupChanged,object:nil)
-        }
-    }
     @Published private var stored: Settings
     var config: Settings {
         get { stored }
@@ -107,7 +94,6 @@ final class Model: ObservableObject {
         if !c[.remember] { c.speed = 1 }
         stored = c
         rules = FilterRules(c)
-        videoBackup = VideoBackup(rawValue:defaults.string(forKey:Self.consentKey) ?? "") ?? .ask
         TextLanguage.current.update(c.language)
         NotificationCenter.default.addObserver(self,selector:#selector(refreshLanguage),
                                                name:NSLocale.currentLocaleDidChangeNotification,object:nil)
@@ -161,7 +147,6 @@ func readLocal(_ url: URL, max: Int) throws -> Data {
 
 extension Notification.Name {
     static let jtChanged = Notification.Name("sg.ghostbase.JerkTok.settings")
-    static let jtVideoBackupChanged = Notification.Name("sg.ghostbase.JerkTok.videoBackupChanged")
 }
 
 @MainActor
