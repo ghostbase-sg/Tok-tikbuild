@@ -128,8 +128,13 @@ final class Privacy: NSObject, ObservableObject {
               let row = Row(cell), !Set(row.key.required).isDisjoint(with:c.wantsPrivacy) else { return }
         let key = row.key
         let state = row.state
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = lastAttempt[key].map { now-$0 }
         if state == false, !row.loading {
-            retries[key,default:0] &+= 1
+            // An optimistic off state can be rolled back by TikTok. Preserve
+            // one check after the animation even if the row is rebound.
+            if let elapsed, elapsed < 1 { retry(cell,row:row,attempt:1,delay:1.45-elapsed) }
+            else { retries[key,default:0] &+= 1 }
             record(key,.off)
             return
         }
@@ -145,10 +150,9 @@ final class Privacy: NSObject, ObservableObject {
             } else { record(key,.unavailable) }
             return
         }
-        let now = ProcessInfo.processInfo.systemUptime
-        if let prior = lastAttempt[key], now-prior < 20 {
-            if now-prior > 1 { record(key,.on) }
-            else if attempt == 0 { retry(cell,row:row,attempt:1,delay:1.45-(now-prior)) }
+        if let elapsed, elapsed < 20 {
+            if elapsed >= 1 { record(key,.on) }
+            else { retry(cell,row:row,attempt:1,delay:1.45-elapsed) }
             return
         }
         lastAttempt[key] = now

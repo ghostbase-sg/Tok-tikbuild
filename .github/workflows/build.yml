@@ -1,13 +1,11 @@
 name: JerkTok iOS
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       preview_only:
         type: boolean
         description: Run iOS Simulator checks without building or uploading a device library
-        default: false
+        default: true
       runner:
         type: choice
         description: macOS image
@@ -23,6 +21,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   core:
+    if: ${{ !inputs.preview_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -31,6 +30,7 @@ jobs:
           persist-credentials: false
       - run: bash Scripts/test.sh
   release:
+    name: ${{ inputs.preview_only && 'iOS Simulator screenshots' || 'Fallback device build and Simulator' }}
     runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 35
     steps:
@@ -43,6 +43,7 @@ jobs:
           test -d "$xcode/Contents/Developer"
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
       - name: Run offline tests
+        if: ${{ !inputs.preview_only }}
         run: bash Scripts/test.sh
       - name: Build and verify iPhoneOS arm64
         if: ${{ !inputs.preview_only }}

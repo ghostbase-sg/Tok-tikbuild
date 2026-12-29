@@ -111,14 +111,15 @@ private struct OverlayPreview: View {
             Button {
                 withAnimation(reduced ? nil:.easeInOut(duration:0.18)) { cleared.toggle() }
             } label: {
-                Label(cleared ? tr("Вернуть в превью","Restore preview"):tr("Очистить превью","Clear preview"),
-                      systemImage:cleared ? "eye":"eye.slash")
-                    .font(.caption.weight(.medium)).foregroundColor(.white).padding(.horizontal,11).frame(height:31)
-                    .background(.black.opacity(0.45),in:Capsule()).frame(minHeight:44)
-            }.buttonStyle(RowPress()).padding(.top,5).padding(.leading,12)
-                .accessibilityHint(tr("Только в предпросмотре","Preview only"))
+                Image(systemName:cleared ? "eye":"eye.slash")
+                    .font(.system(size:20,weight:.semibold)).foregroundColor(.white)
+                    .shadow(color:.black.opacity(0.46),radius:1.6,y:1)
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }.buttonStyle(RowPress()).padding(4)
+                .accessibilityLabel(cleared ? tr("Показать элементы в примере","Show controls in the preview"):
+                                              tr("Скрыть элементы в примере","Hide controls in the preview"))
         }
-        .clipShape(RoundedRectangle(cornerRadius:17,style:.continuous))
+        .clipShape(RoundedRectangle(cornerRadius:11,style:.continuous))
         .animation(reduced ? nil:.easeInOut(duration:0.19),value:settings.enabled)
     }
     private func pill(_ icon:String,_ text:String) -> some View {
@@ -135,18 +136,24 @@ struct OverlaySettings: View {
     var body: some View {
         let c = model.config
         SettingsPage {
-            OverlayPreview(settings:c).dynamicTypeSize(...DynamicTypeSize.xLarge)
             Card {
-                SettingLine(.focusMode,symbol:"eye.slash",hint:tr("Добавить действие в меню ролика. Коснитесь глаза на видео, чтобы вернуть интерфейс.",
-                                                                "Add this action to the video menu. Tap the eye to bring the controls back."))
+                OverlayPreview(settings:c).dynamicTypeSize(...DynamicTypeSize.xLarge).padding(.top,12)
+                SettingLine(.focusMode,hint:c[.focusMode] ? postMenuHint:
+                             tr("Добавить в меню видео действие для скрытия интерфейса.",
+                                "Add an option to hide all controls to the video menu."))
+                if c[.focusMode] {
+                    Note(tr("Чтобы вернуть интерфейс, нажмите на значок глаза.",
+                            "Tap the eye to bring the controls back.")).padding(.bottom,12)
+                }
             }
-            Card(tr("Видимость в ленте","Visibility in the feed")) {
+            Card(tr("Видимость","Visibility")) {
                 if !size.isAccessibilitySize {
                     HStack(spacing:0) {
-                        Text(tr("Показывать","Show")).frame(maxWidth:.infinity,alignment:.leading)
+                        Text(tr("Действие","Action")).frame(maxWidth:.infinity,alignment:.leading)
                         Text(tr("Кнопка","Button")).frame(width:72)
-                        Text(tr("Число","Count")).frame(width:72)
-                    }.font(.caption.weight(.medium)).foregroundColor(.secondary).padding(.vertical,12)
+                        Text(tr("Счётчик","Count")).frame(width:72)
+                    }.font(.caption.weight(.medium)).foregroundColor(TokPalette.detail)
+                        .fixedSize(horizontal:false,vertical:true).padding(.vertical,10)
                 }
                 ForEach(OverlayAction.all) { item in
                     if !size.isAccessibilitySize || item.id != OverlayAction.all.first?.id { Divider() }
@@ -160,33 +167,32 @@ struct OverlaySettings: View {
                                 eye(item.hidden)
                             }
                             HStack {
-                                Text(tr("Число","Count")).font(.footnote)
+                                Text(tr("Счётчик","Count")).font(.footnote)
                                 Spacer()
                                 eye(item.counter)
                             }
                         }.padding(.vertical,12)
                     } else {
                         HStack(spacing:0) {
-                            HStack(spacing:9) {
-                                Image(systemName:item.icon).font(.system(size:16)).frame(width:19)
-                                Text(item.name.text).font(.subheadline.weight(.medium)).fixedSize(horizontal:false,vertical:true)
-                            }.frame(maxWidth:.infinity,alignment:.leading)
+                            Text(item.name.text).tokFont(15)
+                                .fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
                             eye(item.hidden)
                             eye(item.counter)
                         }.padding(.vertical,3)
                     }
                 }
             }
-            Card(tr("Скрыть текст","Hide text")) { Switches([.author,.description,.music,.hideLocation]) }
-            Card(tr("Скрыть элементы","Hide controls")) { Switches([.hideAvatar,.hideFollow,.hideRepost,.hideDisc]) }
+            Card(tr("Скрыть на видео","Hide on videos")) {
+                Switches([.author,.description,.music,.hideLocation,.hideAvatar,.hideFollow,.hideRepost,.hideDisc])
+            }
             if toggles.contains(where:{ c[$0] }) {
-                Button(tr("Вернуть все элементы","Show all controls")) {
+                Button(tr("Показать всё","Show all")) {
                     var config = model.config
                     for flag in toggles { config[flag] = false }
                     model.config = config
                 }.frame(maxWidth:.infinity,minHeight:50)
             }
-        }
+        }.animation(reduced ? nil:.easeInOut(duration:0.18),value:c[.focusMode])
     }
     private func eye(_ flag:Flag) -> some View {
         let hidden = model.config[flag]
@@ -194,9 +200,7 @@ struct OverlaySettings: View {
             withAnimation(reduced ? nil:.easeOut(duration:0.18)) { model.config[flag] = !hidden }
         } label: {
             Image(systemName:hidden ? "eye.slash":"eye.fill")
-                .font(.system(size:17,weight:.medium)).foregroundColor(hidden ? .secondary:.primary)
-                .frame(width:50,height:32)
-                .background(hidden ? Color.secondary.opacity(0.07):model.config.readableTint.opacity(0.14),in:Capsule())
+                .font(.system(size:18,weight:.medium)).foregroundColor(hidden ? TokPalette.detail:.primary)
                 .frame(width:72,height:44).contentShape(Rectangle())
         }.buttonStyle(RowPress())
             .accessibilityIdentifier("JerkTok.setting."+flag.rawValue)

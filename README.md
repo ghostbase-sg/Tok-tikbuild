@@ -8,6 +8,8 @@ iOS 15+ · arm64 · TikTok 48.3.0 (483034) · RU / EN
 
 - **Сохранить видео** можно одним нажатием на стрелку в ленте, когда доступна разрешённая копия без водяного знака. Удерживайте стрелку для разового выбора качества. В разделе «Загрузки» настройте качество по умолчанию, место сохранения и положение кнопки.
 - **Исходный размер** выбирает лучшее доступное разрешение и битрейт без перекодирования. JerkTok получает файл напрямую с серверов TikTok и проверяет его до сохранения. Ссылки не передаются сторонним загрузчикам. Надписи, добавленные при монтаже, остаются в кадре.
+- **Действия с публикацией** открываются удержанием стрелки или касанием видео двумя пальцами. В меню доступны включённые инструменты. В режиме «Чистый экран» коснитесь значка глаза, чтобы вернуть интерфейс.
+- **Комментарии → Прозрачность фона** меняет только подложку. 0% сохраняет штатный вид, 100% убирает фон. Текст, фото, стикеры и кнопки сохраняют свою видимость. Чтобы видео не уменьшалось при открытии комментариев, включите отдельный параметр в том же разделе.
 - **Оформление** позволяет скрыть «Профиль». Чтобы снова открыть JerkTok, коснитесь нижней панели двумя пальцами.
 - **Ghost Mode** использует видимые переключатели TikTok. Выберите пункты и откройте указанные разделы. Статус показывает последнюю проверку интерфейса. Выход из режима сохраняет выбор и оставляет настройки аккаунта как есть. Отдельных переключателей для историй, репостов, ленты друзей, набора текста и персональных исключений в этом режиме нет.
 - **Сообщения** позволяют хранить локально текст, уже показанный обычными сообщениями. Исчезающие сообщения исключены. Face ID защищает выбранный диалог внутри приложения. Уведомления iOS настраиваются отдельно.
@@ -19,6 +21,8 @@ Open **Profile → ☰ → Settings and privacy → JerkTok**. Saving videos is 
 
 - **Save video** with one tap on the arrow in the feed when a permitted watermark-free copy is available. Touch and hold the arrow to pick the quality for a single download. Set your default quality, destination and button position under Downloads.
 - **Original size** prefers the highest available resolution and bitrate without re-encoding. JerkTok downloads directly from TikTok and checks the file before saving. Links are never sent to third-party downloaders. Marks added during editing stay in the picture.
+- **Post actions** open with a long press on the arrow or a two-finger tap on the video. Enabled tools appear in this sheet. Tap the eye to leave Clear display.
+- **Comments → Background transparency** changes the backing only. At 0% TikTok keeps its usual background. At 100% the background is clear. Text, photos, stickers and buttons keep their own opacity. Keeping the video at its original size is a separate setting on the same page.
 - If you hide Profile under **Appearance**, a two-finger tap on the tab bar opens JerkTok.
 - **Ghost Mode** works with visible TikTok switches. Select which ones to turn off and open the listed pages. Status reflects the last observed switch state. Turning off Ghost Mode keeps your choices and leaves the account settings as they are. This mode does not cover Stories, reposts, Friends feed views, typing or per-person exceptions.
 - **Direct messages** can keep a local copy of previously displayed ordinary text messages. Disappearing messages are excluded. Face ID protects the selected chat inside the app. Manage iOS notifications separately.
@@ -50,6 +54,6 @@ bash Scripts/linux.sh verify
 
 ## macOS and verification
 
-The fallback is `bash Scripts/build.sh` with Xcode 26 or the manual GitHub Actions workflow. The `preview_only` option runs the settings and media checks in iOS Simulator without building a device library. Simulator screenshots show the JerkTok interface in isolation. TikTok integration and device-specific behavior require an iPhone.
+The fallback is `bash Scripts/build.sh` with Xcode 26 or the manual GitHub Actions workflow. By default the workflow is manual with `preview_only` selected. It runs the settings and media checks in iOS Simulator without building a device library. Simulator screenshots show the JerkTok interface in isolation. TikTok integration and device-specific behavior require an iPhone.
 
 Only original sources and build scripts are tracked. Keep application archives, SDKs, signing material, extracted resources and local builds out of Git.

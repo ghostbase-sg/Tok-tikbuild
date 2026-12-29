@@ -70,6 +70,13 @@ final class Effect {
     var role = ""
     var revision = 0
     var identity: String?
+    weak var toolPost: NSObject?
+    weak var feedRoot: UIView?
+    weak var toolButton: Control?
+    var quickActionTitle: String?
+    var checkedTools = false
+    var settled = false
+    var filtered = false
     var awaitingDisplay = false
     var awaitingCenter = false
     var queued = false
@@ -91,6 +98,13 @@ final class Effect {
         retained = nil
         reflow = nil
         identity = nil
+        toolPost = nil
+        feedRoot = nil
+        toolButton = nil
+        quickActionTitle = nil
+        checkedTools = false
+        settled = false
+        filtered = false
         awaitingDisplay = false
         awaitingCenter = false
     }
@@ -113,6 +127,7 @@ final class Host: NSObject {
             && NSClassFromString("TTKSettingsViewController") != nil
     }
     private var running = false
+    private var settingsRevision = 0
     private var previous: Settings?
     private let effects = NSMapTable<NSObject,Effect>(keyOptions:[.weakMemory,.objectPointerPersonality],valueOptions:.strongMemory)
     weak var presented: UIViewController?
@@ -133,7 +148,14 @@ final class Host: NSObject {
         if Bundle.main.infoDictionary?["JerkTokInstallID"] != nil || Self.supported {
             LoginAccess.shared.install()
         }
-        guard !running, Self.supported else { return }
+        guard Self.supported else { return }
+        if running {
+            if UIApplication.shared.applicationState == .active, presented == nil {
+                if let vc = top, matches(vc,"TTKSettingsViewController") { receive(vc,"settings") }
+                resumeVisible()
+            }
+            return
+        }
         // Defer a clean install until activation. Existing chat locks must be in
         // place before their first view appears, including on a deep-link launch.
         if UIApplication.shared.applicationState != .active,
@@ -162,6 +184,7 @@ final class Host: NSObject {
             return c[f] || c[counter]
         case "post": return true
         case "commentCell": return c.changesCommentCells
+        case "commentSection": return c.opacity < 1
         case "discussion": return c.changesComments
         case "commentPhoto": return c[.saveImages]
         case "cover": return c[.profileStats]
@@ -202,6 +225,7 @@ final class Host: NSObject {
         if enabled("chat") { roles.append("chatHide") }
         if enabled("message") { roles += ["showMessage","endMessage"] }
         if enabled("commentCell") { roles += ["showComment","endComment"] }
+        if enabled("commentSection") { roles += ["commentSection","retire.commentSection"] }
         // A feed-only preference must not install callbacks in every message,
         // profile, avatar or comment cell. Keep reuse paired with each feature.
         let reusable = ["post","message","inbox","chatPreview","avatar","cover","commentCell","commentPhoto","discussion","comments","shares"]
@@ -309,6 +333,9 @@ final class Host: NSObject {
             if enabled("profileSurface") { receive(item,"profileSurface") }
             return
         case "player": Playback.didPlay(item); return
+        case "replies" where enabled("commentSection"):
+            receive(item,"commentSection")
+            return
         case "progressSource": Playback.progressManager = item; return
         case "progressRetire": Playback.retireProgress(item); return
         case "pipSource": Playback.pipComponent = item; return
@@ -319,6 +346,15 @@ final class Host: NSObject {
             if let vc = item as? UIViewController {
                 settingsController = vc
                 SettingsRow.install(in:vc)
+                settingsRevision &+= 1
+                let token = settingsRevision
+                // The native refresh can replace its collection after the
+                // appearance callback. Reconcile once, never on every layout.
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.22) { [weak vc] in
+                    guard let vc, self.settingsRevision == token, self.settingsController === vc,
+                          vc.viewIfLoaded?.displayed == true else { return }
+                    SettingsRow.install(in:vc)
+                }
             }
             return
         case "showMessage","endMessage":
@@ -355,12 +391,29 @@ final class Host: NSObject {
         case "settledPost":
             guard let vc = item as? UIViewController, !isChatAttachment(vc), centered(vc.viewIfLoaded) else { return }
             post = vc
-            // Will-display may arrive while paging, before layout or before
-            // the new post has a model. Reconcile once at the end of the swipe.
-            if let state = effects.object(forKey:item), state.role == "post",
-               !state.awaitingDisplay, !state.awaitingCenter,
-               state.identity == string(obj(item,"model"),"itemID") { return }
+            // The same swipe can notify the cell, controller and player.
+            // Reconcile late labels once and don't restart a filter curtain.
+            if let state = effects.object(forKey:item), state.role == "post" {
+                if state.queued { state.settled = true; return }
+                if !state.awaitingDisplay, !state.awaitingCenter,
+                   let root = vc.viewIfLoaded, root === state.feedRoot {
+                    let model = obj(item,"model")
+                    if state.toolPost === model, state.identity == string(model,"itemID") {
+                        if state.filtered { return }
+                        let c = Model.shared.config
+                        let lateLabels = !state.settled && (c.filtersFeed || c.wantsOverlays || c.customHeader || PostTools.focus)
+                        state.settled = true
+                        if !lateLabels, state.checkedTools, let model {
+                            let title = Media.quickTitle(model)
+                            let expectsButton = title != nil || (c[.focusMode] && PostTools.focus)
+                            if title == state.quickActionTitle,
+                               expectsButton == (state.toolButton?.superview === root) { return }
+                        }
+                    }
+                }
+            }
             receive(item,"post")
+            effects.object(forKey:item)?.settled = true
             return
         case "post":
             guard !isChatAttachment(item) else { return }
@@ -415,7 +468,17 @@ final class Host: NSObject {
             state.awaitingCenter = !centered(view)
             if !state.awaitingCenter { post = item as? UIViewController }
             state.feed(item,view)
+            if state.awaitingCenter {
+                // Older photo cells sometimes omit their final display event.
+                state.later(0.35) { [weak view] effect,owner in
+                    guard effect.awaitingCenter, self.centered(view) else { return }
+                    self.receive(owner,"settledPost")
+                }
+            }
         case "commentCell": state.comment(view)
+        case "commentSection":
+            state.commentSection(view)
+            if Model.shared.config[.expand] { Discussion.expand(view) }
         case "commentPhoto": state.commentPhoto(item,in:view)
         case "discussion": state.discussion(item,view)
         case "replies": Discussion.expand(view)

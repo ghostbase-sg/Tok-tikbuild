@@ -35,40 +35,238 @@ enum NativeChecks {
         precondition(empty.isEmpty)
     }
 
-    static func settings(_ window: UIWindow) async {
+    // Real, scrollable UIKit lists let the tests distinguish preserving a
+    // scrolled position from keeping the first row pinned at the top.
+    @MainActor
+    private final class Rows: NSObject, UICollectionViewDataSource, UITableViewDataSource {
+        func collectionView(_ list: UICollectionView,numberOfItemsInSection section: Int) -> Int { 180 }
+        func collectionView(_ list: UICollectionView,cellForItemAt path: IndexPath) -> UICollectionViewCell {
+            list.dequeueReusableCell(withReuseIdentifier:"setting",for:path)
+        }
+        func tableView(_ list: UITableView,numberOfRowsInSection section: Int) -> Int { 1 }
+        func tableView(_ list: UITableView,cellForRowAt path: IndexPath) -> UITableViewCell {
+            list.dequeueReusableCell(withIdentifier:"comment",for:path)
+        }
+    }
+
+    private static func checkRow(_ window: UIWindow,source: Rows) async {
         let vc = UIViewController()
-        let list = UICollectionView(frame:window.bounds,collectionViewLayout:UICollectionViewFlowLayout())
-        list.contentInsetAdjustmentBehavior = .never
-        list.contentInset.top = 8
-        vc.view = list
         window.rootViewController = vc
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
-        SettingsRow.install(in:list,owner:vc)
-        let inset = list.contentInset.top
-        precondition(inset > 52)
-        SettingsRow.install(in:list,owner:vc)
-        let items = list.subviews.compactMap { $0 as? SettingsRow }
-        precondition(items.count == 1 && list.contentInset.top == inset)
-        list.contentInset.top = 8
-        list.setContentOffset(CGPoint(x:0,y:-8),animated:false)
-        SettingsRow.install(in:list,owner:vc)
-        window.layoutIfNeeded()
-        let row = items[0]
-        precondition(abs(list.contentInset.top-inset) < 0.1 && row.displayed)
-        let center = CGPoint(x:row.frame.midX,y:row.frame.midY)
-        precondition(list.hitTest(center,with:nil) === row)
-        row.sendActions(for:.touchUpInside)
-        for _ in 0..<80 {
-            if vc.presentedViewController?.viewIfLoaded?.window === window, vc.transitionCoordinator == nil { break }
-            try? await Task.sleep(nanoseconds:100_000_000)
+        let base = UIEdgeInsets(top:8,left:3,bottom:15,right:4)
+        func makeList(_ inset:UIEdgeInsets) -> UICollectionView {
+            let layout = UICollectionViewFlowLayout()
+            layout.itemSize = CGSize(width:120,height:52)
+            let list = UICollectionView(frame:vc.view.bounds,collectionViewLayout:layout)
+            list.contentInsetAdjustmentBehavior = .never
+            list.contentInset = inset
+            list.register(UICollectionViewCell.self,forCellWithReuseIdentifier:"setting")
+            list.dataSource = source
+            vc.view.addSubview(list)
+            list.layoutIfNeeded()
+            list.setContentOffset(CGPoint(x:-inset.left,y:-inset.top),animated:false)
+            return list
         }
-        guard let presented = vc.presentedViewController, Host.instance.presented === presented,
-              presented.viewIfLoaded?.window === window else { fatalError("Settings didn't open from their row") }
-        await withCheckedContinuation { (done: CheckedContinuation<Void,Never>) in
-            presented.dismiss(animated:false) { done.resume() }
+        let list = makeList(base)
+        SettingsRow.install(in:list,owner:vc)
+        let extra = list.contentInset.top-base.top
+        precondition(extra >= 44)
+        func at(_ list:UICollectionView,_ offset:CGPoint) -> Bool {
+            abs(list.contentOffset.y-offset.y) < 0.5 && abs(list.contentOffset.x-offset.x) < 0.5
         }
-        precondition(vc.presentedViewController == nil)
+        @discardableResult
+        func verify(_ target:UICollectionView,native:CGFloat) -> SettingsRow {
+            SettingsRow.install(in:target,owner:vc)
+            SettingsRow.install(in:target,owner:vc)
+            target.layoutIfNeeded()
+            let items = target.subviews.compactMap { $0 as? SettingsRow }
+            precondition(items.count == 1, "Duplicate settings entry")
+            let row = items[0], insets = target.contentInset
+            precondition(abs(insets.top-native-extra) < 0.1, "Settings inset drifted")
+            precondition(insets.left == base.left && insets.right == base.right && insets.bottom == base.bottom)
+            precondition(row.bounds.height >= 44 && row.frame.minX >= 0 && row.frame.maxX <= target.bounds.width+0.5)
+            precondition(row.isAccessibilityElement && row.accessibilityTraits.contains(.button) && row.accessibilityLabel == "JerkTok")
+            return row
+        }
+        verify(list,native:8)
+        list.contentInset.top += 13
+        verify(list,native:21)
+        list.contentInset.top -= 5
+        verify(list,native:16)
+        list.contentInset.top = base.top
+        list.setContentOffset(CGPoint(x:-base.left,y:-base.top),animated:false)
+        verify(list,native:8)
+        precondition(abs(list.contentOffset.y+base.top+extra) < 0.5)
+        let originalSize = list.frame.size
+        for size in [CGSize(width:originalSize.height,height:originalSize.width),originalSize] {
+            list.frame.size = size
+            list.collectionViewLayout.invalidateLayout()
+            list.layoutIfNeeded()
+            list.setContentOffset(CGPoint(x:-base.left,y:60),animated:false)
+            let offset = list.contentOffset
+            precondition(offset.y > 0)
+            let row = verify(list,native:8)
+            precondition(at(list,offset) && row.bounds.width > size.width/2)
+        }
+        // Replace the list after a host adjustment made between appearances.
+        list.contentInset.top += 6
+        let replacement = makeList(list.contentInset)
+        let entry = verify(replacement,native:14)
+        precondition(!list.subviews.contains { $0 is SettingsRow } && abs(list.contentInset.top-14) < 0.1)
+        list.removeFromSuperview()
+        replacement.setContentOffset(CGPoint(x:-base.left,y:60),animated:false)
+        let offset = replacement.contentOffset
+        entry.removeFromSuperview()
+        precondition(abs(replacement.contentInset.top-14) < 0.1 && at(replacement,offset))
+        verify(replacement,native:14)
+        precondition(at(replacement,offset))
+        replacement.setContentOffset(CGPoint(x:-base.left,y:-replacement.adjustedContentInset.top),animated:false)
+        for voiceOver in [false,true] {
+            let row = verify(replacement,native:14)
+            let center = CGPoint(x:row.frame.midX,y:row.frame.midY)
+            precondition(row.displayed && replacement.hitTest(center,with:nil) === row)
+            if voiceOver {
+                let accepted = row.accessibilityActivate()
+                precondition(accepted)
+            } else { row.sendActions(for:.touchUpInside) }
+            for _ in 0..<80 {
+                if let presented = vc.presentedViewController, presented.viewIfLoaded?.window === window,
+                   !presented.isBeingPresented, presented.transitionCoordinator == nil, vc.transitionCoordinator == nil { break }
+                try? await Task.sleep(nanoseconds:100_000_000)
+            }
+            guard let presented = vc.presentedViewController, Host.instance.presented === presented,
+                  presented.viewIfLoaded?.window === window else { fatalError("Settings didn't open from their row") }
+            await withCheckedContinuation { (done: CheckedContinuation<Void,Never>) in
+                presented.dismiss(animated:false) { done.resume() }
+            }
+            for _ in 0..<40 {
+                if Host.instance.presented == nil, vc.viewIfLoaded?.window === window { break }
+                try? await Task.sleep(nanoseconds:50_000_000)
+            }
+            precondition(vc.presentedViewController == nil && Host.instance.presented == nil)
+            verify(replacement,native:14)
+            precondition(abs(replacement.contentOffset.y+replacement.adjustedContentInset.top) < 0.5)
+        }
+    }
+
+    private static func checkCommentBackdrop(_ window:UIWindow,source:Rows) {
+        // Old backups store opacity, while the new slider presents transparency.
+        let saved = Data(#"{"schema":1,"language":"ru","enabled":["saveMedia"],"lists":{},"accent":"rose","mine":"system","others":"system","myRadius":0.3,"otherRadius":0.3,"opacity":0.4,"speed":1}"#.utf8)
+        guard let old = try? Settings.decode(saved), old.opacity == 0.4 else { fatalError("Build 4 comment opacity changed") }
+        let prior = Model.shared.config
+        let root = UIView(frame:window.bounds)
+        window.addSubview(root)
+        defer { root.removeFromSuperview(); Model.shared.config = prior }
+        let wrapper = UIView(frame:root.bounds)
+        root.addSubview(wrapper)
+        let table = UITableView(frame:wrapper.bounds,style:.plain)
+        wrapper.addSubview(table)
+        table.contentInsetAdjustmentBehavior = .never
+        table.register(UITableViewCell.self,forCellReuseIdentifier:"comment")
+        table.rowHeight = 100
+        table.dataSource = source
+        let background = UIView(frame:table.bounds)
+        table.backgroundView = background
+        let header = UITableViewHeaderFooterView(reuseIdentifier:"header")
+        header.frame = CGRect(x:0,y:0,width:table.bounds.width,height:44)
+        table.tableHeaderView = header
+        table.reloadData()
+        table.layoutIfNeeded()
+        guard let row = table.cellForRow(at:IndexPath(row:0,section:0)) else { fatalError("Missing native comment cell") }
+        let headerBacking = UIView(frame:header.bounds)
+        header.backgroundView = headerBacking
+        let rowBacking = UIView(frame:row.bounds)
+        row.backgroundView = rowBacking
+        let planes = [root,wrapper,table,background,row,rowBacking,row.contentView,headerBacking,header.contentView]
+        for plane in planes { plane.backgroundColor = .white }
+        let before = planes.map(\.backgroundColor)
+        let title = UILabel(), text = UILabel(), sticker = UIView(), button = UIButton(type:.custom)
+        let avatar = UIImageView(image:UIImage(systemName:"person.circle.fill"))
+        let art = UIImageView(image:UIImage(systemName:"star.fill"))
+        title.text = "Comments"
+        header.contentView.addSubview(title)
+        text.text = "Обычный комментарий"
+        button.setTitle("Reply",for:.normal)
+        for v in [text,avatar,sticker,button] as [UIView] { row.contentView.addSubview(v) }
+        sticker.addSubview(art)
+        let foreground: [UIView] = [title,text,avatar,sticker,art,button]
+        for (i,view) in foreground.enumerated() {
+            view.frame = CGRect(x:CGFloat(i*24),y:2,width:22,height:22)
+            view.backgroundColor = .cyan
+        }
+        art.frame = sticker.bounds
+        avatar.alpha = 0.75
+        let images = (avatar.image,art.image)
+        let members = planes + [header] + foreground
+        let alpha = members.map(\.alpha)
+        func unchangedContent() {
+            precondition(members.map(\.alpha) == alpha, "A container dimmed comment content")
+            precondition(foreground.allSatisfy { $0.backgroundColor == .cyan && !$0.isHidden })
+            precondition(title.text == "Comments" && text.text == "Обычный комментарий")
+            precondition(avatar.image == images.0 && art.image == images.1)
+            precondition(button.isEnabled && button.title(for:.normal) == "Reply")
+        }
+        func fill(_ view:UIView) -> CGFloat {
+            view.backgroundColor?.resolvedColor(with:view.traitCollection).cgColor.alpha ?? 0
+        }
+        let sheet = Effect(), cell = Effect()
+        var previous = Settings()
+        for opacity in [old.opacity,0,1] {
+            var options = Settings()
+            options.opacity = opacity
+            let change = HostChanges(from:previous,to:options)
+            precondition(change.refreshes("discussion") && change.refreshes("commentCell") && change.refreshes("commentSection"))
+            previous = options
+            Model.shared.config = options
+            sheet.discussionBackground(root,table:table,opacity:CGFloat(options.opacity))
+            cell.comment(row)
+            if opacity == 1 {
+                precondition(planes.map(\.backgroundColor) == before)
+            } else {
+                precondition(abs(fill(root)-CGFloat(opacity)) < 0.01)
+                precondition(planes.dropFirst().allSatisfy { fill($0) < 0.01 }, "Stacked background tints")
+            }
+            unchangedContent()
+            cell.undo()
+            sheet.undo()
+            precondition(planes.map(\.backgroundColor) == before, "Comment backgrounds did not recover")
+            unchangedContent()
+        }
+        // A cell can acquire a different fill from TikTok before a reuse
+        // callback arrives. The cleanup must leave that update in place.
+        cell.commentRow(row)
+        row.contentView.backgroundColor = .magenta
+        cell.undo()
+        precondition(row.contentView.backgroundColor == .magenta)
+        cell.commentRow(row)
+        precondition(fill(row.contentView) == 0)
+        cell.undo()
+        precondition(row.contentView.backgroundColor == .magenta)
+        unchangedContent()
+        // A reusable section can also use the modern configuration API.
+        // A new configuration assigned by the host belongs to the new row.
+        let section = UITableViewHeaderFooterView(reuseIdentifier:"configured")
+        section.automaticallyUpdatesBackgroundConfiguration = false
+        var configuration = UIBackgroundConfiguration.clear()
+        configuration.backgroundColor = .orange
+        section.backgroundConfiguration = configuration
+        sheet.commentSection(section)
+        precondition(section.backgroundConfiguration?.backgroundColor == .clear)
+        sheet.undo()
+        precondition(section.backgroundConfiguration?.backgroundColor == .orange)
+        sheet.commentSection(section)
+        configuration.backgroundColor = .purple
+        section.backgroundConfiguration = configuration
+        sheet.undo()
+        precondition(section.backgroundConfiguration?.backgroundColor == .purple)
+    }
+
+    static func settings(_ window: UIWindow) async {
+        let rows = Rows()
+        defer { withExtendedLifetime(rows) {} }
+        await checkRow(window,source:rows)
+        checkCommentBackdrop(window,source:rows)
         // The shipping feed button should keep a full hit target across
         // size changes. Recycling the cell must leave no guides behind.
         let surface = UIView(frame:CGRect(x:0,y:0,width:390,height:844))
@@ -128,6 +326,12 @@ enum NativeChecks {
                 let hits = SearchEntry.find(query)
                 precondition(hits.contains { $0.section == .media && $0.key == nil })
                 precondition(hits.contains { $0.section == .media && $0.target(quick) == "videoQuality" })
+            }
+            for query in ["подложка","Background transparency"] {
+                let expectedTitle = locale == .ru ? "Прозрачность фона":"Background transparency"
+                precondition(SearchEntry.find(query).contains {
+                    $0.section == .discussion && $0.target(quick) == "opacity" && $0.label.text == expectedTitle
+                }, "Search did not reach the comment background slider")
             }
             Model.shared.setPinned(.live,true)
             Model.shared.changePin(.ads,replacing:.live)

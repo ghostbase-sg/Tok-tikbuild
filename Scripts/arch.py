@@ -3,6 +3,7 @@
 from __future__ import annotations
 from hashlib import sha256
 from pathlib import Path
+import fcntl
 import json
 import os
 import plistlib
@@ -27,6 +28,9 @@ FRAMEWORK = "JerkTok.framework/JerkTok"
 BINARY = "JerkTok.dylib"
 OUTPUTS = [BINARY, FRAMEWORK, "JerkTok.framework/Info.plist", "JerkTok.framework/Headers/JerkTok.h",
            "JerkTok.framework/Modules/module.modulemap"]
+
+ZIP_NAME = f"JerkTok-{VERSION}-{BUILD}-ios-arm64.zip"
+ZIP_INPUTS = OUTPUTS + ["SHA256SUMS","Sources.sha256"]
 
 
 def require(condition,reason):
@@ -228,20 +232,54 @@ def compile_module(mode):
     return out,src_hash
 
 
-def publish(out,src_hash):
+def verify_zip(folder):
+    with zipfile.ZipFile(folder/ZIP_NAME) as z:
+        require(z.namelist()==ZIP_INPUTS,"Unexpected distribution archive contents")
+        for item in z.infolist():
+            require(z.read(item)==(folder/item.filename).read_bytes(),"ZIP release does not match "+item.filename)
+            executable=bool((item.external_attr>>16)&0o111)
+            require(executable==(item.filename in (BINARY,FRAMEWORK)),"Incorrect ZIP mode for "+item.filename)
+
+
+def publish(out,src_hash,base=None):
     require(digest(sources())==src_hash,"New edits were made during compilation. Run again to publish a current build.")
-    DIST.mkdir(parents=True,exist_ok=True)
-    for name in OUTPUTS+["SHA256SUMS"]:
-        put(DIST/name,(out/name).read_bytes())
-    for name in (BINARY,FRAMEWORK):
-        (DIST/name).chmod(0o700)
-    verify(DIST)
-    put(DIST/"Sources.sha256",(src_hash+"\n").encode())
-    archive=DIST/f"JerkTok-{VERSION}-{BUILD}-ios-arm64.zip"
-    with zipfile.ZipFile(archive.with_suffix(".part"),"w",zipfile.ZIP_DEFLATED,compresslevel=6) as z:
-        for name in OUTPUTS+["SHA256SUMS","Sources.sha256"]:
-            z.write(DIST/name,name)
-    os.replace(archive.with_suffix(".part"),archive)
+    DIST.parent.mkdir(parents=True,exist_ok=True)
+    # Validate a complete candidate next to dist before replacing any output.
+    # A bad base or a full disk during packaging leaves the last build usable.
+    with tempfile.TemporaryDirectory(prefix=".JerkTok-stage-",dir=DIST.parent) as tmp:
+        stage=Path(tmp)
+        for name in OUTPUTS+["SHA256SUMS"]:
+            put(stage/name,(out/name).read_bytes())
+        for name in (BINARY,FRAMEWORK):
+            (stage/name).chmod(0o700)
+        verify(stage)
+        put(stage/"Sources.sha256",(src_hash+"\n").encode())
+        with zipfile.ZipFile(stage/ZIP_NAME,"w") as z:
+            for name in ZIP_INPUTS:
+                # Stable timestamp and Unix modes independent of umask and timezone.
+                info=zipfile.ZipInfo(name)
+                info.create_system=3
+                info.external_attr=(0o100755 if name in (BINARY,FRAMEWORK) else 0o100644)<<16
+                z.writestr(info,(stage/name).read_bytes(),compress_type=zipfile.ZIP_DEFLATED,compresslevel=6)
+        verify_zip(stage)
+        files=OUTPUTS+[ZIP_NAME,"SHA256SUMS"]
+        if base is not None:
+            from package import ARCHIVE, package
+            package(stage,base)
+            files.extend([ARCHIVE,"IPA-SHA256SUMS"])
+        files.append("Sources.sha256")
+        # Workers share one publication lock. No compiler work holds it.
+        # Leave unrelated files in the release directory alone.
+        with (TOOLS/"publication.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            require(digest(sources())==src_hash,"Sources changed during packaging. Rebuild before publishing.")
+            for name in files:
+                (DIST/name).parent.mkdir(parents=True,exist_ok=True)
+            for name in files:
+                os.replace(stage/name,DIST/name)
+        if base is not None:
+            print(DIST/ARCHIVE)
+        print(DIST/ZIP_NAME)
 
 
 def main():
@@ -251,20 +289,24 @@ def main():
     require(mode in ("build","quick-ipa","release","verify","ipa"),"Unexpected build mode")
     require(len(sys.argv)==2 or (mode in ("quick-ipa","ipa","verify") and len(sys.argv)==3),"Unexpected arguments")
     if mode in ("ipa","quick-ipa","verify"):
-        from package import BASE_NAME, package, verify_package
+        from package import ARCHIVE, BASE_NAME, package, verify_package
         base=Path(sys.argv[2]).resolve(strict=True) if len(sys.argv)==3 else DIST.parent/"Build4"/BASE_NAME
     if mode=="verify":
-        verify(DIST)
-        require((DIST/"Sources.sha256").read_text().strip()==digest(sources()),"Release differs from working sources")
-        verify_package(DIST,base)
+        with (TOOLS/"publication.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_SH)
+            verify(DIST)
+            verify_zip(DIST)
+            require((DIST/"Sources.sha256").read_text().strip()==digest(sources()),"Release differs from working sources")
+            verify_package(DIST,base)
         return
     out,src_hash=compile_module("build" if mode in ("build","quick-ipa") else "release")
     if mode in ("ipa","release"):
-        publish(out,src_hash)
-    if mode in ("ipa","quick-ipa"):
+        publish(out,src_hash,base if mode=="ipa" else None)
+    if mode=="quick-ipa":
         # Never publish development objects to dist, even when both builds run concurrently.
         require(digest(sources())==src_hash,"New edits were made during compilation. Run again to package current sources.")
-        package(DIST if mode=="ipa" else out,base)
+        package(out,base)
+        print(out/ARCHIVE)
 
 
 if __name__=="__main__":

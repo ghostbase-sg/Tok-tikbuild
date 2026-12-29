@@ -42,7 +42,7 @@ struct HostChanges {
         case "message":
             return locks || locale || theme || !flags.isDisjoint(with:[.keepText,.exactTime,.voiceNotes,.lockChats])
         case "inbox": return locks || locale || theme || flags.contains(.markRead)
-        case "commentCell","discussion","replies":
+        case "commentCell","discussion","replies","commentSection":
             return theme || locale || old.opacity != new.opacity || old.saveTo != new.saveTo ||
                 !lists.isDisjoint(with:[.commentWords,.blockedImages,.mutedCommenters]) ||
                 !flags.isDisjoint(with:[.copyText,.searchComments,.blockMedia,.expand,.saveImages,

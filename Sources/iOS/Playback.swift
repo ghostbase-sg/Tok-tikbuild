@@ -526,16 +526,10 @@ extension Effect {
         let tools = root.subviews.first { $0.accessibilityIdentifier == "sg.ghostbase.jerktok.postTools" && !$0.isHidden }
         button.translatesAutoresizingMaskIntoConstraints = false
         button.accessibilityIdentifier = "sg.ghostbase.jerktok.pip"
-        button.backgroundColor = UIColor.black.withAlphaComponent(0.45)
-        button.layer.cornerRadius = 22
-        button.layer.borderWidth = 1/max(1,root.traitCollection.displayScale)
-        button.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
-        button.tintColor = .white
+        PostTools.style(button,symbol:"pip.enter",points:22)
         button.accessibilityLabel = tr("Картинка в картинке","Picture in Picture")
-        button.setImage(UIImage(systemName:"pip.enter",withConfiguration:
-            UIImage.SymbolConfiguration(pointSize:19,weight:.semibold)),for:.normal)
         guard let tools else {
-            placeTools(button,in:root,left:Model.shared.config[.toolsOnLeft],position:0)
+            placeTools(button,in:root,left:Model.shared.config[.toolsOnLeft],position:Model.shared.config.toolPosition ?? 0)
             return button
         }
         install(button,in:root)

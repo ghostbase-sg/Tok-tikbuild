@@ -5,21 +5,15 @@ struct FeedSettings: View {
     @Environment(\.accessibilityReduceMotion) var reduced
     var body: some View {
         SettingsPage {
-            Card(tr("Пропуск по категориям","Skip by category")) {
-                SettingLine(.ads,symbol:"megaphone")
-                Divider().padding(.leading,34)
-                SettingLine(.live,symbol:"dot.radiowaves.left.and.right")
-                Divider().padding(.leading,34)
-                SettingLine(.shop,symbol:"bag")
-                Divider().padding(.leading,34)
-                SettingLine(.ai,symbol:"sparkles",hint:tr("По метке TikTok или автора.","Based on a label from TikTok or the creator."))
-                Divider().padding(.leading,34)
-                SettingLine(.accounts,symbol:"person.2")
-                Divider().padding(.leading,34)
-                SettingLine(.reposts,symbol:"arrow.2.squarepath")
+            Card(tr("Что скрыть","Filter out")) {
+                Switches([.ads,.live,.shop])
+                Divider()
+                SettingLine(.ai,hint:tr("По отметке TikTok или автора.","Based on labels from TikTok or the creator."))
+                Divider()
+                Switches([.accounts,.reposts])
                 if model.config[.reposts] {
-                    Divider().padding(.leading,34)
-                    ListLink(.exceptions,title:tr("Исключения","Allow reposts by")).padding(.leading,34)
+                    Divider()
+                    ListLink(.exceptions)
                 }
             }
             Card(tr("Мои правила","My rules")) {
@@ -31,17 +25,16 @@ struct FeedSettings: View {
                 Divider()
                 ListLink(.alwaysShow)
                 Divider()
-                SettingLine(.exactWords,hint:tr("С фильтром «чай» слово «чайник» останется в ленте и комментариях.",
-                                               "Filtering “tea” keeps “teacher” visible in the feed and comments."))
+                SettingLine(.exactWords,hint:tr("«Чай» скроет «чай», но оставит «чайник». Правило действует и в комментариях.",
+                                               "“Tea” won’t match “teacher”. Applies to comments too."))
             }
             DurationFilter()
             Card(tr("Действия в ленте","Feed controls")) {
-                SettingLine(.filterShortcuts,symbol:"line.3.horizontal.decrease.circle",
-                            hint:tr("Скрывайте автора и хештеги из меню ролика.","Hide a creator or hashtags from the video menu."))
-                Divider().padding(.leading,34)
-                SettingLine(.holdFiltered,symbol:"eye.slash",
-                            hint:tr("Нажмите «Показать один раз», чтобы открыть скрытую публикацию, или «Дальше» для пропуска.",
-                                    "Tap Show once to reveal a filtered post or Skip to move on."))
+                SettingLine(.filterShortcuts,hint:model.config[.filterShortcuts] ? postMenuHint:
+                             tr("Скрывайте авторов и хештеги прямо из ленты.","Hide creators and hashtags from the feed."))
+                Divider()
+                SettingLine(.holdFiltered,hint:tr("Выберите «Показать один раз» или «Дальше».",
+                                                   "Choose Show once or Skip."))
             }
             Card(tr("Жесты","Gestures")) {
                 Switches([.noRefresh,.noDouble])
@@ -63,10 +56,10 @@ private struct DurationFilter: View {
     }
     var body: some View {
         Card(tr("Длительность видео","Video length")) {
-            ChoiceRow(title:tr("Не короче","At least"),values:choices.filter { high == 0 || $0 <= high },
+            ChoiceRow(title:tr("От","Minimum"),values:choices.filter { high == 0 || $0 <= high },
                       selection:lower,label:duration)
             Divider()
-            ChoiceRow(title:tr("Не длиннее","At most"),values:choices.filter { $0 == 0 || $0 >= low },
+            ChoiceRow(title:tr("До","Maximum"),values:choices.filter { $0 == 0 || $0 >= low },
                       selection:upper,label:duration)
             if low != 0 || high != 0 {
                 Divider()
@@ -80,7 +73,7 @@ private struct DurationFilter: View {
         }.indexed("duration")
     }
     private func duration(_ seconds:Int) -> String {
-        if seconds == 0 { return tr("Без ограничения","Any length") }
+        if seconds == 0 { return tr("Без ограничений","No limit") }
         if seconds < 60 { return tr("\(seconds) с","\(seconds) sec") }
         if seconds % 60 == 0 { return tr("\(seconds/60) мин","\(seconds/60) min") }
         return tr("\(seconds/60) мин \(seconds%60) с","\(seconds/60) min \(seconds%60) sec")
@@ -94,46 +87,45 @@ struct InboxSettings: View {
     @Environment(\.accessibilityReduceMotion) var reduced
     var body: some View {
         SettingsPage {
-            Card(tr("История чата","Chat history")) {
-                SettingLine(.keepText,symbol:"clock.arrow.circlepath",
-                            hint:tr("Хранить на устройстве текст уже показанных сообщений.",
-                                    "Keep a local copy of messages you’ve already seen."))
+            Card(tr("В чатах","In chats")) {
+                SettingLine(.keepText,hint:tr("Сохранять на устройстве текст прочитанных сообщений.",
+                                              "Keep a local copy of messages you’ve seen."))
                 if model.config[.keepText] {
-                    MessagePreview().padding(.bottom,12)
-                    Note(tr("Нажмите «Удалено», чтобы открыть текст. В меню чата доступна история с поиском.",
-                            "Tap Deleted to read the text. Search the history from the chat menu.")).padding(.bottom,12)
+                    MessagePreview(seconds:model.config[.exactTime]).padding(.bottom,8)
+                    Note(tr("Нажмите «Удалено», чтобы прочитать. История с поиском доступна в меню чата.",
+                            "Tap Deleted to read the message. Search your history from the chat menu.")).padding(.bottom,12)
                 }
                 Divider()
-                SettingLine(.exactTime,symbol:"clock",hint:tr("Показывать время каждого сообщения в формате 14:26:09.",
-                                                              "Show a timestamp like 14:26:09 beside each message."))
+                SettingLine(.exactTime)
                 Divider()
-                SettingLine(.voiceNotes,symbol:"waveform",hint:tr("Кнопка появится рядом с сообщением, если TikTok разрешает его сохранить.",
-                                                                  "Show a save button when TikTok allows voice downloads."))
+                SettingLine(.voiceNotes,hint:tr("Кнопка рядом с сообщением, если TikTok разрешает загрузку.",
+                                               "Show a save button when TikTok allows downloads."))
             }
-            Card(tr("Защита чатов","Chat privacy")) {
-                SettingLine(.lockChats,symbol:"faceid",hint:tr("Выберите «Закрыть с Face ID» в меню нужного чата.",
-                                                             "Choose Lock with Face ID in the menu of each chat you want to protect."))
-            }
-            Note(tr("При выходе из чата или приложения блокировка включается снова. В поддерживаемых строках списка скрыты фото и текст сообщения. Имя и системные уведомления остаются видимыми.",
-                    "Leaving the chat or app locks it again. In supported inbox rows the avatar and message preview are hidden. Names and system notifications stay visible."))
             Card(tr("Входящие","Inbox")) {
-                SettingLine(.markRead,symbol:"checkmark.circle",
-                            hint:tr("После подтверждения отмечает загруженные чаты как прочитанные. Защищённые чаты пропускает.",
-                                    "Ask before marking loaded chats as read. Locked chats are skipped."))
+                SettingLine(.markRead,hint:tr("По подтверждению отметит загруженные чаты, кроме защищённых.",
+                                             "Ask before marking loaded chats as read. Locked chats are skipped."))
+                Divider()
+                SettingLine(.lockChats,hint:tr("Выберите «Закрыть с Face ID» в меню чата. При выходе чат снова заблокируется.",
+                                              "Choose Lock with Face ID in a chat’s menu. Leaving the chat or app locks it again."))
+                if model.config[.lockChats] {
+                    Note(tr("По возможности скрываем аватар и текст в списке чатов. Имя и уведомления остаются видны.",
+                            "Where supported, the inbox hides avatars and message previews. Names and notifications stay visible."))
+                        .padding(.bottom,12)
+                }
             }
-            Card {
+            Card(tr("На этом устройстве","On this device")) {
                 Button(role:.destructive) { erase = true } label: {
                     HStack(spacing:11) {
-                        Image(systemName:"trash")
                         Text(tr("Очистить локальную историю","Clear local history"))
                         Spacer()
                     }.foregroundColor(.red).padding(.vertical,10).frame(minHeight:52).contentShape(Rectangle())
                 }.buttonStyle(RowPress())
+                Note(tr("До 1 500 сообщений. Исчезающие сообщения не сохраняются.",
+                        "Up to 1,500 messages. Disappearing messages aren’t saved.")).padding(.bottom,12)
             }.indexed("eraseMessages")
-            Note(tr("До 1 500 текстовых сообщений на устройстве. Исчезающие сообщения не сохраняются.",
-                    "Up to 1,500 text messages on this device. Disappearing messages are never saved."))
         }
         .animation(reduced ? nil:.easeInOut(duration:0.23),value:model.config[.keepText])
+        .animation(reduced ? nil:.easeInOut(duration:0.2),value:model.config[.lockChats])
         .confirmationDialog(tr("Стереть копии всех диалогов с этого устройства?","Clear all local conversations on this device?"),
                             isPresented:$erase,titleVisibility:.visible) {
             Button(tr("Стереть копии","Clear copies"),role:.destructive) {
@@ -151,6 +143,7 @@ struct InboxSettings: View {
 }
 
 private struct MessagePreview: View {
+    let seconds:Bool
     @State private var open = false
     @Environment(\.accessibilityReduceMotion) var reduced
     var body: some View {
@@ -166,7 +159,7 @@ private struct MessagePreview: View {
                 }
             } value: {
                 HStack(spacing:9) {
-                    Text("14:26:09").font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                    if seconds { Text("14:26:09").font(.caption.monospacedDigit()).foregroundColor(.secondary) }
                     Image(systemName:open ? "eye.slash":"eye").font(.system(size:16)).foregroundColor(.secondary)
                 }
             }
@@ -184,42 +177,47 @@ struct ConfirmSettings: View {
     @State private var preview = false
     var body: some View {
         let flags = Panel.confirm.flags
-        let all = flags.allSatisfy { model.config[$0] }
+        let count = flags.filter { model.config[$0] }.count
+        let all = count == flags.count
         SettingsPage {
-            Card {
+            Card(tr("Спрашивать перед действием","Ask before")) {
                 SettingValue {
-                    HStack(spacing:12) {
-                        Image(systemName:"checkmark.shield").font(.system(size:22)).foregroundColor(model.config.readableTint).frame(width:26)
-                        VStack(alignment:.leading,spacing:4) {
-                            Text(tr("Спросить перед действием","Ask before acting")).tokFont(16,weight:600)
-                            let count = flags.filter { model.config[$0] }.count
-                            Text(tr("Выбрано \(count) из \(flags.count)","\(count) of \(flags.count) selected"))
-                                .font(.footnote).foregroundColor(.secondary).monospacedDigit()
-                        }
-                    }
+                    Text(tr("Выбрано \(count) из \(flags.count)","\(count) of \(flags.count) selected"))
+                        .tokFont(14).foregroundColor(TokPalette.detail).monospacedDigit()
                 } value: {
-                    Button(all ? tr("Снять все","Clear all"):tr("Все","Select all")) {
+                    Button(all ? tr("Снять все","Clear all"):tr("Выбрать все","Select all")) {
                         var c = model.config
                         for f in flags { c[f] = !all }
                         model.config = c
-                    }.font(.subheadline.weight(.semibold)).frame(minWidth:44,minHeight:44)
+                    }.tokFont(15,weight:580).frame(minWidth:44,minHeight:44)
                         .accessibilityLabel(all ? tr("Отключить все подтверждения","Turn off all confirmations"):
                                                   tr("Включить все подтверждения","Turn on all confirmations"))
-                }.padding(.vertical,14)
-            }
-            Card(tr("Реакции","Reactions")) { Switches([.likeVideo,.likeComment,.favorite,.repost]) }
-            Card(tr("Подписки и отправка","Following and sharing")) { Switches([.follow,.unfollow,.comment,.send]) }
-            Card(tr("Предпросмотр","Preview")) {
-                ChoiceRow(title:tr("Действие","Action"),values:flags,selection:$example,label:{ $0.title })
+                }.padding(.vertical,4)
                 Divider()
-                Button { withAnimation(reduced ? nil:.easeOut(duration:0.16)) { preview = true } } label: {
-                    Label(tr("Показать окно","Preview confirmation"),systemImage:"rectangle.on.rectangle")
-                        .frame(minHeight:51)
-                }
+                Switches(flags)
             }
-            Note(tr("Предпросмотр ничего не отправляет. На видео и в комментариях запрос появится перед добавлением лайка.",
-                    "The preview won’t send anything. For likes, the prompt appears before adding a like."))
+            Card {
+                Menu {
+                    ForEach(flags,id:\.self) { action in
+                        Button(action.title) {
+                            example = action
+                            withAnimation(reduced ? nil:.easeOut(duration:0.16)) { preview = true }
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text(tr("Пример подтверждения","Preview confirmation"))
+                            .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+                        Spacer()
+                        Image(systemName:"chevron.up.chevron.down").font(.system(size:12,weight:.semibold))
+                            .foregroundColor(TokPalette.detail).accessibilityHidden(true)
+                    }.padding(.vertical,8).frame(minHeight:49).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                Note(tr("Выберите действие. Пример ничего не отправит.","Choose an action to preview. Nothing will be sent."))
+                    .padding(.bottom,12)
+            }
         }
+        .accessibilityHidden(preview)
         .overlay {
             if preview {
                 ConfirmationPanel(flag:example,creator:nil) { _ in

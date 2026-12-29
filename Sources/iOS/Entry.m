@@ -5,12 +5,14 @@
 extern void JerkTokStart(void);
 @interface JTContinuation ()
 @property (nonatomic, copy) dispatch_block_t action;
+@property (nonatomic, weak) UIView *sourceView;
 @end
 @implementation JTContinuation
 - (void)resume { dispatch_block_t call = _action; _action = nil; if (call) call(); }
 @end
-static void JTChoose(JTDecision decide, NSObject *owner, NSString *role, dispatch_block_t invoke) {
+static void JTChoose(JTDecision decide, NSObject *owner, NSString *role, id argument, dispatch_block_t invoke) {
     JTContinuation *next = [JTContinuation new];
+    if ([argument isKindOfClass:UIView.class]) next.sourceView = argument;
     next.action = invoke;
     decide(owner,role,next);
 }
@@ -296,7 +298,7 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
                 return;
             }
             void (^invoke)(void) = ^{ ((void(*)(id,SEL))original)(owner,sel); };
-            if (decide) JTChoose(decide,owner,role,invoke);
+            if (decide) JTChoose(decide,owner,role,nil,invoke);
             else { invoke(); if (update) update(owner,role); }
         });
     } else if (!strcmp(types,"v24@0:8@16")) {
@@ -306,7 +308,7 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
                 return;
             }
             void (^invoke)(void) = ^{ ((void(*)(id,SEL,id))original)(owner,sel,argument); };
-            if (decide) JTChoose(decide,owner,role,invoke);
+            if (decide) JTChoose(decide,owner,role,argument,invoke);
             else { invoke(); if (update) update(owner,role); }
         });
     } else if (update && !strcmp(types,"v24@0:8q16")) {
@@ -329,6 +331,11 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
         adapted = imp_implementationWithBlock(^(NSObject *owner, id list, id cell, id index) {
             ((void(*)(id,SEL,id,id,id))original)(owner,sel,list,cell,index);
             if (NSThread.isMainThread && [activeRoles containsObject:role] && [cell isKindOfClass:UIView.class]) update(cell,role);
+        });
+    } else if (update && !strcmp(types,"v40@0:8@16@24q32")) {
+        adapted = imp_implementationWithBlock(^(NSObject *owner, id list, id view, NSInteger section) {
+            ((void(*)(id,SEL,id,id,NSInteger))original)(owner,sel,list,view,section);
+            if (NSThread.isMainThread && [activeRoles containsObject:role] && [view isKindOfClass:UIView.class]) update(view,role);
         });
     } else if (!strcmp(types,"B16@0:8") && [role isEqualToString:@"noShift"]) {
         adapted = imp_implementationWithBlock(^BOOL(NSObject *owner) {
@@ -357,7 +364,7 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
     }
 }
 
-// Called on the main thread. A clean install touches only the settings controller.
+// The built-in settings row and feed save action only observe their own views.
 // Installed methods continue to call the host directly when their role is off.
 void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     NSSet *requested = [NSSet setWithArray:roles];
@@ -379,6 +386,7 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("AWEFeedViewTemplateCell","containerDidFullyDisplayWithReason:","settledCell");
     VIEW("AWEFeedViewTemplateCell","containerDidEndDisplaying","retireFeedCell");
     VIEW("TTKLivePreviewPageBaseViewController","containerWillDisplay","post");
+    VIEW("TTKLivePreviewPageBaseViewController","setModel:","postChanged");
     VIEW("TTKLivePreviewPageBaseViewController","containerDidFullyDisplayWithReason:","settledPost");
     VIEW("TTKLivePreviewPageBaseViewController","prepareForReuse","retire.post");
     VIEW("TTKLivePreviewPageBaseViewController","containerDidEndDisplaying","retire.post");
@@ -389,6 +397,7 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("TTKUserRecommendContainerViewController","containerDidFullyDisplayWithReason:","settledPost");
     VIEW("TTKUserRecommendContainerViewController","containerDidEndDisplaying","retire.post");
     VIEW("AWEAwemeBaseViewController","containerWillDisplay","post");
+    VIEW("AWEFeedCellViewController","playerDidReadyForDisplay:","settledPost");
     VIEW("AWEAwemeBaseViewController","containerDidFullyDisplayWithReason:","settledPost");
     VIEW("AWEAwemeBaseViewController","containerDidEndDisplaying","retire.post");
     VIEW("AWEAwemeBaseViewController","setModel:","postChanged");
@@ -414,7 +423,9 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("AWECommentPanelBaseCell","configWithComment:","commentCell");
     VIEW("AWECommentPanelBaseCell","prepareForReuse","retire.commentCell");
     VIEW("TTKCommentPanelViewController","viewDidAppear:","discussion");
+    VIEW("TTKCommentPanelViewController","commentContainerDidAppearOnScreen","discussion");
     VIEW("TTKCommentPanelViewController","viewDidDisappear:","retire.discussion");
+    VIEW("TTKCommentPanelViewController","commentContainerDidDisappearOnScreen","retire.discussion");
     VIEW("TTKCommentPhotoDetailContainerViewController","viewDidAppear:","commentPhoto");
     VIEW("TTKCommentPhotoDetailContainerViewController","viewDidDisappear:","retire.commentPhoto");
     VIEW("AWEUserWorkCollectionViewCell","setModel:","cover");
@@ -439,6 +450,9 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("AWEIMMessageListViewController","collectionView:didEndDisplayingCell:forItemAtIndexPath:","endMessage");
     VIEW("TTKCommentListControllerComponent","tableView:willDisplayCell:forRowAtIndexPath:","showComment");
     VIEW("TTKCommentListControllerComponent","tableView:didEndDisplayingCell:forRowAtIndexPath:","endComment");
+    VIEW("TTKCommentListControllerComponent","tableView:willDisplayHeaderView:forSection:","commentSection");
+    VIEW("TTKCommentListControllerComponent","tableView:willDisplayFooterView:forSection:","commentSection");
+    VIEW("TTKCommentListControllerComponent","tableView:didEndDisplayingFooterView:forSection:","retire.commentSection");
     VIEW("AWEIMMessageBaseCellView","prepareForReuse","retire.message");
     VIEW("AWEIMMessageBaseViewController","viewWillDisappear:","chatHide");
     VIEW("AWESubCommentFooterView","updateExpandButtonHiddenState","replies");
@@ -496,6 +510,7 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     ACTION("TTKFeedInteractionFavoriteManager","favoriteButtonClicked","favorite");
     ACTION("TTKFeedInteractionFavoriteManager","favoriteGuideButtonClicked","favorite");
     ACTION("AWECommentPanelBaseCell","onLikeAction:","likeComment");
+    ACTION("TTKCommentPhotoDetailCommentView","onLikeAction:","likeComment");
     ACTION("TTKCommentInteractionLikeView","clickLikeButton","likeComment");
     ACTION("TTKRelationButtonViewModel","follow","follow");
     ACTION("TTKRelationButtonViewModel","unfollow","unfollow");

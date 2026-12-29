@@ -9,7 +9,7 @@ struct ListLink: View {
     var body: some View {
         NavigationLink { EditList(group:group) } label: {
             SettingValue {
-                Text(title ?? group.title).multilineTextAlignment(.leading)
+                Text(title ?? group.title).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
             } value: {
                 HStack(spacing:9) {
                     let count = model.config[group].count
@@ -30,16 +30,16 @@ extension Group {
                                  "Hide these creators’ posts on this device only.")
         case .alwaysShow: return tr("Эти авторы остаются в ленте даже при совпадении с фильтром.",
                                     "Keep posts by these creators even if they match a filter.")
-        case .exceptions: return tr("Репосты этих людей остаются в ленте. Другие фильтры по-прежнему работают.",
+        case .exceptions: return tr("Показывать репосты этих людей. Другие фильтры действуют.",
                                     "Keep reposts by these people. Other filters still apply.")
         case .mutedCommenters: return tr("Комментарии этих пользователей будут скрыты только в JerkTok.",
                                          "Hide these users’ comments in JerkTok only.")
         case .tags: return tr("Совпадение по целому хештегу. «#море» не скроет «#морепродукты».",
                               "Matches the entire hashtag. #sea won’t hide #seafood.")
-        case .blockedImages: return tr("Откройте меню комментария, чтобы добавить стикер или фото. Смахните запись влево, чтобы вернуть изображение.",
-                                       "Use the comment menu to add a sticker or photo. Swipe left to unblock it.")
+        case .blockedImages: return tr("Чтобы скрыть фото или стикер, нажмите ••• у комментария и выберите блокировку.",
+                                       "To hide a photo or sticker, tap ••• on the comment and choose Block.")
         case .words,.commentWords:
-            return tr("Регистр не важен. Чтобы добавить несколько фраз, разделите их запятыми или строками.",
+            return tr("Регистр не важен. Разделяйте фразы запятыми или переносами строк.",
                       "Matches ignore case. Separate multiple phrases with commas or line breaks.")
         default: return tr("Смахните влево для удаления.","Swipe left to remove an entry.")
         }
@@ -111,7 +111,9 @@ struct EditList: View {
                             } else {
                                 Image(systemName:"plus.circle.fill").font(.system(size:22)).frame(width:44,height:44)
                             }
-                        }.buttonStyle(.borderless).accessibilityLabel(tr("Добавить","Add")).disabled(pending == 0)
+                        }.buttonStyle(.borderless)
+                            .accessibilityLabel(pending > 1 ? tr("Добавить (\(pending))","Add (\(pending))"):tr("Добавить","Add"))
+                            .disabled(pending == 0)
                     }
                 } footer: {
                     VStack(alignment:.leading,spacing:4) {
@@ -125,7 +127,12 @@ struct EditList: View {
                 }
             }
             if group == .blockedImages {
-                Section { Text(group.explanation).font(.subheadline).foregroundColor(.secondary) }
+                Section {
+                    Text(model.config[.blockMedia] ? group.explanation:
+                         tr("Чтобы скрывать фото и стикеры, включите «\(Flag.blockMedia.title)».",
+                            "To hide photos and stickers, turn on “\(Flag.blockMedia.title)”."))
+                        .tokFont(14).foregroundColor(TokPalette.detail).fixedSize(horizontal:false,vertical:true)
+                }
             } else if values.count > 6 || !filter.isEmpty {
                 Section {
                     HStack(spacing:10) {
@@ -297,12 +304,14 @@ struct DataSettings: View {
                 ForEach(LocaleChoice.allCases,id:\.self) { option in
                     if option != .auto { Divider() }
                     let selected = option == model.config.language
-                    Button { model.config.language = option } label: {
+                    Button { if !selected { model.config.language = option } } label: {
                         HStack(spacing:12) {
-                            if option == .auto { Image(systemName:"globe").font(.system(size:17)).frame(width:22) }
-                            Text(language(option))
+                            Text(language(option)).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                             Spacer()
-                            if selected { Image(systemName:"checkmark").font(.system(size:17,weight:.semibold)).foregroundColor(model.config.readableTint) }
+                            if selected {
+                                Image(systemName:"checkmark").font(.system(size:17,weight:.semibold))
+                                    .foregroundColor(model.config.readableTint).accessibilityHidden(true)
+                            }
                         }.frame(minHeight:51).foregroundColor(.primary).contentShape(Rectangle())
                     }.buttonStyle(RowPress()).accessibilityAddTraits(selected ? .isSelected:[])
                 }
@@ -320,31 +329,26 @@ struct DataSettings: View {
                 exportRow.disabled(reading)
             }.indexed("transfer")
             Note(model.config.personalListCount > 0
-                ? tr("Для обмена выберите «Без личных списков». Ники, фильтры и список заблокированных изображений останутся на устройстве. История чатов и блокировки чатов не экспортируются.",
-                     "Choose Without personal lists to leave out usernames, filters and blocked images. Chat history and chat locks are never exported.")
-                : tr("В файл входят настройки и оформление. История чатов и блокировки остаются на устройстве.",
-                     "The file includes preferences and appearance. Chat history and chat locks stay on this device."))
+                ? tr("«Без личных списков» исключает ники, фильтры и заблокированные изображения. История и блокировки чатов всегда остаются на устройстве.",
+                     "Without personal lists omits usernames, filters and blocked images. Chat history and locks always stay on this device.")
+                : tr("В файл входят настройки и оформление. История и блокировки чатов остаются на устройстве.",
+                     "Exports include preferences and appearance. Chat history and locks stay on this device."))
             Card {
                 NavigationLink { Installation() } label: {
                     HStack(spacing:12) {
-                        Image(systemName:"key").font(.system(size:17)).frame(width:22)
-                        Text(tr("Установка и вход","Installation and sign-in"))
+                        Text(tr("Установка и вход","Installation and sign-in")).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                         Spacer()
                         NextArrow()
                     }.frame(minHeight:52).contentShape(Rectangle()).foregroundColor(.primary)
-                }.buttonStyle(RowPress())
-            }.indexed("installation")
-            Card {
+                }.buttonStyle(RowPress()).indexed("installation")
+                Divider()
                 Button(role:.destructive) { reset = true } label: {
                     HStack(spacing:12) {
-                        Image(systemName:"arrow.counterclockwise").font(.system(size:17)).frame(width:22)
-                        Text(tr("Сбросить настройки","Reset settings"))
+                        Text(tr("Сбросить настройки","Reset settings")).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                         Spacer()
                     }.frame(minHeight:52).foregroundColor(.red).contentShape(Rectangle())
-                }.buttonStyle(RowPress())
-            }.indexed("reset")
-            Text("JerkTok 1.0.0 (5)  ·  TikTok 48.3.0")
-                .font(.footnote.monospacedDigit()).foregroundColor(.secondary).frame(maxWidth:.infinity)
+                }.buttonStyle(RowPress()).indexed("reset")
+            }
         }
         .fileImporter(isPresented:$importing,allowedContentTypes:[.json]) { result in
             switch result {
@@ -370,8 +374,8 @@ struct DataSettings: View {
         } message: { values in
             let count = values.enabled.count
             let lists = values.personalListCount
-            Text(tr("В файле включено \(count) настроек. Личных списков — \(lists). При полной замене текущие настройки и списки будут удалены.",
-                    "The file has \(count) enabled switches and \(lists) personal lists. Replace all will overwrite your current settings and lists."))
+            Text(tr("В файле включено \(count) настроек. Личных списков — \(lists). «Заменить всё» удалит текущие настройки и списки.",
+                    "This file has \(count) enabled switches and \(lists) personal lists. Replace all overwrites your settings and lists."))
         }
         .confirmationDialog(tr("Сбросить настройки JerkTok?","Reset JerkTok settings?"),
                             isPresented:$reset,titleVisibility:.visible) {
@@ -455,7 +459,7 @@ struct DataSettings: View {
         Button(action:run) {
             HStack(spacing:12) {
                 Image(systemName:symbol).font(.system(size:17)).frame(width:22)
-                Text(title)
+                Text(title).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                 Spacer()
             }.frame(minHeight:52).foregroundColor(.primary).contentShape(Rectangle())
         }.buttonStyle(RowPress())

@@ -19,6 +19,9 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         ("privacy",.privacy,.dark,.ru), ("appearance",.look,.light,.ru),
         ("feed",.feed,.light,.en), ("messages",.inbox,.dark,.ru),
         ("confirmations",.confirm,.light,.ru), ("comments",.discussion,.dark,.en),
+        ("commentBackground",.discussion,.light,.ru), ("commentBackgroundEN",.discussion,.dark,.en),
+        ("postActions",.player,.dark,.ru), ("postRates",.player,.light,.en),
+        ("compactComments",.discussion,.dark,.ru), ("largeComments",.discussion,.light,.en),
         ("downloads",.media,.light,.ru), ("downloadsEN",.media,.dark,.en),
         ("firstDownload",.media,.light,.ru), ("firstDownloadEN",.media,.dark,.en),
         ("quickDownload",.media,.dark,.ru), ("audioOnly",.media,.light,.ru),
@@ -133,6 +136,69 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             self.awaitSignals(required,remaining:remaining-1,ready:ready)
         }
     }
+    private func render(_ visible:UIView,_ file:String) {
+        var rendered = false
+        let image = UIGraphicsImageRenderer(bounds:visible.bounds).image { _ in
+            rendered = visible.drawHierarchy(in:visible.bounds,afterScreenUpdates:true)
+        }
+        guard rendered, let data = image.pngData(), data.count > 15000 else { fatalError("Render failed") }
+        try! data.write(to:directory.appendingPathComponent(file+".png"),options:.atomic)
+    }
+
+    /// Drive the shipping action list, then select 1.5x in its real speed
+    /// submenu. Use our settings controller for presentation in Simulator.
+    /// No TikTok UI, accounts or remote content are required.
+    private func postActions(_ file:String,in window:UIWindow) async {
+        guard let parent = window.rootViewController else { fatalError("No presenter") }
+        try? await Task.sleep(nanoseconds:500_000_000)
+        let make:Media.Action = { [weak parent] title,icon,work in
+            UIAction(title:title,image:UIImage(systemName:icon)) { [weak parent] _ in
+                if let parent { work(parent,parent.view) }
+            }
+        }
+        let items = PostTools.viewingActions(hasVideo:true,focused:false,toggle:{ _,_ in PostTools.focus.toggle() },make)
+        guard let sheet = PostActionSheet.controller(items,stillCurrent:{ [weak parent] in
+            parent?.viewIfLoaded?.window === window
+        }) as? UINavigationController else { fatalError("No action list") }
+        await withCheckedContinuation { (done:CheckedContinuation<Void,Never>) in
+            parent.present(sheet,animated:false) { done.resume() }
+        }
+        func list(at depth:Int) async -> UITableViewController {
+            for _ in 0..<75 {
+                if sheet.transitionCoordinator == nil, sheet.viewControllers.count == depth,
+                   let controller = sheet.topViewController as? UITableViewController,
+                   controller.viewIfLoaded?.window === window {
+                    controller.tableView.layoutIfNeeded()
+                    return controller
+                }
+                try? await Task.sleep(nanoseconds:60_000_000)
+            }
+            fatalError("Post menu failed to reach the expected page")
+        }
+        let root = await list(at:1)
+        precondition(root.tableView.numberOfRows(inSection:0) == 3)
+        if file == "postActions" {
+            try? await Task.sleep(nanoseconds:600_000_000)
+            render(window,file)
+            await withCheckedContinuation { (done:CheckedContinuation<Void,Never>) in
+                sheet.dismiss(animated:false) { done.resume() }
+            }
+            return
+        }
+        root.tableView(root.tableView,didSelectRowAt:IndexPath(row:0,section:0))
+        let submenu = await list(at:2)
+        precondition(submenu.tableView.numberOfRows(inSection:0) == PostTools.speeds.count)
+        try? await Task.sleep(nanoseconds:650_000_000)
+        render(window,file)
+        let pick = IndexPath(row:PostTools.speeds.firstIndex(of:1.5)!,section:0)
+        submenu.tableView(submenu.tableView,didSelectRowAt:pick)
+        for _ in 0..<75 {
+            if parent.presentedViewController == nil && Model.shared.config.speed == 1.5 { return }
+            try? await Task.sleep(nanoseconds:60_000_000)
+        }
+        fatalError("The speed action did not run after dismissal")
+    }
+
     private func next() {
         guard let window else { return }
         guard !pages.isEmpty else {
@@ -151,7 +217,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                     try? fail.write(to:path,atomically:true,encoding:.utf8)
                     return
                 }
-                let report = "\(status) · settings row, RU/EN search, built-in saving, moved pins and private export\n\(status) · portrait and landscape exports, no upscaling, missing audio, preview rejection and M4A\nSimulator Keychain · \(result)"
+                let report = "\(status) · settings row, RU/EN search, built-in saving, moved pins and private export\n\(status) · comment backdrops, post actions, submenu and speed selection\n\(status) · portrait and landscape exports, no upscaling, missing audio, preview rejection and M4A\nSimulator Keychain · \(result)"
                 let saved = photos ? "\nPASS · Photos add-only, ordered pair of images, original and resized video, stale post rejection":""
                 try? (report + saved).write(to:path,atomically:true,encoding:.utf8)
             }
@@ -175,6 +241,9 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         }
         if page == .confirm { config[.likeVideo] = true; config[.follow] = true; config[.comment] = true }
         if page == .discussion { config[.blockMedia] = true; config[.copyText] = true }
+        if file == "commentBackground" || file.hasSuffix("Comments") { config.opacity = 0.4 }
+        if file == "commentBackgroundEN" { config.opacity = 0 }
+        if file == "postActions" || file == "postRates" { config[.focusMode] = true }
         if page == .media {
             switch file {
             case "firstDownload","firstDownloadEN": break
@@ -187,7 +256,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         if page == .player { config.speed = 1.25; config[.speedMenu] = true; config[.progress] = true }
         Model.shared.config = config
         window.overrideUserInterfaceStyle = theme
-        let target = ["avatars":"shape","tabs":"tabOrder","toolPosition":"videoButton"][file]
+        let target = ["avatars":"shape","tabs":"tabOrder","toolPosition":"videoButton",
+                      "commentBackground":"opacity","commentBackgroundEN":"opacity"][file]
         var surface: UIView = window
         if file.hasPrefix("compact") || file.hasPrefix("large") {
             // Same shipping settings hierarchy, hosted at a compact width or
@@ -229,17 +299,19 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             window.rootViewController = UIHostingController(rootView:Root(page:page).environment(\.settingsTarget,target))
         }
         window.makeKeyAndVisible()
+        if file == "postActions" || file == "postRates" {
+            Task { @MainActor in
+                await self.postActions(file,in:window)
+                self.next()
+            }
+            return
+        }
         let visible = surface
         DispatchQueue.main.asyncAfter(deadline:.now()+(target != nil ? 2.8:1.10)) {
             window.layoutIfNeeded()
             if file.hasPrefix("compact") { precondition(visible.bounds.width == 320) }
             if file.hasPrefix("large") { precondition(visible.traitCollection.preferredContentSizeCategory.isAccessibilityCategory) }
-            var rendered = false
-            let image = UIGraphicsImageRenderer(bounds:visible.bounds).image { _ in
-                rendered = visible.drawHierarchy(in:visible.bounds,afterScreenUpdates:true)
-            }
-            guard rendered, let data = image.pngData(), data.count > 15000 else { fatalError("Render failed") }
-            try! data.write(to:self.directory.appendingPathComponent(file+".png"),options:.atomic)
+            self.render(visible,file)
             self.next()
         }
     }

@@ -8,20 +8,45 @@ enum TransferError: Error {
     case denied, limited, timedOut, processing, durationMismatch, missingAudio
 }
 
+// Keep the verified playback dimensions with the file. The menu describes
+// the preferred rendition, but the first compatible one can be smaller.
+private struct PreparedMedia: Sendable {
+    let url: URL
+    let dimensions: CGSize?
+    init(_ url: URL,_ dimensions: CGSize? = nil) {
+        self.url = url
+        self.dimensions = dimensions
+    }
+
+    var detail: String {
+        guard let dimensions, (1...65536).contains(dimensions.width), (1...65536).contains(dimensions.height) else { return "" }
+        return " · \(Int(dimensions.width.rounded()))×\(Int(dimensions.height.rounded()))"
+    }
+}
+
 // Each candidate is a rendition, not another file to save. Keep transfers
 // serial and share the byte/time limits even when a server sends broken data.
 private actor VideoAttempts {
     typealias Check = @MainActor @Sendable () async throws -> Void
     typealias Progress = @MainActor @Sendable (Int64,Int64) -> Void
+    enum Export: Sendable {
+        case video(VideoSize,excluding: Set<URL>)
+        case audio
+
+        var directExclusions: Set<URL>? {
+            if case let .video(_,excluded) = self { return excluded }
+            return nil
+        }
+    }
     private let folder: URL
-    private let size: VideoSize
+    private let export: Export
     private var bytes = 1_073_741_824
     private var seconds: TimeInterval = 180
     private var tried = Set<URL>()
 
-    init(folder: URL,size: VideoSize) {
+    init(folder: URL,export: Export) {
         self.folder = folder
-        self.size = size
+        self.export = export
     }
 
     static func retryable(_ error: Error) -> Bool {
@@ -49,7 +74,8 @@ private actor VideoAttempts {
 
     private func fetch(_ url: URL,into directory: URL,progress: @escaping Progress) async throws -> URL {
         let session = MediaFiles.session(idle:12,total:min(150,seconds))
-        let request = MediaDownload(folder:directory,index:0,kind:.video,limit:bytes,directVideo:true,report:progress)
+        let request = MediaDownload(folder:directory,index:0,kind:.video,limit:bytes,
+                                    directExclusions:export.directExclusions,report:progress)
         let start = ProcessInfo.processInfo.systemUptime
         var stored = 0
         defer {
@@ -64,7 +90,7 @@ private actor VideoAttempts {
     }
 
     func first(_ files: [MediaSource],expectedDuration: Double?,check: Check,progress: @escaping Progress,
-               render: @escaping @MainActor @Sendable (Float) -> Void) async throws -> URL {
+               render: @escaping @MainActor @Sendable (Float) -> Void) async throws -> PreparedMedia {
         var last: Error = TransferError.fileExpired
         var candidates = 0
         for file in files where file.kind == .video {
@@ -82,8 +108,16 @@ private actor VideoAttempts {
                     let input = try await fetch(url,into:directory,progress:progress)
                     try await check()
                     await render(0)
-                    let requirements = MediaFiles.VideoCheck(duration:expectedDuration,requiresAudio:file.requiresAudio)
-                    let output = try await MediaFiles.render(input,size:size,audio:false,check:requirements,progress:render)
+                    let output: PreparedMedia
+                    switch export {
+                    case let .video(size,_):
+                        let requirements = MediaFiles.VideoCheck(duration:expectedDuration,requiresAudio:file.requiresAudio)
+                        output = try await MediaFiles.prepare(input,size:size,audio:false,check:requirements,progress:render)
+                    case .audio:
+                        // The containing asset is temporary. Only a verified
+                        // M4A without a video track may leave this directory.
+                        output = try await MediaFiles.prepare(input,size:.source,audio:true,check:nil,progress:render)
+                    }
                     try await check()
                     return output
                 } catch {
@@ -91,9 +125,11 @@ private actor VideoAttempts {
                     try Task.checkCancellation()
                     guard Self.retryable(error) else { throw error }
                     last = error
-                    // Mirrors are the same rendition. A healthy silent track
-                    // cannot gain sound by downloading it from another edge.
-                    if (error as? TransferError) == .missingAudio { break }
+                    // Mirrors have the same tracks and duration. Once a
+                    // mismatch is known, move directly to another rendition.
+                    if let failure = error as? TransferError,
+                       failure == .missingAudio || failure == .durationMismatch { break }
+                    if case .audio = export, (error as? TransferError) == .missingTrack { break }
                 }
             }
         }
@@ -171,6 +207,7 @@ enum MediaFiles {
         return URLSession(configuration:config)
     }
     static func collect(_ files: [MediaSource],into folder: URL,
+                        check: @escaping @MainActor @Sendable () async throws -> Void,
                         progress: @escaping @MainActor @Sendable (Int,Int,Int64,Int64) -> Void) async throws -> [URL] {
         guard !files.isEmpty, files.count <= 100 else { throw JTError.invalid }
         let session = session(idle:25,total:240)
@@ -184,21 +221,24 @@ enum MediaFiles {
             var error: Error = TransferError.fileExpired
             for url in file.mirrors {
                 try Task.checkCancellation()
+                try await check()
+                let request = MediaDownload(folder:folder,index:index,kind:file.kind,limit:remaining) { bytes,expected in
+                    progress(index+1,files.count,bytes,expected)
+                }
+                var stored = 0
+                // Include partial or broken mirrors in the same budget.
+                defer { remaining -= max(stored,request.completedBytes) }
                 do {
-                    let request = MediaDownload(folder:folder,index:index,kind:file.kind,limit:remaining) { bytes,expected in
-                        progress(index+1,files.count,bytes,expected)
-                    }
                     let output = try await request.start(url,in:session)
+                    stored = output.bytes
                     try Task.checkCancellation()
-                    remaining -= output.bytes
                     found = output.url
                     break
                 } catch JTError.tooLarge { throw JTError.tooLarge }
                   catch let reason as CocoaError where reason.code == .fileWriteOutOfSpace { throw TransferError.noSpace }
                   catch let reason {
                     try Task.checkCancellation()
-                    if (reason as? URLError)?.code == .notConnectedToInternet ||
-                        (reason as? TransferError) == .denied || (reason as? TransferError) == .limited { throw reason }
+                    guard VideoAttempts.retryable(reason) else { throw reason }
                     error = reason
                 }
             }
@@ -218,7 +258,9 @@ enum MediaFiles {
         guard let ext = MediaSource.fileType(header,kind:kind) else { throw TransferError.unsupported }
         if kind == .image {
             guard let src = CGImageSourceCreateWithURL(url as CFURL,nil),
+                  CGImageSourceGetCount(src) > 0, CGImageSourceGetStatus(src) == .statusComplete,
                   let data = CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [CFString:Any],
+                  CGImageSourceGetStatusAtIndex(src,0) == .statusComplete,
                   let w = data[kCGImagePropertyPixelWidth] as? Int, let h = data[kCGImagePropertyPixelHeight] as? Int,
                   w > 0, h > 0, w <= 24000, h <= 24000, w*h <= 100_000_000 else { throw TransferError.unsupported }
         }
@@ -228,6 +270,16 @@ enum MediaFiles {
     struct VideoCheck: Sendable {
         let duration: Double?
         let requiresAudio: Bool
+    }
+
+    private static func hasPlayableAudio(_ asset: AVURLAsset) async throws -> Bool {
+        for audio in try await asset.loadTracks(withMediaType:.audio) {
+            try Task.checkCancellation()
+            guard try await audio.load(.isEnabled), try await audio.load(.isPlayable) else { continue }
+            let length = try await audio.load(.timeRange).duration.seconds
+            if length.isFinite, length > 0 { return true }
+        }
+        return false
     }
 
     private static func checkVideo(_ asset: AVURLAsset,_ check: VideoCheck) async throws -> CGSize {
@@ -254,29 +306,31 @@ enum MediaFiles {
             let length = try await track.load(.timeRange).duration.seconds
             guard length.isFinite, length > 0 else { continue }
             guard abs(length-expected) <= tolerance else { shortTrack = true; continue }
-            videoSize = dimensions
+            // Some portrait files are stored in landscape with a quarter
+            // turn in the track matrix. Report dimensions as displayed.
+            if let t = try? await track.load(.preferredTransform), abs(t.b) > abs(t.a), abs(t.c) > abs(t.d) {
+                videoSize = CGSize(width:dimensions.height,height:dimensions.width)
+            } else { videoSize = dimensions }
             break
         }
         guard let dimensions = videoSize else {
             throw shortTrack ? TransferError.durationMismatch:TransferError.missingTrack
         }
-        if check.requiresAudio {
-            for audio in try await asset.loadTracks(withMediaType:.audio) {
-                try Task.checkCancellation()
-                guard try await audio.load(.isEnabled), try await audio.load(.isPlayable) else { continue }
-                let length = try await audio.load(.timeRange).duration.seconds
-                if length.isFinite, length > 0 { return dimensions }
-            }
-            throw TransferError.missingAudio
-        }
+        if check.requiresAudio, try await !hasPlayableAudio(asset) { throw TransferError.missingAudio }
         return dimensions
     }
 
     static func render(_ file: URL,size: VideoSize,audio: Bool,check: VideoCheck? = nil,
                        progress: @escaping @MainActor @Sendable (Float) -> Void) async throws -> URL {
+        try await prepare(file,size:size,audio:audio,check:check,progress:progress).url
+    }
+
+    fileprivate static func prepare(_ file: URL,size: VideoSize,audio: Bool,check: VideoCheck?,
+                                    progress: @escaping @MainActor @Sendable (Float) -> Void) async throws -> PreparedMedia {
         try Task.checkCancellation()
         let asset = AVURLAsset(url:file)
         let dimensions: CGSize?
+        var outputCheck: VideoCheck?
         if let check, !audio {
             dimensions = try await checkVideo(asset,check)
         } else {
@@ -286,12 +340,15 @@ enum MediaFiles {
             dimensions = audio || size == .source ? nil:try await track.load(.naturalSize)
         }
         if !audio {
-            guard size != .source, let dimensions else { return file }
-            let ceiling: CGFloat = size == .hd1080 ? 1080:720
-            if min(abs(dimensions.width),abs(dimensions.height)) <= ceiling,
-               max(abs(dimensions.width),abs(dimensions.height)) <= (size == .hd1080 ? 1920:1280) {
-                return file
-            }
+            guard size != .source, let dimensions else { return PreparedMedia(file,dimensions) }
+            if size.fits(width:dimensions.width,height:dimensions.height) { return PreparedMedia(file,dimensions) }
+            // A dedicated source may legitimately be silent. If it does
+            // contain playable audio, resizing must not silently drop it.
+            let preserveAudio = check?.requiresAudio == true ? true:try await hasPlayableAudio(asset)
+            let duration: Double
+            if let expected = check?.duration, expected.isFinite, expected > 0 { duration = expected }
+            else { duration = try await asset.load(.duration).seconds }
+            outputCheck = VideoCheck(duration:duration,requiresAudio:preserveAudio)
         }
         let preset = audio ? AVAssetExportPresetAppleM4A :
             (size == .hd1080 ? AVAssetExportPreset1920x1080:AVAssetExportPreset1280x720)
@@ -304,8 +361,18 @@ enum MediaFiles {
         },onCancel:{
             Task { await encoder.cancel() }
         })
-        if let check, !audio { _ = try await checkVideo(AVURLAsset(url:output),check) }
-        return output
+        if audio {
+            let result = AVURLAsset(url:output)
+            guard try await result.load(.isPlayable),
+                  try await result.loadTracks(withMediaType:.video).isEmpty,
+                  try await hasPlayableAudio(result)
+                else { throw TransferError.missingTrack }
+            return PreparedMedia(output)
+        }
+        guard let outputCheck else { throw TransferError.processing }
+        let actual = try await checkVideo(AVURLAsset(url:output),outputCheck)
+        guard size.fits(width:actual.width,height:actual.height) else { throw TransferError.unsupported }
+        return PreparedMedia(output,actual)
     }
 
     static func storeImage(_ data: Data,into folder: URL) async throws -> URL {
@@ -362,7 +429,7 @@ final class Notice: UIView, JTDecoration {
     private static weak var current: Notice?
     fileprivate static weak var activeTransfer: Notice?
 
-    init(in view: UIView,text: String,cancel action: (() -> Void)? = nil) {
+    init(in view: UIView,text: String,cancel action: (() -> Void)? = nil,undo: (() -> Void)? = nil) {
         super.init(frame:.zero)
         let host = view.window ?? view
         backgroundColor = UIColor(white:0.105,alpha:0.96)
@@ -378,8 +445,10 @@ final class Notice: UIView, JTDecoration {
         row.spacing = 10
         row.translatesAutoresizingMaskIntoConstraints = false
         if let action {
+            Self.current?.removeFromSuperview()
             Self.activeTransfer = self
             wheel.color = .white
+            wheel.isAccessibilityElement = false
             wheel.startAnimating()
             row.addArrangedSubview(wheel)
             cancel.setImage(UIImage(systemName:"xmark.circle.fill"),for:.normal)
@@ -392,32 +461,58 @@ final class Notice: UIView, JTDecoration {
             },for:.touchUpInside)
             cancel.widthAnchor.constraint(equalToConstant:44).isActive = true
             cancel.heightAnchor.constraint(equalToConstant:44).isActive = true
-        } else { isUserInteractionEnabled = false }
+        } else { isUserInteractionEnabled = undo != nil }
         title.numberOfLines = 0
         title.font = TypeScale.text(14,weight:550)
+        title.adjustsFontForContentSizeCategory = true
         title.textColor = .white
         title.text = text
         title.textAlignment = .center
         row.addArrangedSubview(title)
         if action != nil { row.addArrangedSubview(cancel) }
+        if let undo {
+            let button = Control(type:.custom)
+            button.setTitle(tr("Отменить","Undo"),for:.normal)
+            button.accessibilityIdentifier = "sg.ghostbase.jerktok.undo"
+            button.setTitleColor(.white,for:.normal)
+            button.setTitleColor(.lightGray,for:.highlighted)
+            button.titleLabel?.font = TypeScale.text(14,weight:700)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.setContentCompressionResistancePriority(.required,for:.horizontal)
+            button.addAction(UIAction { [weak self] _ in
+                guard let self, self.superview != nil, Self.current === self else { return }
+                self.removeFromSuperview()
+                undo()
+            },for:.touchUpInside)
+            row.addArrangedSubview(button)
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant:44).isActive = true
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant:48).isActive = true
+        }
         addSubview(row)
         host.addSubview(self)
         let safe = host.safeAreaLayoutGuide
-        let avoidTransfer = Self.activeTransfer?.superview === host
+        let bottom = bottomAnchor.constraint(equalTo:safe.bottomAnchor,constant:action != nil ? -98:-74)
+        if let active = Self.activeTransfer, active !== self, active.superview === host {
+            // Handle a multi-line transfer title or an accessibility text size.
+            bottom.priority = .defaultHigh
+            bottomAnchor.constraint(equalTo:active.topAnchor,constant:-10).isActive = true
+        }
+        let padding: CGFloat = action == nil && undo == nil ? 12:4
         NSLayoutConstraint.activate([
             centerXAnchor.constraint(equalTo:safe.centerXAnchor),
-            bottomAnchor.constraint(equalTo:safe.bottomAnchor,constant:action != nil ? -98:(avoidTransfer ? -164:-74)),
+            bottom,
             leadingAnchor.constraint(greaterThanOrEqualTo:safe.leadingAnchor,constant:16),
             widthAnchor.constraint(lessThanOrEqualToConstant:480),
             row.leadingAnchor.constraint(equalTo:leadingAnchor,constant:16),
             row.trailingAnchor.constraint(equalTo:trailingAnchor,constant:action == nil ? -16:-3),
-            row.topAnchor.constraint(equalTo:topAnchor,constant:action == nil ? 12:3),
-            row.bottomAnchor.constraint(equalTo:bottomAnchor,constant:action == nil ? -12:-3)
+            row.topAnchor.constraint(equalTo:topAnchor,constant:padding),
+            row.bottomAnchor.constraint(equalTo:bottomAnchor,constant:-padding)
         ])
         if action != nil {
             progress.translatesAutoresizingMaskIntoConstraints = false
             progress.trackTintColor = UIColor.white.withAlphaComponent(0.18)
             progress.progressTintColor = UIColor(Model.shared.config.tint)
+            progress.isAccessibilityElement = false
             progress.isHidden = true
             addSubview(progress)
             NSLayoutConstraint.activate([
@@ -432,27 +527,34 @@ final class Notice: UIView, JTDecoration {
             transform = CGAffineTransform(translationX:0,y:8)
             UIView.animate(withDuration:0.2) { self.alpha = 1; self.transform = .identity }
         }
-        UIAccessibility.post(notification:.announcement,argument:text)
+        let hint = undo == nil ? "":tr(". Можно отменить.",". Undo available.")
+        UIAccessibility.post(notification:.announcement,argument:text+hint)
     }
     required init?(coder: NSCoder) { nil }
     func update(_ text: String,fraction: Float? = nil) {
         guard superview != nil else { return }
         if title.text != text { title.text = text }
-        guard let fraction, fraction.isFinite, cancel.isEnabled else { progress.isHidden = true; return }
+        guard let fraction, fraction.isFinite, cancel.isEnabled else {
+            progress.isHidden = true
+            if !wheel.isAnimating { wheel.startAnimating() }
+            return
+        }
+        if wheel.isAnimating { wheel.stopAnimating() }
         let value = min(1,max(0,fraction))
         let animate = !UIAccessibility.isReduceMotionEnabled && !progress.isHidden && progress.progress < value
         progress.isHidden = false
         progress.setProgress(value,animated:animate)
     }
-    static func show(_ text: String,in view: UIView? = nil) {
-        show(text,in:view,transferResult:false)
+    static func show(_ text: String,in view: UIView? = nil,undo: (() -> Void)? = nil) {
+        show(text,in:view,transferResult:false,undo:undo)
     }
-    fileprivate static func show(_ text: String,in view: UIView?,transferResult: Bool) {
+    fileprivate static func show(_ text: String,in view: UIView?,transferResult: Bool,undo: (() -> Void)? = nil) {
         guard let view = view ?? Host.instance.top?.viewIfLoaded else { return }
         current?.removeFromSuperview()
-        let note = Notice(in:view,text:text)
+        let note = Notice(in:view,text:text,undo:undo)
         current = note
-        DispatchQueue.main.asyncAfter(deadline:.now()+2.6) { [weak note] in
+        let delay = undo == nil ? 2.6:(UIAccessibility.isVoiceOverRunning ? 12.0:5.0)
+        DispatchQueue.main.asyncAfter(deadline:.now()+delay) { [weak note] in
             guard let note, note.superview != nil else { return }
             if transferResult, UIApplication.shared.applicationState != .active {
                 // The app resigned active just after displaying this result.
@@ -460,7 +562,8 @@ final class Notice: UIView, JTDecoration {
                 note.removeFromSuperview()
                 return
             }
-            UIView.animate(withDuration:0.2,animations:{ note.alpha = 0 },completion:{ _ in note.removeFromSuperview() })
+            if UIAccessibility.isReduceMotionEnabled { note.removeFromSuperview() }
+            else { UIView.animate(withDuration:0.2,animations:{ note.alpha = 0 },completion:{ _ in note.removeFromSuperview() }) }
         }
     }
 }
@@ -476,8 +579,12 @@ private final class FileExport: NSObject, UIDocumentPickerDelegate, UIAdaptivePr
     private weak var picker: UIDocumentPickerViewController?
     private weak var window: UIWindow?
     let folder: URL
-    init(_ folder: URL,picker: UIDocumentPickerViewController,window: UIWindow) {
+    private let expected: Int
+    private let detail: String
+    init(_ folder: URL,picker: UIDocumentPickerViewController,window: UIWindow,expected: Int,detail: String) {
         self.folder = folder
+        self.expected = expected
+        self.detail = detail
         self.picker = picker
         self.window = window
         super.init()
@@ -490,7 +597,10 @@ private final class FileExport: NSObject, UIDocumentPickerDelegate, UIAdaptivePr
         if let message { Transfer.report(message,in:window) }
     }
     func documentPicker(_ controller: UIDocumentPickerViewController,didPickDocumentsAt urls: [URL]) {
-        finish(urls.isEmpty ? tr("«Файлы» не подтвердили сохранение","Files didn’t confirm the save"):tr("Сохранено в «Файлы»","Saved to Files"))
+        let count = Set(urls).count
+        if count == expected { finish(tr("Сохранено в «Файлы»","Saved to Files")+detail) }
+        else if count == 0 { finish(tr("«Файлы» не подтвердили сохранение","Files didn’t confirm the save")) }
+        else { finish(tr("Подтверждено файлов \(count) из \(expected)","Files confirmed \(count) of \(expected)")) }
     }
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(Transfer.cancelled) }
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { finish(Transfer.cancelled) }
@@ -574,10 +684,16 @@ enum Transfer {
         } else { note.update(label) }
     }
 
-    private static func cleanVideo(_ files: [MediaSource],into folder: URL,size: VideoSize,
-                                   note: Notice,label: String,stillCurrent: Media.Validity?,
-                                   expectedDuration: Double?) async throws -> URL {
-        let attempts = VideoAttempts(folder:folder,size:size)
+    private static func prepareVideo(_ files: [MediaSource],into folder: URL,export: VideoAttempts.Export,
+                                     note: Notice,label: String,stillCurrent: Media.Validity?,
+                                     expectedDuration: Double? = nil) async throws -> PreparedMedia {
+        let attempts = VideoAttempts(folder:folder,export:export)
+        let phase: String
+        switch export {
+        case .audio: phase = tr("Извлекаем звук","Extracting audio")
+        case .video(.source,_): phase = tr("Проверяем видео","Checking video")
+        case .video: phase = tr("Готовим видео","Preparing video")
+        }
         let check: VideoAttempts.Check = {
             guard await foreground(), note.cancel.isEnabled else { throw CancellationError() }
             guard note.window != nil, stillCurrent?() != false else { throw TransferError.itemChanged }
@@ -587,19 +703,18 @@ enum Transfer {
             updateFile(note,label:label,bytes:bytes,expected:expected)
         },render:{ fraction in
             guard mayUpdate(note,stillCurrent), fraction.isFinite, (0...1).contains(fraction) else { return }
-            let phase = size == .source ? tr("Проверяем видео","Checking video"):tr("Готовим видео","Preparing video")
             if fraction == 0 { note.update(phase) }
             else { note.update(phase+" · \(Int(fraction*100))%",fraction:fraction) }
         })
     }
 
     static func saveVideo(_ options: [DirectVideo],from view: UIView,size: VideoSize,
-                          stillCurrent: @escaping Media.Validity,expectedDuration: Double?) {
+                          stillCurrent: @escaping Media.Validity,expectedDuration: Double?,excluding ordinary: Set<URL>) {
         guard !options.isEmpty, stillCurrent() else { return }
         let label = tr("Сохраняем видео","Saving video")
         run(from:view,kind:.video,audio:false,destination:nil,title:label,stillCurrent:stillCurrent) { folder,note in
-            let file = try await cleanVideo(options.map(\.file),into:folder,size:size,note:note,label:label,
-                                            stillCurrent:stillCurrent,expectedDuration:expectedDuration)
+            let file = try await prepareVideo(options.map(\.file),into:folder,export:.video(size,excluding:ordinary),
+                                              note:note,label:label,stillCurrent:stillCurrent,expectedDuration:expectedDuration)
             return [file]
         }
     }
@@ -607,11 +722,18 @@ enum Transfer {
     static func start(_ files: [MediaSource],from view: UIView,audio: Bool = false,destination: SaveTo? = nil,
                       stillCurrent: Media.Validity? = nil) {
         guard let kind = files.first?.kind, files.count <= 100,
-              kind == .video ? (audio && files.count == 1):!audio,
+              kind == .video ? (audio && files.count <= 3):!audio,
               files.allSatisfy({ $0.kind == kind }) else { return }
         let label = audio ? tr("Загрузка видео","Downloading video"):tr("Сохраняем…","Saving…")
         run(from:view,kind:kind,audio:audio,destination:destination,title:label,stillCurrent:stillCurrent) { folder,note in
-            var urls = try await MediaFiles.collect(files,into:folder) { n,count,bytes,expected in
+            if audio {
+                let track = try await prepareVideo(files,into:folder,export:.audio,note:note,label:label,stillCurrent:stillCurrent)
+                return [track]
+            }
+            let urls = try await MediaFiles.collect(files,into:folder,check:{
+                guard await foreground(), note.cancel.isEnabled else { throw CancellationError() }
+                guard note.window != nil, stillCurrent?() != false else { throw TransferError.itemChanged }
+            }) { n,count,bytes,expected in
                 guard mayUpdate(note,stillCurrent) else { return }
                 if count > 1 {
                     let part = expected > 0 ? min(1,max(0,Float(bytes)/Float(expected))):0
@@ -620,15 +742,7 @@ enum Transfer {
             }
             guard await foreground() else { throw CancellationError() }
             guard stillCurrent?() != false else { throw TransferError.itemChanged }
-            if audio, let input = urls.first {
-                let phase = tr("Извлекаем звук","Extracting audio")
-                note.update(phase)
-                urls = [try await MediaFiles.render(input,size:.source,audio:true) { progress in
-                    guard mayUpdate(note,stillCurrent), progress.isFinite, (0...1).contains(progress) else { return }
-                    note.update(phase+" · \(Int(progress*100))%",fraction:progress)
-                }]
-            }
-            return urls
+            return urls.map { PreparedMedia($0) }
         }
     }
     static func image(_ image: UIImage,from view: UIView,stillCurrent: Media.Validity? = nil) {
@@ -636,12 +750,12 @@ enum Transfer {
             guard let pixels = image.cgImage, pixels.width * pixels.height <= 32_000_000 else { throw JTError.tooLarge }
             let bytes = await Task.detached(priority:.userInitiated) { image.pngData() }.value
             guard let bytes else { throw TransferError.unsupported }
-            return [try await MediaFiles.storeImage(bytes,into:folder)]
+            return [PreparedMedia(try await MediaFiles.storeImage(bytes,into:folder))]
         }
     }
     private static func run(from view: UIView,kind: MediaSource.Kind,audio: Bool,destination: SaveTo?,title: String?,
                             stillCurrent: Media.Validity? = nil,
-                            collect: @escaping @MainActor (URL,Notice) async throws -> [URL]) {
+                            collect: @escaping @MainActor (URL,Notice) async throws -> [PreparedMedia]) {
         guard task == nil, !FileExport.active, fallback?.presentingViewController == nil,
               Media.sharing?.presentingViewController == nil else {
             Notice.show(tr("Дождитесь окончания сохранения","Finish the current download first"),in:view)
@@ -676,7 +790,8 @@ enum Transfer {
                 temporary = folder
                 let prepared = try await collect(folder,note)
                 guard await foreground() else { throw CancellationError() }
-                let urls = try await MediaFiles.nameExports(prepared)
+                let detail = prepared.first?.detail ?? ""
+                let urls = try await MediaFiles.nameExports(prepared.map(\.url))
                 guard await foreground() else { throw CancellationError() }
                 guard let window else { throw TransferError.itemChanged }
                 guard !urls.isEmpty else { throw TransferError.unsupported }
@@ -687,7 +802,7 @@ enum Transfer {
                     do {
                         try await MediaFiles.addToPhotos(urls,video:kind == .video,stillCurrent:stillCurrent)
                         note.removeFromSuperview()
-                        report(tr("Сохранено в «Фото»","Saved to Photos"),in:window)
+                        report(tr("Сохранено в «Фото»","Saved to Photos")+detail,in:window)
                         return
                     } catch let error as TransferError {
                         note.removeFromSuperview()
@@ -705,7 +820,8 @@ enum Transfer {
                             }
                             task = Task { @MainActor in
                                 defer { task = nil }
-                                if !(await deliver(urls,folder:folder,into:.files,window:window,stillCurrent:stillCurrent)) {
+                                if !(await deliver(urls,folder:folder,into:.files,window:window,
+                                                   stillCurrent:stillCurrent,detail:detail)) {
                                     try? FileManager.default.removeItem(at:folder)
                                     let failure: Error = stillCurrent?() == false ? TransferError.itemChanged:JTError.unavailable
                                     report(message(failure),in:window)
@@ -723,7 +839,7 @@ enum Transfer {
                         return
                     }
                 }
-                handedOff = await deliver(urls,folder:folder,into:target,window:window,stillCurrent:stillCurrent)
+                handedOff = await deliver(urls,folder:folder,into:target,window:window,stillCurrent:stillCurrent,detail:detail)
                 if !handedOff && stillCurrent?() == false { throw TransferError.itemChanged }
                 if !handedOff { throw JTError.unavailable }
             } catch {
@@ -750,13 +866,13 @@ enum Transfer {
         return nil
     }
     private static func deliver(_ files: [URL],folder: URL,into destination: SaveTo,window: UIWindow,
-                                stillCurrent: Media.Validity?) async -> Bool {
+                                stillCurrent: Media.Validity?,detail: String) async -> Bool {
         guard let top = await presenter(in:window,saving:true), !Task.isCancelled, stillCurrent?() != false else { return false }
         if destination == .share {
             return Media.share(files,from:top.view) { try? FileManager.default.removeItem(at:folder) }
         }
         let picker = UIDocumentPickerViewController(forExporting:files,asCopy:true)
-        let delegate = FileExport(folder,picker:picker,window:window)
+        let delegate = FileExport(folder,picker:picker,window:window,expected:files.count,detail:detail)
         picker.delegate = delegate
         top.present(picker,animated:true)
         guard picker.presentingViewController != nil else { delegate.finish(); return false }

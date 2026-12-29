@@ -90,7 +90,8 @@ struct DockView: View {
         return Button { activate(item.id) } label: {
             ZStack(alignment:.top) {
                 if config[.tabIndicator] && active {
-                    Capsule().fill(config.tint).frame(width:19,height:3).matchedGeometryEffect(id:"tab",in:highlight)
+                    Capsule().fill(config.customColor == nil ? config.tint:config.readableTint)
+                        .frame(width:19,height:3).matchedGeometryEffect(id:"tab",in:highlight)
                 }
                 VStack(spacing:1) {
                     if isCreate {
@@ -122,15 +123,10 @@ struct DockView: View {
 
 func ordered(_ items:[DockItem],_ config:Settings) -> [DockItem] {
     let hidden = TokTab.hidden(config[.hiddenTabs],among:items.map(\.name))
-    let order = config[.tabOrder].map(TokTab.key)
     let visible = items.filter { !hidden.contains(TokTab.key($0.name)) }
     guard !visible.isEmpty else { return items }
-    if order.isEmpty { return visible }
-    return visible.sorted {
-        let left = order.firstIndex(of:TokTab.key($0.name)) ?? .max
-        let right = order.firstIndex(of:TokTab.key($1.name)) ?? .max
-        return left == right ? $0.id < $1.id:left < right
-    }
+    guard !config[.tabOrder].isEmpty else { return visible }
+    return TokTab.positions(visible.map(\.name),order:config[.tabOrder]).map { visible[$0] }
 }
 
 struct AppearanceView: View {

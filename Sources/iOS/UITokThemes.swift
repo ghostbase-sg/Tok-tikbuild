@@ -9,13 +9,7 @@ private enum VisualTheme: CaseIterable {
         case .dusk: return tr("Сумерки","Dusk")
         }
     }
-    var colors:[Color] {
-        switch self {
-        case .classic: return [TokPalette.ice,TokPalette.coral]
-        case .frost: return [Color(red:0.62,green:0.94,blue:0.97),Color(red:0.25,green:0.48,blue:0.89)]
-        case .dusk: return [Color(red:1,green:0.64,blue:0.35),Color(red:0.51,green:0.16,blue:0.72)]
-        }
-    }
+
     var avatar:AvatarStyle {
         switch self {
         case .classic: return .system
@@ -44,28 +38,34 @@ struct ThemeControls: View {
     @State private var edit = false
     var body: some View {
         let c = model.config
-        Card(tr("Темы","Themes")) {
-            SettingChoices(spacing:9) {
-                ForEach(VisualTheme.allCases,id:\.self) { theme in
-                    themeButton(theme,active:theme.applying(to:c) == c)
-                }
-            }.padding(.top,13).padding(.bottom,9).indexed("theme")
-            Note(tr("Тема меняет акцент, фон OLED, формы аватаров и стиль нижней панели.",
-                    "Themes set the accent, OLED background, avatar shapes and tab bar style."))
-                .padding(.bottom,14)
+        let current = VisualTheme.allCases.first { $0.applying(to:c) == c }
+        Card {
+            VStack(alignment:.leading,spacing:0) {
+                ChoiceRow(title:tr("Тема","Theme"),values:VisualTheme.allCases.map { Optional($0) },
+                          selection:Binding(get:{ current },set:{ theme in
+                              guard let theme else { return }
+                              let changed = theme.applying(to:model.config)
+                              withAnimation(reduced ? nil:.easeInOut(duration:0.22)) { model.config = changed }
+                          }),label:{ $0?.title ?? tr("Своя","Custom") })
+                    .accessibilityIdentifier("JerkTok.theme")
+                Note(tr("Тема меняет цвет акцента, фон OLED, формы аватаров и нижнюю панель.",
+                        "Themes change the accent color, OLED background, avatar shapes and tab bar."))
+                    .padding(.bottom,12)
+            }.indexed("theme")
             Divider()
-            VStack(alignment:.leading,spacing:9) {
+            VStack(alignment:.leading,spacing:7) {
                 SettingValue {
-                    Text(tr("Цвет акцента","Accent color"))
+                    Text(tr("Цвет акцента","Accent color")).fixedSize(horizontal:false,vertical:true)
                 } value: {
                     if let hex = c.customColor {
-                        Text(String(format:"#%06X",hex)).font(.footnote.monospaced()).foregroundColor(.secondary)
-                    } else { Text(c.accent.title).font(.footnote).foregroundColor(.secondary) }
+                        Text(String(format:"#%06X",hex)).font(.footnote.monospaced()).foregroundColor(TokPalette.detail)
+                    } else { Text(c.accent.title).tokFont(14).foregroundColor(TokPalette.detail) }
                 }
                 SettingChoices(columns:3,spacing:0) {
                     ForEach(Tint.allCases,id:\.self) { tint in
                         let selected = tint == c.accent && c.customColor == nil
                         Button {
+                            guard !selected else { return }
                             var v = c
                             v.accent = tint
                             v.customColor = nil
@@ -87,47 +87,14 @@ struct ThemeControls: View {
                     }.buttonStyle(RowPress()).accessibilityLabel(tr("Выбрать свой цвет","Pick a custom color"))
                         .accessibilityAddTraits(c.customColor != nil ? .isSelected:[])
                 }.padding(.horizontal,-4)
-                Note(tr("Цвет переключателей JerkTok, индикатора вкладки и шкалы времени.",
-                        "Applies to JerkTok switches, the active tab indicator and the seek bar."))
-            }.padding(.vertical,13).indexed("accent")
+                Note(tr("Для переключателей, индикатора вкладки и шкалы времени.",
+                        "Used for switches, the active tab indicator and the seek bar."))
+            }.padding(.vertical,12).indexed("accent")
             Divider()
-            SettingLine(.oled,symbol:"moon",hint:tr("Чёрный фон в тёмной теме JerkTok, в профиле и ленте.",
-                                                     "Use black backgrounds in dark mode in JerkTok, profiles and the feed."))
+            SettingLine(.oled,hint:tr("В тёмной теме JerkTok, в профиле и ленте.",
+                                     "In dark mode in JerkTok, profiles and the feed."))
         }
         .sheet(isPresented:$edit) { AccentPicker(initial:c.tint) }
-    }
-    private func themeButton(_ theme:VisualTheme,active:Bool) -> some View {
-        Button {
-            withAnimation(reduced ? nil:.easeInOut(duration:0.24)) { model.config = theme.applying(to:model.config) }
-        } label: {
-            VStack(spacing:8) {
-                ZStack {
-                    let colors = theme.colors
-                    let surface = theme == .classic ? TokPalette.ink:(theme == .frost ? Color(red:0.29,green:0.50,blue:0.68):Color.black)
-                    surface
-                    LinearGradient(colors:[colors[1].opacity(0.55),.clear],startPoint:.bottomTrailing,endPoint:.center)
-                    AvatarShape(kind:theme.avatar,radius:0.3)
-                        .fill(LinearGradient(colors:colors,startPoint:.topLeading,endPoint:.bottomTrailing))
-                        .frame(width:34,height:34).offset(y:-6)
-                    HStack(spacing:6) {
-                        ForEach(0..<3) { i in
-                            Circle().fill(i == 1 ? colors[0]:.white.opacity(0.85)).frame(width:4,height:4)
-                        }
-                    }.padding(.horizontal,7).padding(.vertical,3)
-                        .background(.white.opacity(theme == .frost ? 0.25:0),in:Capsule()).offset(y:22)
-                }
-                .frame(maxWidth:.infinity,minHeight:70,maxHeight:70)
-                .clipShape(RoundedRectangle(cornerRadius:12,style:.continuous))
-                .overlay(alignment:.topTrailing) {
-                    if active {
-                        Image(systemName:"checkmark.circle.fill").font(.system(size:15,weight:.medium))
-                            .symbolRenderingMode(.palette).foregroundStyle(.black,.white).padding(5)
-                    }
-                }
-                Text(theme.title).font(.footnote.weight(active ? .semibold:.medium))
-                    .foregroundColor(active ? .primary:.secondary).lineLimit(1).minimumScaleFactor(0.73)
-            }.frame(maxWidth:.infinity)
-        }.buttonStyle(RowPress()).accessibilityAddTraits(active ? .isSelected:[])
     }
 }
 
@@ -202,10 +169,12 @@ private struct AccentPicker: View {
                 ToolbarItem(placement:.cancellationAction) { Button(tr("Отмена","Cancel")) { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
                     Button(tr("Готово","Done")) {
-                        if let chosen { Model.shared.config.customColor = chosen; dismiss() }
+                        guard let chosen else { return }
+                        Model.shared.config.customColor = chosen
+                        if Model.shared.config.customColor == chosen { dismiss() }
                     }.disabled(chosen == nil)
                 }
             }
-        }.navigationViewStyle(.stack).tint(.blue)
+        }.navigationViewStyle(.stack).tint(preview.readableTint)
     }
 }

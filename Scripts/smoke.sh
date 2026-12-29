@@ -107,7 +107,7 @@ python3 - "$root" <<'PYTHON'
 import os, pathlib, re, sys
 source = pathlib.Path('Tests/Capture.swift').read_text().split('private var pages:',1)[1].split('func scene(',1)[0]
 names = re.findall(r'\("([A-Za-z0-9]+)",(?:nil|\.[A-Za-z]+),\.(?:light|dark),\.(?:ru|en)\)', source)
-if len(names) < 44 or len(names) != len(set(names)):
+if len(names) < 50 or len(names) != len(set(names)):
     raise SystemExit("Expected distinct settings captures")
 for name in names:
     p = pathlib.Path(sys.argv[1]) / (name + ".png")

@@ -1,5 +1,14 @@
 import UIKit
 
+extension Settings {
+    var hiddenHeaderButtons:Set<String> {
+        var result = Set<String>()
+        if self[.hideLive] { result.insert("live") }
+        if self[.hideSearch] { result.insert("search") }
+        return result
+    }
+}
+
 extension TabIcons {
     var title:String {
         switch self {
@@ -100,6 +109,19 @@ enum TokTab {
         }
     }
 
+    static func positions(_ names:[String],order:[String]) -> [Int] {
+        guard !order.isEmpty else { return Array(names.indices) }
+        var ranks = [String:Int]()
+        for (index,name) in order.enumerated() {
+            let id = key(name)
+            if ranks[id] == nil { ranks[id] = index }
+        }
+        let positions = names.map { ranks[key($0)] ?? Int.max }
+        return names.indices.sorted {
+            positions[$0] == positions[$1] ? $0 < $1:positions[$0] < positions[$1]
+        }
+    }
+
     // Imported preferences and a change of region can hide every route.
     // The creation button opens a composer, not a way back to the feed.
     static func hidden(_ requested:[String],among names:[String]) -> Set<String> {
@@ -196,6 +218,8 @@ private final class TabRecovery: NSObject {
         hadActions = tab.accessibilityCustomActions != nil
         super.init()
         gesture.numberOfTouchesRequired = 2
+        gesture.delaysTouchesBegan = false
+        gesture.delaysTouchesEnded = false
         gesture.addTarget(self,action:#selector(tapped))
         bar.addGestureRecognizer(gesture)
         let action = UIAccessibilityCustomAction(name:tr("Настройки JerkTok","JerkTok settings"),
@@ -268,6 +292,13 @@ private final class TabSymbol {
 }
 
 extension TabLayout {
+    fileprivate static func spokenTarget(_ item:UIView) -> UIView? {
+        guard !item.accessibilityElementsHidden else { return nil }
+        if item.isAccessibilityElement { return item }
+        guard let content = obj(item,"contentView") as? UIView, content.isDescendant(of:item),
+              !content.isHidden, !content.accessibilityElementsHidden, content.isAccessibilityElement else { return nil }
+        return content
+    }
     static func selected(_ bar:UIView,buttons:[UIView]) -> UIView? {
         let delegates = [obj(bar,"layoutDelegate"),obj(buttons.first,"actionDelegate"),bar.presenter]
         for case let controller? in delegates where matches(controller,"TTKTabBarController") {
@@ -319,12 +350,20 @@ extension Effect {
             if adjust {
                 let position = mirrored ? visible.count-1-order:order
                 let x = start + geometry.step * (CGFloat(position)+0.5)
-                let oldX = item.center.x, oldWidth = item.bounds.width
+                var oldX = item.center.x, oldWidth = item.bounds.width
                 let width = geometry.step
                 apply.append { [weak item] in
                     guard let item else { return }
-                    if abs(item.bounds.width-width) > 0.1 { item.bounds.size.width = width }
-                    if abs(item.center.x-x) > 0.1 { item.center.x = x }
+                    // A second native layout can arrive after the initial
+                    // attachment. Restore that new baseline, not a stale one.
+                    if abs(item.bounds.width-width) > 0.1 {
+                        oldWidth = item.bounds.width
+                        item.bounds.size.width = width
+                    }
+                    if abs(item.center.x-x) > 0.1 {
+                        oldX = item.center.x
+                        item.center.x = x
+                    }
                 }
                 rollback.append { [weak item] in
                     guard let item else { return }
@@ -343,23 +382,32 @@ extension Effect {
             else { material = UIBlurEffect(style:.systemChromeMaterial) }
             let plate = UIVisualEffectView(effect:material)
             plate.isUserInteractionEnabled = false
-            plate.frame = CGRect(x:start-5,y:sample.frame.minY,width:geometry.width+10,height:sample.bounds.height)
-            plate.layer.cornerRadius = sample.bounds.height/2
+            plate.isAccessibilityElement = false
             plate.clipsToBounds = true
+            apply.append { [weak plate,weak sample] in
+                guard let plate, let sample else { return }
+                let frame = CGRect(x:start-5,y:sample.frame.minY,width:geometry.width+10,height:sample.bounds.height)
+                guard plate.frame != frame else { return }
+                plate.frame = frame
+                plate.layer.cornerRadius = frame.height/2
+            }
             let idx = buttons.compactMap { parent.subviews.firstIndex(of:$0) }.min() ?? 0
             parent.insertSubview(plate,at:idx)
             rollback.append { [weak plate] in plate?.removeFromSuperview() }
             if let line = obj(bar,"separatorLine") as? UIView, line.isDescendant(of:bar) { hide(line) }
         }
         if c[.tabIndicator] {
-            let line = TabIndicator(bar,tint:UIColor(c.tint))
+            let line = TabIndicator(bar,tint:UIColor(c.customColor == nil ? c.tint:c.readableTint))
             install(line,in:parent)
             apply.append { [weak line] in line?.update() }
         }
         if c[.hiddenTabs].contains(where:{ TokTab.key($0) == "profile" }),
            !visible.contains(where:{ TokTab.key($0.name) == "profile" }),
            let first = visible.first(where:{ TokTab.key($0.name) != "+" }) {
-            let recovery = TabRecovery(bar:bar,tab:buttons[first.id])
+            let tab = buttons[first.id]
+            let target = TabLayout.spokenTarget(tab) ??
+                Visible.nodes(tab,budget:20).first(where:{ $0.isAccessibilityElement && !$0.accessibilityElementsHidden }) ?? tab
+            let recovery = TabRecovery(bar:bar,tab:target)
             rollback.append { recovery.remove() }
         }
         identity = TabLayout.signature(bar)
@@ -371,10 +419,23 @@ extension Effect {
         guard scale != 1 || hideTitle || icons != .original, let content = obj(button,"contentView") as? UIView,
               content.isDescendant(of:button) else { return }
         let label = obj(content,"textLabel") as? UILabel
-        let labeled = label?.isHidden == false
-        if hideTitle, let label, label.isDescendant(of:content) {
-            hide(label)
-            apply.append { [weak label] in if label?.isHidden == false { label?.isHidden = true } }
+        var removedLabel = false
+        if hideTitle, let label, !label.isHidden, label.isDescendant(of:content) {
+            let target = TabLayout.spokenTarget(button)
+            let spoken = target?.accessibilityLabel ?? label.text
+            // Some variants expose only the text label to VoiceOver.
+            if target != nil || !UIAccessibility.isVoiceOverRunning || !label.isAccessibilityElement {
+                removedLabel = true
+                hide(label)
+                apply.append { [weak label] in if label?.isHidden == false { label?.isHidden = true } }
+                if let target, let spoken, !spoken.isEmpty, target.accessibilityLabel?.isEmpty != false {
+                    let old = target.accessibilityLabel
+                    target.accessibilityLabel = spoken
+                    rollback.append { [weak target] in
+                        if target?.accessibilityLabel == spoken { target?.accessibilityLabel = old }
+                    }
+                }
+            }
         }
         let standard = NSStringFromClass(type(of:content)) == "TTKTabBarButtonDefaultContentView"
         var visited = Set<ObjectIdentifier>()
@@ -388,7 +449,7 @@ extension Effect {
             }
             let original = icon.transform
             guard original.isIdentity else { continue }
-            let offset = hideTitle && labeled ? content.bounds.midY-icon.convert(icon.bounds,to:content).midY:0
+            let offset = removedLabel ? content.bounds.midY-icon.convert(icon.bounds,to:content).midY:0
             let shift = abs(offset) <= 12 ? offset:0
             let adjusted = CGAffineTransform(translationX:0,y:shift).scaledBy(x:scale,y:scale)
             guard !adjusted.isIdentity else { continue }

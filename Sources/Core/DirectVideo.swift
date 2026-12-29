@@ -1,5 +1,21 @@
 import Foundation
 
+extension VideoSize {
+    // Use the same bounds for selecting a rendition, labeling the menu,
+    // deciding if a resize is needed and checking its actual output.
+    fileprivate func scale(width: Double,height: Double) -> Double {
+        guard width.isFinite, height.isFinite, width > 0, height > 0 else { return 0 }
+        let short = min(width,height), long = max(width,height)
+        switch self {
+        case .source: return 1
+        case .hd1080: return min(1,1080/short,1920/long)
+        case .hd720: return min(1,720/short,1280/long)
+        }
+    }
+
+    func fits(width: Double,height: Double) -> Bool { scale(width:width,height:height) == 1 }
+}
+
 /// A complete file belonging to the current post. This never assembles
 /// segments, changes a URL, or grants permission to export the post.
 struct DirectVideo: Equatable, Sendable {
@@ -11,8 +27,8 @@ struct DirectVideo: Equatable, Sendable {
     let bitrate: Int
     let bytes: Int
 
-    static func allows(_ url: URL) -> Bool {
-        guard MyPost.allowed(url), url.fragment == nil, url.baseURL == nil,
+    static func allows(_ url: URL,excluding ordinary: Set<URL> = []) -> Bool {
+        guard MyPost.allowed(url), !ordinary.contains(url), url.fragment == nil, url.baseURL == nil,
               let parts = URLComponents(url:url,resolvingAgainstBaseURL:false),
               let host = url.host?.lowercased(), parts.percentEncodedHost?.lowercased() == host,
               !["tiktok.com","www.tiktok.com","m.tiktok.com","vm.tiktok.com","vt.tiktok.com"].contains(host)
@@ -37,12 +53,13 @@ struct DirectVideo: Equatable, Sendable {
         return true
     }
 
-    init?(_ input: MediaSource?,origin: Origin,width: Int = 0,height: Int = 0,bitrate: Int = 0,
+    init?(_ urls: [String],origin: Origin,width: Int = 0,height: Int = 0,bitrate: Int = 0,
           bytes: Int = 0,requiresAudio: Bool = false,excluding: Set<URL> = []) {
-        guard let input, input.kind == .video, (0...16384).contains(width), (0...16384).contains(height),
+        guard (0...16384).contains(width), (0...16384).contains(height),
               (0...1_073_741_824).contains(bytes) else { return nil }
-        let accepted = input.mirrors.filter { !excluding.contains($0) && Self.allows($0) }
-        guard let source = MediaSource(accepted.map(\.absoluteString),kind:.video,requiresAudio:requiresAudio) else { return nil }
+        guard let source = MediaSource(urls,kind:.video,requiresAudio:requiresAudio,accept:{
+            Self.allows($0,excluding:excluding)
+        }) else { return nil }
         self.file = source
         self.origin = origin
         self.width = width
@@ -54,21 +71,24 @@ struct DirectVideo: Equatable, Sendable {
     // Consider both orientations. For a capped export, prefer a rendition
     // already at the target size over re-encoding a much larger source.
     private func rank(_ size: VideoSize) -> (Int,Int,Int,Int,Int) {
-        let short = min(width,height), long = max(width,height)
-        guard short > 0 else { return (0,0,bitrate,bytes,origin.rawValue) }
-        let scale: Double
-        switch size {
-        case .source: scale = 1
-        case .hd1080: scale = min(1,1080/Double(short),1920/Double(long))
-        case .hd720: scale = min(1,720/Double(short),1280/Double(long))
-        }
-        let pixels = Int((Double(short * long) * scale * scale).rounded())
+        let scale = size.scale(width:Double(width),height:Double(height))
+        let pixels = Int((Double(width * height) * scale * scale).rounded())
         return (pixels,scale == 1 ? 1:0,bitrate,bytes,origin.rawValue)
     }
 
     static func ordered(_ options: [Self],permission: PostPermission,size: VideoSize) -> [Self] {
         guard permission.clean else { return [] }
-        let sorted = options.enumerated().map { (index:$0.offset,video:$0.element,rank:$0.element.rank(size)) }
+        // A URL also listed as the dedicated copy must retain that role,
+        // even if an alternate encoding advertises higher dimensions for it.
+        // A legitimately silent dedicated file may be saved as-is.
+        let dedicated = Set(options.lazy.filter { $0.origin == .dedicated }.flatMap { $0.file.mirrors })
+        let distinct = options.compactMap { candidate -> Self? in
+            guard candidate.origin != .dedicated, !dedicated.isDisjoint(with:candidate.file.mirrors) else { return candidate }
+            return Self(candidate.file.mirrors.map(\.absoluteString),origin:candidate.origin,
+                        width:candidate.width,height:candidate.height,bitrate:candidate.bitrate,bytes:candidate.bytes,
+                        requiresAudio:candidate.file.requiresAudio,excluding:dedicated)
+        }
+        let sorted = distinct.enumerated().map { (index:$0.offset,video:$0.element,rank:$0.element.rank(size)) }
             .sorted { $0.rank != $1.rank ? $0.rank > $1.rank:$0.index < $1.index }
         var seen = Set<URL>()
         var unique: [Self] = []

@@ -54,24 +54,52 @@ enum TabLayout {
         }
     }
     static func signature(_ bar: UIView) -> String {
-        guard let buttons = obj(bar,"buttons") as? [UIView] else { return "empty" }
-        var result = "\(bar.bounds)_\(bar.traitCollection.userInterfaceStyle.rawValue)"
+        guard let buttons = obj(bar,"buttons") as? [UIView], (2...8).contains(buttons.count) else { return "empty" }
+        let config = Model.shared.config
+        let icons = config[.noTitles] || (config.tabIcons ?? .original) != .original || (config.barScale ?? 1) != 1
+        // layoutSubviews can arrive for every frame of a transition. Do not
+        // stringify rectangles or include x/width, which we can change ourselves.
+        var result = Hasher()
+        func include(_ object:NSObject?) { result.combine(object.map(ObjectIdentifier.init)) }
+        func bounds(_ view:UIView) {
+            result.combine(view.bounds.origin.x)
+            result.combine(view.bounds.origin.y)
+            result.combine(view.bounds.width)
+            result.combine(view.bounds.height)
+        }
+        bounds(bar)
+        result.combine(bar.traitCollection.userInterfaceStyle.rawValue)
+        if config[.glass] { result.combine(yes(bar,"isLiquidGlassTabBarChromeEnabled")) }
+        if config[.noTitles] || !config[.hiddenTabs].isEmpty { result.combine(UIAccessibility.isVoiceOverRunning) }
         if let parent = buttons.first?.superview {
             let safe = parent.safeAreaInsets
-            result += "\(ObjectIdentifier(parent))\(parent.bounds)_\(safe.left)_\(safe.right)_\(parent.effectiveUserInterfaceLayoutDirection.rawValue)"
+            include(parent)
+            bounds(parent)
+            result.combine(safe.left)
+            result.combine(safe.right)
+            result.combine(parent.effectiveUserInterfaceLayoutDirection.rawValue)
         }
         for button in buttons {
-            result += "\(ObjectIdentifier(button))|"
+            include(button)
+            result.combine(button.bounds.isEmpty)
+            result.combine(button.superview === buttons.first?.superview)
             if let content = obj(button,"contentView") {
-                result += "\(ObjectIdentifier(content))|"
-                // A region or language change can rebind the same button to
-                // a different tab without replacing its content view.
-                if let title = (obj(content,"textLabel") as? UILabel)?.text {
-                    result += title.prefix(100)
+                include(content)
+                let label = obj(content,"textLabel") as? UILabel
+                include(label)
+                if let title = label?.text { result.combine(title.prefix(100)) }
+                if icons {
+                    // The content view can outlive both image slots when TikTok
+                    // changes the selected tab or rebuilds a regional tab.
+                    for key in ["imageView","selectedImageView"] {
+                        let slot = obj(content,key) as? UIImageView
+                        include(slot)
+                        result.combine(slot?.bounds.isEmpty)
+                    }
                 }
             }
         }
-        return result
+        return String(result.finalize())
     }
     static func title(_ item: UIView) -> String? {
         if let label = obj(obj(item,"contentView"),"textLabel") as? UILabel,
@@ -146,9 +174,7 @@ extension Effect {
         }
         if !pairs.isEmpty { TabLayout.topNames = TokTab.unique(pairs.map { $0.1 }) }
         let c = Model.shared.config
-        var requested = Array(hidden)
-        if c[.hideLive] { requested.append("live") }
-        if c[.hideSearch] { requested.append("search") }
+        let requested = Array(hidden.union(c.hiddenHeaderButtons))
         let effective = TokTab.hidden(requested,among:pairs.map { $0.1 })
         let remove = pairs.filter { effective.contains(TokTab.key($0.1)) }
         guard !remove.isEmpty, remove.count < pairs.count else { return }
@@ -204,7 +230,7 @@ extension Effect {
               image.isDescendant(of:root), !image.bounds.isEmpty else { return }
         let user = obj(avatar,"user")
         let me:Bool?
-        if let uid = string(user,"userID"), let known = TabLayout.me { me = uid == known }
+        if let uid = string(user,"userID"), uid != "0", let known = TabLayout.me { me = uid == known }
         else if let handle = string(user,"uniqueIDForShow"), let manual = c[.myHandle].first {
             me = account(handle) == account(manual)
         } else { me = nil }
@@ -243,6 +269,35 @@ extension Effect {
     }
     private func style(_ view:UIImageView,shape:AvatarShape) -> Bool {
         let prior = view.layer.mask
+        if prior == nil, shape.kind != .cookie, abs(view.bounds.width-view.bounds.height) < 0.5 {
+            // The common square avatar slot can clip its own content and border.
+            // Avoid an offscreen mask and a second stroked layer on every cell.
+            let layer = view.layer
+            let oldRadius = layer.cornerRadius, oldCurve = layer.cornerCurve
+            let oldClip = layer.masksToBounds
+            let radius:CGFloat
+            switch shape.kind {
+            case .circle: radius = view.bounds.width*0.5
+            case .soft: radius = view.bounds.width*0.24
+            case .custom: radius = view.bounds.width*CGFloat(min(0.5,max(0,shape.radius)))
+            case .square: radius = 0
+            default: return false
+            }
+            let curve:CALayerCornerCurve = shape.kind == .soft ? .continuous:.circular
+            layer.cornerRadius = radius
+            layer.cornerCurve = curve
+            layer.masksToBounds = true
+            rollback.append { [weak layer] in
+                guard let layer else { return }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                defer { CATransaction.commit() }
+                if layer.cornerRadius == radius { layer.cornerRadius = oldRadius }
+                if layer.cornerCurve == curve { layer.cornerCurve = oldCurve }
+                if layer.masksToBounds && !oldClip { layer.masksToBounds = false }
+            }
+            return true
+        }
         if let prior {
             guard prior is CAShapeLayer, prior.animationKeys()?.isEmpty != false, prior.sublayers?.isEmpty != false else { return false }
         }
@@ -286,18 +341,27 @@ extension Effect {
         let source = obj(ring,"backgroundColorBorder") as? UIView
         let colors = (obj(props,"gradientColors") as? [UIColor]) ?? (obj(source,"colors") as? [UIColor]) ?? []
         let solidColor = solid?.layer.borderColor.map { UIColor(cgColor:$0) }
-        let gradientColors = colors.isEmpty ? [solidColor].compactMap { $0 }:colors
-        let width = CGFloat(number(props,"ringWidth")?.doubleValue ?? number(source,"borderWidth")?.doubleValue ?? 0)
+        let visible = [source,solid].compactMap { $0 }.filter {
+            $0.isDescendant(of:ring) && !$0.isHidden && $0.alpha > 0.01 && !$0.bounds.isEmpty
+        }
+        guard let border = visible.first else { return }
+        if let mask = ring.layer.mask {
+            // Preserve TikTok's own badge cutout. Do not disturb an external
+            // or animated mask which may belong to a loading transition.
+            guard mask === obj(ring,"maskSpaceLayer"), mask.animationKeys()?.isEmpty != false else { return }
+        }
+        let gradientColors = (border === solid || colors.isEmpty) && solidColor != nil ? [solidColor].compactMap { $0 }:colors
+        let width = [number(props,"ringWidth")?.doubleValue,number(source,"borderWidth")?.doubleValue,
+                     solid.map { Double($0.layer.borderWidth) }].compactMap { $0 }.first { $0.isFinite && $0 > 0 } ?? 0
         let size = min(ring.bounds.width,ring.bounds.height)
-        guard !gradientColors.isEmpty, gradientColors.count < 20, width.isFinite,
-              width > 0, width < size/4, let container = ring.superview else { return }
+        guard !gradientColors.isEmpty, gradientColors.count < 20, width > 0, width < size/4 else { return }
         let gradient = CAGradientLayer()
-        gradient.frame = ring.frame
+        gradient.frame = ring.bounds
         gradient.startPoint = CGPoint(x:0.14,y:0.10)
         gradient.endPoint = CGPoint(x:0.86,y:0.90)
         let palette = gradientColors.count == 1 ? gradientColors+gradientColors:gradientColors
         gradient.colors = palette.map { $0.resolvedColor(with:ring.traitCollection).cgColor }
-        gradient.opacity = Float(ring.alpha)
+        gradient.opacity = Float(border.alpha)
         let stroke = CAShapeLayer()
         stroke.frame = gradient.bounds
         stroke.path = shape.path(in:stroke.bounds.insetBy(dx:width/2,dy:width/2)).cgPath
@@ -305,8 +369,17 @@ extension Effect {
         stroke.strokeColor = UIColor.white.cgColor
         stroke.lineWidth = width
         gradient.mask = stroke
-        container.layer.insertSublayer(gradient,above:ring.layer)
-        hide(ring)
+        // Keep the new stroke inside the native ring. A sibling would remain
+        // visible after the app hides, fades or detaches a viewed story.
+        if ring.clipsToBounds, ring.layer.cornerRadius > 0 {
+            let radius = ring.layer.cornerRadius
+            ring.layer.cornerRadius = 0
+            rollback.append { [weak ring] in
+                if ring?.layer.cornerRadius == 0 { ring?.layer.cornerRadius = radius }
+            }
+        }
+        ring.layer.addSublayer(gradient)
+        for item in visible { hide(item) }
         rollback.append { [weak gradient] in gradient?.removeFromSuperlayer() }
     }
 

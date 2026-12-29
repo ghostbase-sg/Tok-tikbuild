@@ -30,9 +30,19 @@ struct SearchEntry: Identifiable {
         let cleaned = normal(input).replacingOccurrences(of:"ё",with:"е")
         return cleaned.components(separatedBy:CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator:" ")
     }
+    // A gesture by itself should open the illustrated control first. More
+    // specific requests (e.g. speed in the video menu) keep their own target.
+    private static let gestures:Set<String> = [
+        "тап","коснитесь","тап двумя пальцами","двумя пальцами","два пальца",
+        "коснитесь двумя пальцами","видео двумя пальцами","коснитесь видео двумя пальцами","тап по видео двумя пальцами",
+        "меню видео","действия на видео","удержать стрелку","удерживайте стрелку","удержание стрелки",
+        "two finger tap","two fingers","tap with two fingers","tap the video with two fingers",
+        "video menu","post actions","long press","hold the arrow","hold the download arrow"
+    ]
     private static let catalog: [SearchEntry] = {
         var list = [SearchEntry]()
         let videos = "скачать видео без водяного знака водяной знак сохранить загрузить вотермарка вотермарки в одно касание удерживать стрелку mp4 no watermark watermark-free download save videos one tap touch hold"
+        let actions = " меню видео действия ролика по на жест касание тап коснитесь два пальца двумя пальцами удержать удерживайте удержание стрелку стрелки post video actions menu two finger tap with two fingers touch long press hold the arrow"
         for panel in Panel.allCases {
             list.append(SearchEntry(panel,nil,panel.label,panel == .media ? videos:""))
             for f in panel.flags {
@@ -40,6 +50,9 @@ struct SearchEntry: Identifiable {
                 if panel == .confirm { terms += " подтверждать подтвердить спросить перед confirm ask before" }
                 if [.ads,.live,.shop,.accounts,.ai,.reposts].contains(f) {
                     terms += " пропускать скрыть скрывать блокировать hide skip block"
+                }
+                if [.filterShortcuts,.copyCaption,.speedMenu,.links,.focusMode].contains(f) {
+                    terms += actions
                 }
                 list.append(SearchEntry(panel,f.rawValue,f.label,terms,flag:f))
             }
@@ -51,7 +64,7 @@ struct SearchEntry: Identifiable {
                 case .words,.commentWords: more = "словарь фильтр ключевые слова phrases filter keywords"
                 case .blockedImages: more = "черный список фото стикеров sticker blacklist photos"
                 case .topTabs: more = "скрыть для вас подписки друзья hiding for you following friends"
-                case .hiddenTabs: more = "скрыть показать вернуть главная друзья профиль вкладки двумя пальцами hide show tabs profile friends two fingers"
+                case .hiddenTabs: more = "скрыть показать вернуть главная друзья профиль вкладки тап коснитесь нижней панели двумя пальцами hide show tabs profile friends tab bar two finger tap with two fingers"
                 case .tabOrder: more = "изменить порядок переместить нижние вкладки перестановка reorder dock bar"
                 case .tags: more = "хэштег hashtags keywords"
                 case .exceptions: more = "разрешить исключения friends reposts exceptions"
@@ -63,17 +76,17 @@ struct SearchEntry: Identifiable {
         func add(_ p: Panel,_ id: String,_ ru: String,_ en: String,_ more: String = "") {
             list.append(SearchEntry(p,id,BilingualLabel(ru,en),more))
         }
-        add(.look,"theme","Темы","Themes","стиль дизайн цвет оформление presets accent palette")
+        add(.look,"theme","Тема","Theme","темы стиль дизайн цвет оформление классика лёд сумерки своя themes classic frost dusk presets custom accent palette")
         add(.look,"accent","Цвет акцента","Accent color","палитра свой выбрать custom rgb hex picker")
-        add(.look,"shape","Форма аватаров","Avatar shape","скругление квадрат круг печенье радиус обводка cookie avatar radius stories live rings")
-        add(.look,"tabScale","Масштаб значков","Icon size","размер нижние кнопки scale buttons")
-        add(.look,"tabSpacing","Расстояние между вкладками","Tab spacing","отступы панель gap")
-        add(.look,"tabIcons","Значки нижних вкладок","Tab bar icons","стиль иконки контур заливка sf symbols original outline solid glyphs")
+        add(.look,"shape","Форма аватаров","Avatar shapes","мой другие аватары скругление квадрат круг печенье радиус обводка cookie circle square rounded custom avatar my others radius stories live rings")
+        add(.look,"tabScale","Размер значков","Icon size","масштаб нижние кнопки scale buttons")
+        add(.look,"tabSpacing","Интервал между вкладками","Tab spacing","расстояние отступы панель gap")
+        add(.look,"tabIcons","Значки вкладок","Tab icons","нижние нижних стиль иконки контур заливка sf symbols original outline solid glyphs tab bar icons")
         add(.feed,"duration","Длительность видео","Video length","продолжительность короткие длинные секунды duration short long seconds")
-        add(.discussion,"opacity","Прозрачность комментариев","Comment opacity","прозрачные прозрачность сдвиг transparency")
+        add(.discussion,"opacity","Прозрачность фона","Background transparency","подложка подложки комментарии непрозрачность прозрачный текст аватары стикеры comment opacity transparent background panel stickers avatars")
         add(.media,"videoQuality","Качество видео","Video quality",videos+" разрешение размер исходник без перекодирования сжатия 720p 1080p resolution original quality source without re-encoding compression")
         add(.media,"saveTo","Место сохранения","Save destination","фото файлы поделиться photos files share downloads")
-        add(.media,"videoButton","Кнопка на видео","Video button","позиция положение стрелка отступ высота слева справа post arrow position height")
+        add(.media,"videoButton","Стрелка загрузки","Download arrow","кнопка позиция положение перетащить стрелка отступ сверху высота слева справа button drag position height distance from top" + actions)
         add(.player,"speed","Скорость воспроизведения","Playback speed","ускорение замедлить 3x 3х")
         add(.player,"progressWidth","Толщина шкалы времени","Seek bar thickness","толщина полосы progress width")
         add(.prefs,"language","Язык JerkTok","JerkTok language","язык приложения настройки русский английский app language russian english auto ru en")
@@ -98,7 +111,8 @@ struct SearchEntry: Identifiable {
         for item in catalog {
             guard needles.allSatisfy({ item.context.contains($0) }) else { continue }
             let quality = item.title.hasPrefix(word) ? 80:(item.title.contains(word) ? 70:(parts.allSatisfy({ item.context.contains($0) }) ? 30:15))
-            let score = quality + parts.filter { item.title.contains($0) }.count * 4 + (item.key == nil ? 1:0)
+            let gesture = item.key == "videoButton" && gestures.contains(word)
+            let score = (gesture ? 100:quality) + parts.filter { item.title.contains($0) }.count * 4 + (item.key == nil ? 1:0)
             values.append((item,score))
         }
         return values.sorted { $0.score > $1.score }.map(\.entry)
@@ -139,7 +153,7 @@ struct SearchResults: View {
             Card {
                 LazyVStack(alignment:.leading,spacing:0) {
                     ForEach(results) { hit in
-                        if hit.id != results.first?.id { Divider().padding(.leading,35) }
+                        if hit.id != results.first?.id { Divider().padding(.leading,34) }
                         let prerequisite = hit.prerequisite(model.config)
                         let pinned = hit.flag.map { model.config.pinned?.contains($0) == true } ?? false
                         let link = NavigationLink {
@@ -155,13 +169,17 @@ struct SearchResults: View {
                                     Text(hit.flag?.quickLabel ?? hit.label.text).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                                     if hit.section == .media && hit.key == nil {
                                         Text(tr("Видео без водяного знака","Watermark-free videos"))
-                                            .font(.footnote).foregroundColor(TokPalette.detail)
+                                            .tokFont(13).foregroundColor(TokPalette.detail)
+                                            .fixedSize(horizontal:false,vertical:true)
+                                    } else if hit.key == "videoButton" {
+                                        Text(postMenuHint).tokFont(13).foregroundColor(TokPalette.detail)
                                             .fixedSize(horizontal:false,vertical:true)
                                     } else if hit.key != nil && hit.key != "pins" {
-                                        Text(hit.section.title).font(.footnote).foregroundColor(.secondary)
+                                        Text(hit.section.title).tokFont(13).foregroundColor(TokPalette.detail)
+                                            .fixedSize(horizontal:false,vertical:true)
                                     }
                                     if let prerequisite {
-                                        Text(prerequisite).font(.footnote).foregroundColor(.secondary)
+                                        Text(prerequisite).tokFont(13).foregroundColor(TokPalette.detail)
                                             .fixedSize(horizontal:false,vertical:true)
                                     }
                                 }
@@ -198,13 +216,13 @@ struct PinSettings: View {
             if normal(query).isEmpty {
                 Card {
                     SettingValue {
-                        Text(tr("Закреплено","Pinned")).font(.headline)
+                        Text(tr("Закреплено","Pinned")).tokFont(16,weight:570)
                     } value: {
                         Text("\(pinned.count) / 5").foregroundColor(.secondary).monospacedDigit()
                     }.padding(.vertical,8).frame(minHeight:52)
                     if pinned.isEmpty {
-                        Note(tr("Выберите до пяти переключателей. Они появятся на главной странице JerkTok.",
-                                "Choose up to five switches for the JerkTok home screen.")).padding(.bottom,14)
+                        Note(tr("Закрепите до пяти настроек на главном экране JerkTok.",
+                                "Pin up to five switches to the JerkTok home screen.")).padding(.bottom,12)
                     } else {
                         ForEach(pinned,id:\.self) { flag in
                             Divider()
@@ -213,9 +231,9 @@ struct PinSettings: View {
                     }
                 }.animation(reduced ? nil:.easeInOut(duration:0.19),value:pinned)
             } else if !matches.contains(where:\.canPin) { Note(tr("Ничего не найдено","No matching switches")) }
-            if pinned.count >= 5 {
-                Note(tr("Все места заняты. Выберите новый переключатель, а затем тот, который он заменит.",
-                        "All slots are taken. Choose a new switch, then choose which pin to replace."))
+            if pinned.count >= 5 && (normal(query).isEmpty || matches.contains { $0.canPin && !pinned.contains($0) }) {
+                Note(tr("Выберите новую настройку, затем укажите, какую заменить.",
+                        "Choose a new switch, then pick the pin to replace."))
             }
             ForEach(Panel.allCases,id:\.self) { panel in
                 let options = panel.flags.filter { $0.canPin && (normal(query).isEmpty ? !pinned.contains($0):matches.contains($0)) }

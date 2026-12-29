@@ -19,19 +19,33 @@ struct DiscussionAttachment {
         weak var item: NSObject?
 
         @MainActor
+        func file(still: Bool = false) -> MediaSource? {
+            switch slot {
+            case .album,.detail: return photoSource(item)
+            case .preview: return nil
+            case .sticker:
+                if !still, let animated = stickerSource(item,field:"animatedUrl") { return animated }
+                return stickerSource(item,field:"staticUrl")
+            }
+        }
+
+        @MainActor
         func matches(_ comment: NSObject,cell: UIView,box: UIView) -> Bool {
             guard let item, box.isDescendant(of:cell), box.displayed,
                   obj(cell,"commentModel") === comment, !yes(comment,"commentFolded") else { return false }
             switch slot {
             case .sticker:
-                return obj(comment,"stickerData") === item
+                return obj(comment,"stickerData") === item &&
+                    loaded(cell,"ttk_loadedStickerPreview","stickerPreview") === box
             case .album(let index):
                 guard let list = obj(comment,"imageList") as? NSArray, index < list.count,
                       (list[index] as? NSObject) === item else { return false }
-                if list.count > 1, let panel = loaded(cell,"ttk_loadedMultiPhotoPanelView","multiPhotoPanelView") {
-                    return JTCommentThumbnail(panel,index) === box
+                if let panel = loaded(cell,"ttk_loadedMultiPhotoPanelView","multiPhotoPanelView") {
+                    if let thumb = JTCommentThumbnail(panel,index) { return thumb === box }
+                    if list.count == 1, panel === box { return true }
                 }
-                return true
+                guard let preview = singlePhoto(in:cell,comment:comment), preview.box === box else { return false }
+                return samePhoto(item,preview.data) || (preview.data == nil && list.count == 1)
             case .detail:
                 guard let preview = singlePhoto(in:cell,comment:comment) else { return false }
                 return preview.data === item && preview.box === box
@@ -41,6 +55,34 @@ struct DiscussionAttachment {
         }
     }
     fileprivate let reference: Reference
+
+    // On 483034 this is an optional NSNumber. Unknown and absent values
+    // must not be interpreted as permission to save even a local preview.
+    static func canSave(_ comment: NSObject?) -> Bool {
+        number(comment,"allowDownloadPhoto")?.doubleValue == 1 && !yes(comment,"commentFolded")
+    }
+
+    static func photoSource(_ model: NSObject?) -> MediaSource? {
+        guard matches(model,"AWECommentImageData") else { return nil }
+        return Media.source(obj(model,"originUrl")) ?? Media.source(obj(model,"cropUrl"))
+    }
+
+    // A single-photo preview can hold a second copy of its image model.
+    // Accept a matching identity or a matching file, never just the row.
+    private static func samePhoto(_ model: NSObject,_ other: NSObject?) -> Bool {
+        guard let other else { return false }
+        if model === other { return true }
+        if let a = mediaKey(obj(model,"originUrl")) ?? mediaKey(obj(model,"cropUrl")),
+           let b = mediaKey(obj(other,"originUrl")) ?? mediaKey(obj(other,"cropUrl")) { return a == b }
+        guard let file = photoSource(model) else { return false }
+        return photoSource(other) == file
+    }
+
+    static func hiddenPhoto(_ model: NSObject) -> Bool {
+        guard Model.shared.config[.blockMedia], !Model.shared.rules.blockedArt.isEmpty,
+              let key = mediaKey(obj(model,"originUrl")) ?? mediaKey(obj(model,"cropUrl")) else { return false }
+        return Model.shared.rules.blockedArt.contains(key)
+    }
 
     private static let imageKeys = NSMapTable<UIImage,NSString>(keyOptions:[.weakMemory,.objectPointerPersonality],
                                                               valueOptions:.strongMemory)
@@ -80,7 +122,7 @@ struct DiscussionAttachment {
         let vm = obj(box,"vm")
         if let model = obj(vm,"model"), model !== comment {
             guard let id = string(comment,"commentID"), id != "0", id == string(model,"commentID"),
-                  yes(model,"allowDownloadPhoto") == yes(comment,"allowDownloadPhoto") else { return nil }
+                  canSave(model) == canSave(comment) else { return nil }
         }
         let image = obj(vm,"imageData")
         return (box,matches(image,"AWECommentImageData") ? image:nil)
@@ -97,18 +139,16 @@ struct DiscussionAttachment {
         }
         return nil
     }
-    private static func stickerSource(_ data: NSObject?) -> MediaSource? {
-        for kind in ["animatedUrl","staticUrl"] {
-            guard let sizes = obj(data,kind) else { continue }
-            for field in ["highResolutionURL","midResolutionURL","lowResolutionURL"] {
-                if let file = Media.source(obj(sizes,field)) { return file }
-            }
+    private static func stickerSource(_ data: NSObject?,field: String) -> MediaSource? {
+        guard let sizes = obj(data,field) else { return nil }
+        for key in ["highResolutionURL","midResolutionURL","lowResolutionURL"] {
+            if let file = Media.source(obj(sizes,key)) { return file }
         }
         return nil
     }
     static func attachments(in cell: UIView,comment: NSObject,forMenu: Bool) -> [Self] {
         let c = Model.shared.config
-        let wantsSource = forMenu && c[.saveImages] && yes(comment,"allowDownloadPhoto")
+        let wantsSource = forMenu && c[.saveImages] && canSave(comment)
         let wantsBlock = c[.blockMedia] && (forMenu || !c[.blockedImages].isEmpty)
         guard wantsSource || wantsBlock else { return [] }
         let blocked = Model.shared.rules.blockedArt
@@ -125,8 +165,9 @@ struct DiscussionAttachment {
         if let sticker = obj(comment,"stickerData"), let box = loaded(cell,"ttk_loadedStickerPreview","stickerPreview") {
             let image = preview(box)
             let id = key(string(sticker,"stickerID").flatMap { $0 == "0" || $0.isEmpty ? nil:"s-"+digest("sticker|" + $0) },image)
+            let ref = Reference(slot:.sticker,item:sticker)
             values.append(Self(box:box,title:tr("Стикер","Sticker"),icon:"face.smiling",key:id,image:image,
-                               source:wantsSource ? stickerSource(sticker):nil,reference:Reference(slot:.sticker,item:sticker)))
+                               source:wantsSource ? ref.file():nil,reference:ref))
         }
         var photos = obj(comment,"imageList") as? [NSObject] ?? []
         let fromAlbum = !photos.isEmpty
@@ -140,7 +181,7 @@ struct DiscussionAttachment {
         for (i,model) in photos.prefix(100).enumerated() {
             let box: UIView?
             if let panel, let thumb = JTCommentThumbnail(panel,i) { box = thumb }
-            else if let single, photos.count == 1 || single.data === model { box = single.box }
+            else if let single, samePhoto(model,single.data) || (single.data == nil && photos.count == 1) { box = single.box }
             else if photos.count == 1 { box = panel }
             else { box = nil }
             guard let box, box.displayed else { continue }
@@ -149,9 +190,9 @@ struct DiscussionAttachment {
             let image = preview(box)
             let id = key(mediaKey(original) ?? mediaKey(crop),image)
             let title = photos.count == 1 ? tr("Фото","Photo"):tr("Фото \(i+1)","Photo \(i+1)")
-            let source = wantsSource ? Media.source(original) ?? Media.source(crop):nil
             let reference = Reference(slot:fromAlbum ? .album(i):.detail,item:model)
-            values.append(Self(box:box,title:title,icon:"photo",key:id,image:image,source:source,reference:reference))
+            values.append(Self(box:box,title:title,icon:"photo",key:id,image:image,
+                               source:wantsSource ? reference.file():nil,reference:reference))
         }
         return values
     }
@@ -176,16 +217,28 @@ struct DiscussionAttachment {
         var entries = [UIMenuElement]()
         let stale = tr("Изображение изменилось. Откройте меню заново.","The image changed. Reopen the menu.")
         if c[.saveImages], allowSave, source != nil || image != nil {
-            let label = source != nil ? tr("Сохранить","Save"):tr("Сохранить превью","Save preview")
-            entries.append(action(label,"arrow.down.circle") { comment,cell in
-                let current: Media.Validity = { [weak cell,weak comment,weak box,reference] in
-                    guard let cell, let comment, let box, reference.matches(comment,cell:cell,box:box) else { return false }
-                    return yes(comment,"allowDownloadPhoto") && Model.shared.config[.saveImages]
-                }
-                guard current() else { Notice.show(stale,in:cell); return }
-                if let source { Transfer.start([source],from:cell,stillCurrent:current) }
-                else if let image { Transfer.image(image,from:cell,stillCurrent:current) }
-            })
+            func save(_ label: String,_ symbol: String,_ file: MediaSource?,still: Bool = false) {
+                let fallback = file == nil ? image:nil
+                entries.append(action(label,symbol) { [weak box,reference] comment,cell in
+                    let current: Media.Validity = { [weak cell,weak comment,weak box] in
+                        guard let cell, let comment, let box, Model.shared.config[.saveImages], Self.canSave(comment),
+                              reference.matches(comment,cell:cell,box:box) else { return false }
+                        if let file { return reference.file(still:still) == file }
+                        return fallback != nil && Self.preview(box) === fallback
+                    }
+                    guard current() else { Notice.show(stale,in:cell); return }
+                    if let file { Transfer.start([file],from:cell,stillCurrent:current) }
+                    else if let fallback { Transfer.image(fallback,from:cell,stillCurrent:current) }
+                })
+            }
+            if case .sticker = reference.slot, let source, let still = reference.file(still:true),
+               Set(source.mirrors).isDisjoint(with:still.mirrors) {
+                save(tr("Сохранить анимацию","Save animation"),"play.square",source)
+                save(tr("Сохранить как картинку","Save still image"),"photo",still,still:true)
+            } else {
+                let label = source != nil ? tr("Сохранить","Save"):tr("Сохранить превью","Save preview")
+                save(label,"arrow.down.circle",source)
+            }
         }
         if c[.blockMedia], let key {
             let blocked = c[.blockedImages].contains(key)

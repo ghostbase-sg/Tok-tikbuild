@@ -7,15 +7,15 @@ struct MediaSource: Equatable, Sendable {
     let mirrors: [URL]
     let kind: Kind
     let requiresAudio: Bool
-    init?(_ candidates: [String],kind: Kind,requiresAudio: Bool = false) {
+    init?(_ candidates: [String],kind: Kind,requiresAudio: Bool = false,accept: (URL) -> Bool = { _ in true }) {
         var unique = Set<URL>()
         var urls: [URL] = []
         // A post can repeat every URL in the primary array before exposing
         // the first usable origin. Bound the raw input and the attempts
         // separately so duplicates never consume a network attempt.
-        for raw in candidates.prefix(64) {
+        for raw in candidates.prefix(100) {
             guard !raw.isEmpty, raw.utf8.count <= 8192, let url = URL(string:raw),
-                  MyPost.allowed(url), unique.insert(url).inserted else { continue }
+                  MyPost.allowed(url), unique.insert(url).inserted, accept(url) else { continue }
             urls.append(url)
             if urls.count == 4 { break }
         }

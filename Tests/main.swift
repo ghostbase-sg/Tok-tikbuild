@@ -48,8 +48,15 @@ rejects { _ = try Settings.decode(invalid.encode()) }
 invalid.pinned = [.favorite,.favorite]
 rejects { _ = try Settings.decode(invalid.encode()) }
 invalid.pinned = nil
-invalid.opacity = 0
-rejects { _ = try Settings.decode(invalid.encode()) }
+for value in [0.0,0.01,0.15,0.4,1.0] {
+    invalid.opacity = value
+    let restoredOpacity = try Settings.decode(invalid.encode())
+    precondition(restoredOpacity.opacity == value)
+}
+for value in [-0.01,1.01] {
+    invalid.opacity = value
+    rejects { _ = try Settings.decode(invalid.encode()) }
+}
 rejects { _ = try Settings.decode(Data(repeating:32,count:1_048_577)) }
 rejects { _ = try Settings.decode(Data("{}".utf8)) }
 let ratherLong = "https://www.tiktok.com/@demo/video/7300000000000000000?utm_medium=x&foo=a%2Bb&_t=42#hi"
@@ -166,9 +173,9 @@ print("PASS: Build 4 import, creator exceptions, duration boundaries, download p
 
 let cleanOK = PostPermission(allow:true,restriction:0,blocked:false,clean:true,creatorMark:false,audio:nil)
 let noClean = PostPermission(allow:true,restriction:0,blocked:false,clean:false,creatorMark:false,audio:true)
-let cleanDownload = DirectVideo(mirror,origin:.dedicated,width:576,height:1024)!
+let cleanDownload = DirectVideo(mirror.mirrors.map(\.absoluteString),origin:.dedicated,width:576,height:1024)!
 func actualVideo(_ w: Int,_ h: Int,_ bps: Int,_ mediaID: Int) -> DirectVideo {
-    let file = MediaSource(["https://v1.tiktokcdn.com/video/\(mediaID).mp4?mime_type=video_mp4"],kind:.video)
+    let file = ["https://v1.tiktokcdn.com/video/\(mediaID).mp4?mime_type=video_mp4"]
     return DirectVideo(file,origin:.quality,width:w,height:h,bitrate:bps,requiresAudio:true)!
 }
 let fullHD = actualVideo(1080,1920,3_100_000,1)
@@ -181,12 +188,32 @@ precondition(ranked == [ultra,fullHD,horizontal,hd,cleanDownload] && ranked.firs
 precondition(DirectVideo.ordered(list,permission:cleanOK,size:.hd1080).first == fullHD)
 precondition(DirectVideo.ordered(list,permission:cleanOK,size:.hd720).first == horizontal)
 precondition(DirectVideo.ordered(list,permission:noClean,size:.source).isEmpty)
+// The menu, rendition ranking and AVFoundation output check must agree
+// about both axes, including very wide or tall videos.
+for (limit,short,long) in [(VideoSize.hd720,720.0,1280.0),(.hd1080,1080.0,1920.0)] {
+    precondition(limit.fits(width:short,height:long) && limit.fits(width:long,height:short))
+    precondition(!limit.fits(width:short+1,height:long) && !limit.fits(width:long+1,height:short))
+    precondition(!limit.fits(width:long+1,height:short/2) && !limit.fits(width:short+1,height:short+1))
+}
+precondition(VideoSize.source.fits(width:3840,height:2160) && !VideoSize.source.fits(width:.nan,height:1080))
+precondition(!VideoSize.hd720.fits(width:720,height:0) && !VideoSize.hd1080.fits(width:.infinity,height:1080))
 let many = (5...14).map { actualVideo(720,1280,2_000_000,$0) }
 let reserve = DirectVideo.ordered(many + [cleanDownload],permission:cleanOK,size:.source)
 precondition(reserve.count == 6 && reserve.last == cleanDownload)
-precondition(DirectVideo(ordinary,origin:.quality,excluding:Set(ordinary.mirrors)) == nil)
-let backupOnly = DirectVideo(mirror,origin:.primary,excluding:[mirror.mirrors[0]])
+precondition(DirectVideo(ordinary.mirrors.map(\.absoluteString),origin:.quality,excluding:Set(ordinary.mirrors)) == nil)
+// A marker-free URL can still be the known ordinary download. Apply the
+// same policy to the initial request and to an otherwise valid redirect.
+let ordinaryRedirect = ordinary.mirrors[0]
+precondition(DirectVideo.allows(ordinaryRedirect))
+precondition(!DirectVideo.allows(ordinaryRedirect,excluding:Set(ordinary.mirrors)))
+precondition(DirectVideo.allows(mirror.mirrors[0],excluding:Set(ordinary.mirrors)))
+let backupOnly = DirectVideo(mirror.mirrors.map(\.absoluteString),origin:.primary,excluding:[mirror.mirrors[0]])
 precondition(backupOnly?.file.mirrors == [mirror.mirrors[1]])
+let nonVideo = (0...8).map { "https://v1.tiktokcdn.com/v/\($0)?wm=1" }
+let lateFile = DirectVideo(nonVideo + [raw],origin:.quality,width:1280,height:720,requiresAudio:true)!
+precondition(lateFile.file.mirrors == [mirror.mirrors[0]])
+let preserved = DirectVideo.ordered(many + [lateFile,cleanDownload],permission:cleanOK,size:.source)
+precondition(preserved.count == 6 && preserved.last == cleanDownload && !preserved.contains(lateFile))
 for denied in ["index.m3u8","seg.m4s","track.mpd","audio/x","preview/x","file?wm=1","file?logo_type=1",
                "x.mov?miMe_type=audio_mp4","x?is_watermark=1","x?watermark_type=none&wm=true","x#fragment"] {
     precondition(!DirectVideo.allows(URL(string:"https://v1.tiktokcdn.com/"+denied)!))

@@ -140,7 +140,7 @@ def package(out,base=None):
                 tmp.unlink(missing_ok=True)
     checksum=hash_file(require_file)
     (out/"IPA-SHA256SUMS").write_text(f"{checksum}  {ARCHIVE}\n")
-    print(f"{require_file}\nSHA-256 {checksum}")
+    print(f"  IPA SHA-256 {checksum}")
 
 
 def verify_package(out,base=None):

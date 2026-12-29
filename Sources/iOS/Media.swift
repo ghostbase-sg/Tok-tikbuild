@@ -29,8 +29,8 @@ extension SaveTo {
 
 @MainActor
 enum Media {
-    static func source(_ model: NSObject?,_ kind: MediaSource.Kind = .image) -> MediaSource? {
-        guard let model else { return nil }
+    static func addresses(_ model: NSObject?) -> [String] {
+        guard let model else { return [] }
         func urls(_ object: NSObject?) -> [String] {
             if let text = object as? String { return [text] }
             if let url = object as? URL { return [url.absoluteString] }
@@ -39,14 +39,22 @@ enum Media {
         }
         // URLList is untyped on 48.3.0. Photo slide models also return
         // NSURL directly. Never discard an entire list due to one NSNull.
-        if model is NSString || model is NSURL || model is NSArray { return MediaSource(urls(model),kind:kind) }
+        if model is NSString || model is NSURL || model is NSArray { return urls(model) }
         let primary = urls(obj(model,"URLList"))
         let origin = urls(obj(model,"originURLList"))
         let recommended = urls(obj(model,"recommendUrl"))
         // All three belong to the same rendition. Preserve an origin and
         // the recommended mirror even if the primary list already has four.
-        return MediaSource(Array(primary.prefix(2)) + Array(origin.prefix(1)) + Array(recommended.prefix(1))
-                           + primary + origin,kind:kind)
+        let first = Array(primary.prefix(2)) + Array(origin.prefix(1)) + Array(recommended.prefix(1))
+        return first + primary + origin + recommended
+    }
+    static func source(_ model: NSObject?,_ kind: MediaSource.Kind = .image) -> MediaSource? {
+        MediaSource(addresses(model),kind:kind)
+    }
+    static func audioRestricted(_ post: NSObject) -> Bool {
+        let muted = obj(obj(post,"status"),"videoMuteModel")
+        return yes(post,"musicIsMuted") || yes(post,"musicIsMutedDueToCopyrightViolation") ||
+            yes(muted,"isMute") || yes(muted,"isCopyrightViolation")
     }
     static func permission(_ post: NSObject) -> PostPermission {
         let control = obj(post,"videoControl")
@@ -60,10 +68,11 @@ enum Media {
 
     // The audio command uses a download asset only to export its audio
     // track. It never writes the containing video to Photos or Files.
-    private static func audioSource(_ post: NSObject,_ permission: PostPermission) -> MediaSource? {
-        guard permission.audio, let video = obj(post,"video") else { return nil }
-        return source(obj(video,"downloadURL"),.video) ?? source(obj(video,"h264DownloadURL"),.video) ??
-            (permission.clean ? source(obj(video,"downloadNoWatermarkURL"),.video):nil)
+    private static func audioSources(_ post: NSObject,_ permission: PostPermission) -> [MediaSource] {
+        guard permission.audio, !audioRestricted(post), let video = obj(post,"video") else { return [] }
+        var fields = ["downloadURL","h264DownloadURL"]
+        if permission.clean { fields.append("downloadNoWatermarkURL") }
+        return fields.compactMap { source(obj(video,$0),.video) }
     }
     private static func photoList(_ post: NSObject) -> [NSObject] {
         let album = obj(obj(post,"photoAlbum"),"photos") as? [NSObject] ?? []
@@ -88,18 +97,27 @@ enum Media {
         return index
     }
     private struct Picture {
+        weak var photo: NSObject?
+        weak var address: NSObject?
+        let count: Int
         let index: Int
         let file: MediaSource
         let original: Bool
+
+        @MainActor func current(in album: [NSObject]) -> Bool {
+            guard album.count == count, album.indices.contains(index), let photo, album[index] === photo,
+                  let address else { return false }
+            return obj(photo,original ? "originPhotoURL":"userWatermarkedPhotoURL") === address
+        }
     }
     private static func pictures(_ album: [NSObject],permission: PostPermission) -> [Picture] {
         guard permission.save else { return [] }
         return album.prefix(100).enumerated().compactMap { index,image in
-            if permission.clean, let url = source(obj(image,"originPhotoURL")) {
-                return Picture(index:index,file:url,original:true)
+            if permission.clean, let address = obj(image,"originPhotoURL"), let url = source(address) {
+                return Picture(photo:image,address:address,count:album.count,index:index,file:url,original:true)
             }
-            guard let url = source(obj(image,"userWatermarkedPhotoURL")) else { return nil }
-            return Picture(index:index,file:url,original:false)
+            guard let address = obj(image,"userWatermarkedPhotoURL"), let url = source(address) else { return nil }
+            return Picture(photo:image,address:address,count:album.count,index:index,file:url,original:false)
         }
     }
     private static func avatar(_ user: NSObject?) -> MediaSource? {
@@ -130,8 +148,7 @@ enum Media {
             guard Model.shared.config[.saveImages], photos.count <= 100 else { return nil }
             return photos.count == 1 ? tr("Сохранить фото","Save photo"):tr("Сохранить всю карусель","Save full carousel")
         }
-        guard policy.clean, let video = obj(post,"video"), canOfferVideo(video),
-              !yes(post,"isAdsOrPseudoAds"), !yes(post,"isStory"), string(video,"adVideoID") == nil else { return nil }
+        guard policy.clean, let video = obj(post,"video"), canOfferVideo(post,video) else { return nil }
         return tr("Сохранить видео без водяного знака","Save video without a watermark")
     }
     typealias Validity = @MainActor () -> Bool
@@ -144,6 +161,7 @@ enum Media {
             return
         }
         let files = pictures(photos,permission:allowed)
+        guard !files.isEmpty else { Notice.show(noPermission,in:view); return }
         guard Model.shared.config[.saveImages], files.count == photos.count else {
             Notice.show(tr("Удерживайте стрелку, чтобы выбрать доступное фото","Touch and hold the arrow to pick an available photo"),in:view)
             return
@@ -156,7 +174,11 @@ enum Media {
         let valid: Validity = { [weak post] in
             guard let post, stillCurrent(), Model.shared.config[.saveImages] else { return false }
             let p = permission(post)
-            return p.save && (!needsOriginal || p.clean)
+            guard p.save, !needsOriginal || p.clean else { return false }
+            // Revalidate the chosen slides, not the carousel's live page.
+            // Advancing the carousel must not silently change a selection.
+            let album = photoList(post)
+            return pictures.allSatisfy { $0.current(in:album) }
         }
         guard valid() else { Notice.show(noPermission,in:view); return }
         Transfer.start(pictures.map(\.file),from:view,stillCurrent:valid)
@@ -239,14 +261,16 @@ enum Media {
         let size = c.videoSize ?? .source
         var downloads = [UIMenuElement]()
         var includesAudio = false
+        var includesVisuals = false
         func subtitle(_ item: UIAction,_ text: String?) -> UIAction {
             if #available(iOS 16.0,*) { item.subtitle = text }
-            else if let text { item.title += " · " + text }
+            else if let text, !text.isEmpty { item.title += " · " + text }
             return item
         }
         if hasVideo {
             let available = directFiles(post,permission:policy)
             if !available.options.isEmpty {
+                includesVisuals = true
                 func video(_ target: VideoSize,_ title: String,_ symbol: String) -> UIAction {
                     let detail = available.detail(target)
                     let save = action(title,symbol) { current,view in
@@ -268,16 +292,21 @@ enum Media {
                 downloads.append(disabled(tr("Сохранение видео ограничено","Video saving is restricted")))
             }
         }
-        if c[.saveAudio], audioSource(post,policy) != nil {
+        if c[.saveAudio], !audioSources(post,policy).isEmpty {
             let destination: SaveTo = (c.saveTo ?? .photos) == .share ? .share:.files
             includesAudio = true
             let audio = action(tr("Аудиодорожка","Audio track"),"waveform") { current,view in
-                guard let file = audioSource(current,permission(current)) else { Notice.show(noPermission,in:view); return }
-                let valid: Validity = { [weak current] in
-                    guard let current, stillCurrent(), Model.shared.config[.saveAudio] else { return false }
-                    return permission(current).audio
+                let files = audioSources(current,permission(current))
+                guard let video = obj(current,"video"), !files.isEmpty else {
+                    Notice.show(noPermission,in:view)
+                    return
                 }
-                Transfer.start([file],from:view,audio:true,stillCurrent:valid)
+                let valid: Validity = { [weak current,weak video] in
+                    guard let current, let video, stillCurrent(), Model.shared.config[.saveAudio],
+                          obj(current,"video") === video else { return false }
+                    return audioSources(current,permission(current)) == files
+                }
+                Transfer.start(files,from:view,audio:true,stillCurrent:valid)
             }
             downloads.append(subtitle(audio,"M4A · "+destination.title))
         }
@@ -285,6 +314,7 @@ enum Media {
             if !album.isEmpty {
                 let current = currentPhoto(post,owner:owner,photos:album)
                 let files = pictures(album,permission:policy)
+                if !files.isEmpty { includesVisuals = true }
                 func save(_ title: String,_ symbol: String,_ chosen: [Picture]) -> UIAction {
                     let numbers = chosen.map(\.index)
                     let original = chosen.map(\.original)
@@ -292,7 +322,8 @@ enum Media {
                         let latest = pictures(photoList(post),permission:permission(post))
                         let byIndex = Dictionary(uniqueKeysWithValues:latest.map { ($0.index,$0) })
                         let selected = numbers.compactMap { byIndex[$0] }
-                        guard original == selected.map(\.original), selected.map(\.file) == chosen.map(\.file) else {
+                        guard selected.first?.count == chosen.first?.count, original == selected.map(\.original),
+                              selected.map(\.file) == chosen.map(\.file) else {
                             Notice.show(tr("Фото изменились. Откройте меню ещё раз","Photos changed. Reopen the menu"),in:view)
                             return
                         }
@@ -320,23 +351,27 @@ enum Media {
                 if album.count > 100 { actions.append(disabled(tr("Доступны первые 100 фото","First 100 photos available"),icon:"photo.stack")) }
                 downloads.insert(contentsOf:actions,at:0)
             }
-            let video = obj(post,"video")
-            if let cover = source(obj(video,"originCover")) ?? source(obj(video,"coverURL")) ?? source(obj(post,"coverUrl")) {
-                downloads.append(action(tr("Обложка","Cover"),"photo") { current,view in
-                    guard permission(current).save, Model.shared.config[.saveImages] else { Notice.show(noPermission,in:view); return }
-                    Transfer.start([cover],from:view,stillCurrent:stillCurrent)
+            func picture(_ title: String,_ symbol: String,_ resolve: @escaping @MainActor (NSObject) -> MediaSource?) {
+                guard let file = resolve(post) else { return }
+                includesVisuals = true
+                downloads.append(action(title,symbol) { current,view in
+                    let valid: Validity = { [weak current] in
+                        guard let current, stillCurrent(), Model.shared.config[.saveImages], permission(current).save else { return false }
+                        return resolve(current) == file
+                    }
+                    guard valid() else { Notice.show(noPermission,in:view); return }
+                    Transfer.start([file],from:view,stillCurrent:valid)
                 })
             }
-            if postAvatar(post) != nil {
-                downloads.append(action(tr("Аватар автора","Creator avatar"),"person.crop.circle") { current,view in
-                    guard permission(current).save, let picture = postAvatar(current) else { Notice.show(noPermission,in:view); return }
-                    Transfer.start([picture],from:view,stillCurrent:stillCurrent)
-                })
+            picture(tr("Обложка","Cover"),"photo") { current in
+                let video = obj(current,"video")
+                return source(obj(video,"originCover")) ?? source(obj(video,"coverURL")) ?? source(obj(current,"coverUrl"))
             }
+            picture(tr("Аватар автора","Creator avatar"),"person.crop.circle",postAvatar)
         }
         if downloads.isEmpty { downloads.append(disabled(tr("Нет доступных файлов выбранного типа","No matching files available"))) }
         var target = c.saveTo ?? .photos
-        if includesAudio && downloads.count == 1 && target == .photos { target = .files }
+        if includesAudio && !includesVisuals && target == .photos { target = .files }
         let section = UIMenu(title:tr("Сохранить","Save")+" · "+target.title,options:.displayInline,children:downloads)
         return [section] + items
     }

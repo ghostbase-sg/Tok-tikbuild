@@ -99,8 +99,8 @@ struct SettingsPage<Content:View>: View {
     var body: some View {
         ScrollViewReader { reader in
             ScrollView(showsIndicators:false) {
-                VStack(alignment:.leading,spacing:18,content:content)
-                    .padding(.horizontal,16).padding(.top,13).padding(.bottom,36)
+                VStack(alignment:.leading,spacing:16,content:content)
+                    .padding(.horizontal,16).padding(.top,10).padding(.bottom,32)
                     .frame(maxWidth:730).frame(maxWidth:.infinity)
             }
             .background(CanvasColor())
@@ -151,7 +151,7 @@ struct SectionHeading: View {
     let title: String
     init(_ title:String) { self.title = title }
     var body: some View {
-        Text(title).tokFont(14,weight:580).foregroundColor(TokPalette.detail)
+        Text(title).tokFont(14,weight:560).foregroundColor(TokPalette.detail)
             .fixedSize(horizontal:false,vertical:true)
             .padding(.horizontal,3).accessibilityAddTraits(.isHeader)
     }
@@ -169,9 +169,9 @@ struct Card<Content: View>: View {
         VStack(alignment:.leading,spacing:8) {
             if let title { SectionHeading(title) }
             VStack(alignment:.leading,spacing:0,content:content)
-                .tokFont(16,weight:465).frame(maxWidth:.infinity,alignment:.leading)
+                .tokFont(16,weight:450).frame(maxWidth:.infinity,alignment:.leading)
                 .padding(.horizontal,16).padding(.vertical,2)
-                .background(TokPalette.surface(scheme),in:RoundedRectangle(cornerRadius:15,style:.continuous))
+                .background(TokPalette.surface(scheme),in:RoundedRectangle(cornerRadius:10,style:.continuous))
         }
     }
 }
@@ -350,7 +350,7 @@ struct SettingLine: View {
             } label: {
                 HStack(alignment:hint == nil ? .center:.top,spacing:12) {
                     if let symbol, !size.isAccessibilitySize {
-                        Image(systemName:symbol).font(.system(size:18,weight:.medium))
+                        Image(systemName:symbol).font(.system(size:18,weight:.regular))
                             .frame(width:22,height:21)
                     }
                     VStack(alignment:.leading,spacing:4) {
@@ -367,8 +367,8 @@ struct SettingLine: View {
                     }
                 }
                 .foregroundColor(.primary).multilineTextAlignment(.leading)
-                .padding(.vertical,hint == nil ? 10:13)
-                .frame(maxWidth:.infinity,minHeight:53,alignment:.leading)
+                .padding(.vertical,hint == nil ? 9:12)
+                .frame(maxWidth:.infinity,minHeight:50,alignment:.leading)
                 .contentShape(Rectangle())
             }.buttonStyle(RowPress())
         } value: {
@@ -408,7 +408,7 @@ struct Switches: View {
 
 struct NextArrow: View {
     var body: some View {
-        Image(systemName:"chevron.right").font(.system(size:13,weight:.semibold))
+        Image(systemName:"chevron.right").font(.system(size:14,weight:.medium))
             .foregroundColor(Color.secondary.opacity(0.62)).accessibilityHidden(true)
     }
 }
@@ -481,7 +481,7 @@ struct SearchLine: View {
                     }.buttonStyle(.plain).accessibilityLabel(tr("Очистить","Clear"))
                 }
             }.padding(.leading,13).padding(.trailing,6).frame(minHeight:44)
-                .background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:11,style:.continuous))
+                .background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:9,style:.continuous))
             if focus {
                 Button { text = ""; focus = false } label: {
                     if size.isAccessibilitySize { Image(systemName:"xmark").font(.system(size:18,weight:.medium)) }

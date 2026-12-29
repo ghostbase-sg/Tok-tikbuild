@@ -8,33 +8,31 @@ struct PlayerSettings: View {
     var body: some View {
         let c = model.config
         SettingsPage {
-            Card(tr("На видео в ленте","Feed videos")) {
+            Card {
                 VStack(spacing:4) {
                     ValueSlider(title:tr("Скорость","Speed"),value:$model.config.speed,range:0.25...3,step:0.25,
                                 label:{ PostTools.speedTitle($0) },preview:{ rate = $0 })
                     SettingChoices(columns:3,spacing:5) {
                         ForEach([0.5,1.0,1.5,2.0,3.0],id:\.self) { value in
                             let on = abs((rate ?? c.speed)-value) < 0.001
-                            Button { model.config.speed = value } label: {
+                            Button { if !on { model.config.speed = value } } label: {
                                 Text(PostTools.speedTitle(value))
                                     .font(.subheadline.monospacedDigit().weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
-                                    .padding(.vertical,4).frame(maxWidth:.infinity,minHeight:35)
+                                    .padding(.vertical,4).frame(maxWidth:.infinity,minHeight:32)
                                     .foregroundColor(on ? c.contrastOnTint:.primary)
-                                    .background(on ? c.tint:Color.secondary.opacity(0.09),in:Capsule())
+                                    .background(on ? c.tint:Color.secondary.opacity(0.08),in:RoundedRectangle(cornerRadius:7,style:.continuous))
                                     .frame(minHeight:44).contentShape(Rectangle())
                             }.buttonStyle(RowPress()).accessibilityAddTraits(on ? .isSelected:[])
                         }
                     }.padding(.bottom,10)
                 }.indexed("speed")
                 Divider()
-                SettingLine(.remember,hint:tr("После перезапуска скорость останется той же.","Keep this speed when you reopen TikTok."))
+                SettingLine(.remember,hint:tr("Сохранять при перезапуске TikTok.","Keep this speed when you reopen TikTok."))
                 Divider()
-                SettingLine(.speedMenu,hint:tr("Меняйте скорость через кнопку JerkTok на видео.",
-                                               "Use the JerkTok button on a video to change speed."))
+                SettingLine(.speedMenu,hint:c[.speedMenu] ? postMenuHint:nil)
             }
             Card(tr("Перемотка","Seeking")) {
-                SettingLine(.progress,hint:tr("Перетаскивайте ползунок на роликах с перемоткой.",
-                                              "Drag the slider to seek on videos that allow it."))
+                SettingLine(.progress,hint:tr("Для видео с перемоткой.","On videos that allow seeking."))
                 if c[.progress] {
                     VStack(spacing:0) {
                         TimelinePreview(width:CGFloat(thickness ?? c.progressWidth ?? 2),tint:c.tint)
@@ -43,18 +41,16 @@ struct PlayerSettings: View {
                     }.indexed("progressWidth")
                 }
             }
-            Card(tr("За пределами приложения","Outside the app")) {
-                SettingLine(.background,symbol:"headphones",hint:tr("Продолжать воспроизведение, когда плеер поддерживает фоновый звук.",
-                                                                   "Keep playing when the player supports background audio."))
-                Divider().padding(.leading,34)
-                SettingLine(.pip,symbol:"pip.enter",hint:tr("Кнопка появится на совместимых роликах.",
-                                                          "Show a floating window button on supported videos."))
-            }
-            Card(tr("Истории","Stories")) {
-                SettingLine(.stopStories,hint:tr("Открывайте следующую историю вручную.",
-                                                  "Advance to the next story manually."))
+            Card(tr("Просмотр","Viewing")) {
+                SettingLine(.background,hint:tr("Продолжать слушать вне TikTok, если плеер поддерживает фоновый звук.",
+                                               "Keep listening outside TikTok when the player supports background audio."))
+                Divider()
+                SettingLine(.pip,hint:tr("Кнопка на совместимых видео.","Show a button on supported videos."))
+                Divider()
+                SettingLine(.stopStories)
             }
         }.animation(reduced ? nil:.easeInOut(duration:0.22),value:c[.progress])
+            .animation(reduced ? nil:.easeInOut(duration:0.18),value:c[.speedMenu])
     }
 }
 
@@ -93,35 +89,116 @@ private struct TimelinePreview: View {
     }
 }
 
+private struct CommentBackdropPreview: View {
+    let transparency:Double
+    @Environment(\.colorScheme) private var scheme
+    var body:some View {
+        ZStack(alignment:.bottom) {
+            TwilightPreview().accessibilityHidden(true)
+            VStack(spacing:9) {
+                Capsule().fill(Color(white:scheme == .dark ? 0.37:0.80)).frame(width:31,height:3)
+                Text(tr("12 комментариев","12 comments")).tokFont(12,weight:650)
+                    .frame(maxWidth:.infinity)
+                    .overlay(alignment:.trailing) {
+                        Image(systemName:"xmark").font(.system(size:12,weight:.semibold))
+                    }
+                comment(sticker:false)
+                comment(sticker:true)
+            }
+            .padding(.horizontal,13).padding(.top,7).padding(.bottom,9)
+            // The sheet alone changes alpha. Keep the two avatars, text,
+            // native actions and the sticker in a separate foreground layer.
+            .background {
+                RoundedRectangle(cornerRadius:13,style:.continuous)
+                    .fill(TokPalette.surface(scheme).opacity(1-transparency/100))
+                    .padding(.bottom,-14)
+            }
+            .padding(.top,29)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .clipShape(RoundedRectangle(cornerRadius:10,style:.continuous))
+        .accessibilityElement(children:.ignore)
+        .accessibilityLabel(tr("Пример комментариев","Comment preview"))
+        .accessibilityValue("\(Int(transparency.rounded()))%")
+        .accessibilityIdentifier("JerkTok.comments.preview")
+    }
+
+    private func comment(sticker:Bool) -> some View {
+        HStack(alignment:.top,spacing:9) {
+            if sticker {
+                Text("M").font(.system(size:14,weight:.bold)).foregroundColor(.white)
+                    .frame(width:29,height:29)
+                    .background(Color(red:0.28,green:0.43,blue:0.68),in:Circle())
+            } else {
+                TwilightPreview().frame(width:29,height:29).clipShape(Circle())
+            }
+            VStack(alignment:.leading,spacing:3) {
+                Text(sticker ? tr("Мира","Mira"):tr("Лев","Leo"))
+                    .tokFont(11,weight:620).foregroundColor(TokPalette.detail)
+                if sticker {
+                    ZStack {
+                        Image(systemName:"star.fill").font(.system(size:33,weight:.bold)).foregroundColor(.white)
+                        Image(systemName:"star.fill").font(.system(size:30,weight:.heavy)).foregroundColor(.yellow)
+                        Image(systemName:"face.smiling").font(.system(size:14,weight:.bold)).foregroundColor(.black)
+                    }.rotationEffect(.degrees(-11)).frame(width:43,height:38)
+                } else {
+                    Text(tr("Какой закат!","What a sunset!")).tokFont(13)
+                    Text(tr("2 ч.   Ответить","2h   Reply")).tokFont(10,weight:520).foregroundColor(TokPalette.detail)
+                }
+            }.fixedSize(horizontal:false,vertical:true)
+            Spacer(minLength:0)
+            VStack(spacing:3) {
+                Image(systemName:sticker ? "heart":"heart.fill").font(.system(size:15))
+                    .foregroundColor(sticker ? TokPalette.detail:TokPalette.coral)
+                Text(sticker ? "8":"24").font(.system(size:10,weight:.medium))
+                    .foregroundColor(TokPalette.detail)
+            }.padding(.top,11)
+        }
+    }
+}
+
 struct CommentSettings: View {
     @ObservedObject var model = Model.shared
     @Environment(\.accessibilityReduceMotion) var reduced
-    @Environment(\.colorScheme) var scheme
-    @State private var opacity: Double?
+    @State private var draft:Double?
+    private var transparency:Binding<Double> {
+        Binding(get:{ ((1-model.config.opacity)*100).rounded() },
+                set:{ model.config.opacity = (100-min(100,max(0,$0)))/100 })
+    }
     var body: some View {
         let c = model.config
         SettingsPage {
             Card {
-                SettingLine(.searchComments,symbol:"magnifyingglass",hint:tr("Поиск по тексту и автору среди загруженных комментариев.",
-                                                                            "Search loaded comments by text or author."))
-                Divider().padding(.leading,34)
-                SettingLine(.expand,symbol:"arrowshape.turn.up.left",hint:tr("Открывать первую группу ответов в каждой видимой ветке.",
-                                                                             "Load the first group of replies in each visible thread."))
-                Divider().padding(.leading,34)
-                SettingLine(.commentTime,symbol:"clock")
+                VStack(alignment:.leading,spacing:0) {
+                    CommentBackdropPreview(transparency:draft ?? transparency.wrappedValue).padding(.top,12)
+                    ValueSlider(title:tr("Прозрачность фона","Background transparency"),value:transparency,
+                                range:0...100,step:1,label:{ "\(Int($0.rounded()))%" },preview:{ draft = $0 })
+                        .accessibilityIdentifier("JerkTok.comments.transparency")
+                    Note(tr("При 0% фон как в TikTok. Текст, аватары и стикеры не меняются.",
+                            "At 0%, TikTok uses its usual background. Text, avatars and stickers stay unchanged."))
+                        .padding(.vertical,8)
+                }.indexed("opacity")
+                Divider()
+                SettingLine(.noShift)
+            }
+            Card(tr("Комментарии и ответы","Comments and replies")) {
+                SettingLine(.searchComments,hint:tr("По тексту и автору в загруженных комментариях.",
+                                                    "Search loaded comments by text or author."))
+                Divider()
+                SettingLine(.expand,hint:tr("Открывать первую группу ответов в каждой ветке.",
+                                            "Show the first group of replies in each thread."))
+                Divider()
+                SettingLine(.commentTime)
             }
             Card(tr("Меню комментария","Comment menu")) {
-                SettingLine(.copyText,symbol:"doc.on.doc")
-                Divider().padding(.leading,34)
-                SettingLine(.commentAuthors,symbol:"person.crop.circle.badge.minus",
-                            hint:tr("Скрывайте все комментарии автора через меню •••.","Mute all comments by an author from the ••• menu."))
-                Divider().padding(.leading,34)
-                SettingLine(.blockMedia,symbol:"photo",hint:tr("Скрывайте отдельные изображения, даже в подборках.",
-                                                               "Hide an individual image, including one in a set."))
+                Switches([.copyText,.commentAuthors,.blockMedia])
+                if c[.copyText] || c[.commentAuthors] || c[.blockMedia] || c[.saveImages] {
+                    Note(tr("Нажмите ••• у комментария. Удержание откроет меню TikTok.",
+                            "Tap ••• on a comment. Hold the comment for TikTok’s own menu."))
+                        .padding(.bottom,12)
+                }
             }
-            Note(tr("Откройте меню ••• рядом со временем. Удержание комментария по-прежнему открывает меню TikTok.",
-                    "Tap ••• by the time. Touch and hold a comment to open TikTok’s own menu."))
-            Card(tr("Фильтры комментариев","Comment filters")) {
+            Card(tr("Фильтры","Filters")) {
                 ListLink(.commentWords)
                 Divider()
                 ListLink(.mutedCommenters)
@@ -130,35 +207,7 @@ struct CommentSettings: View {
                     ListLink(.blockedImages)
                 }
             }
-            Card(tr("Окно комментариев","Comments panel")) {
-                VStack(spacing:0) {
-                    ZStack(alignment:.bottom) {
-                        TwilightPreview()
-                        VStack(alignment:.leading,spacing:9) {
-                            Capsule().fill(Color.primary.opacity(0.28)).frame(width:29,height:4).frame(maxWidth:.infinity)
-                            HStack(spacing:10) {
-                                Image(systemName:"person.crop.circle.fill").font(.title2).foregroundColor(.secondary)
-                                VStack(alignment:.leading,spacing:4) {
-                                    Text("@sunrise").font(.caption2.weight(.medium)).foregroundColor(.secondary)
-                                    Text(tr("Где это снято?","Where was this filmed?")).font(.footnote.weight(.medium))
-                                }
-                                Spacer(minLength:0)
-                                Image(systemName:"heart").font(.body)
-                            }
-                        }.padding(.horizontal,15).padding(.top,8).padding(.bottom,14)
-                            .background(TokPalette.surface(scheme).opacity(opacity ?? c.opacity),
-                                        in:RoundedRectangle(cornerRadius:13,style:.continuous))
-                    }
-                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
-                    .frame(height:121).clipShape(RoundedRectangle(cornerRadius:12,style:.continuous))
-                    .accessibilityHidden(true).padding(.top,12)
-                    ValueSlider(title:tr("Непрозрачность фона","Background opacity"),value:$model.config.opacity,
-                                range:0.15...1,step:0.05,label:{ "\(Int(($0*100).rounded()))%" },preview:{ opacity = $0 })
-                }.indexed("opacity")
-                Divider()
-                SettingLine(.noShift)
-            }
-        }.animation(reduced ? nil:.easeInOut(duration:0.22),value:c[.blockMedia])
+        }.animation(reduced ? nil:.easeInOut(duration:0.2),value:c[.blockMedia])
     }
 }
 
@@ -168,33 +217,27 @@ struct PostSettings: View {
         let c = model.config
         SettingsPage {
             Card(tr("На видео","On videos")) {
-                if c[.date] || c[.region] {
-                    let parts = [c[.date] ? PostDate.format(Date().timeIntervalSince1970):nil,
-                                 c[.region] ? tr("Италия","Italy"):nil].compactMap { $0 }
-                    ZStack(alignment:.topLeading) {
-                        TwilightPreview()
-                        Text(parts.joined(separator:" · ")).font(.system(size:11,weight:.semibold).monospacedDigit())
-                            .foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.75)
-                            .padding(.horizontal,7).frame(height:21)
-                            .background(.black.opacity(0.6),in:RoundedRectangle(cornerRadius:6,style:.continuous))
-                            .padding(13)
-                    }.accessibilityLabel(tr("Пример метки публикации","Sample post label"))
-                        .frame(height:106).clipShape(RoundedRectangle(cornerRadius:12,style:.continuous)).padding(.top,13)
-                }
-                SettingLine(.date,symbol:"calendar",hint:tr("Местное время с точностью до секунды.","Local time, down to the second."))
-                Divider().padding(.leading,34)
-                SettingLine(.region,symbol:"globe",hint:tr("Страна из данных публикации, когда TikTok её указывает.",
-                                                           "Show the post’s region when TikTok provides one."))
+                SettingLine(.date,hint:c[.date] ? PostDate.format(Date().timeIntervalSince1970):
+                            tr("Местное время с точностью до секунды.","Local time, down to the second."))
+                Divider()
+                SettingLine(.region,hint:tr("Страна публикации, если TikTok её указывает.",
+                                           "Show the country when TikTok provides it."))
             }
-            Card(tr("В меню ролика","In the post menu")) {
-                SettingLine(.copyCaption,symbol:"doc.on.doc")
-                Divider().padding(.leading,34)
-                SettingLine(.links,symbol:"safari",hint:tr("Скопируйте ссылку без меток отслеживания, поделитесь ею или откройте в Safari.",
-                                                           "Copy, share or open a link in Safari without tracking tags."))
-            }
-            NavigationLink(destination:PanelScreen(panel:.media,target:"videoButton")) {
-                Label(tr("Настроить кнопку на видео","Customize the post button"),systemImage:"slider.horizontal.3")
-                    .font(.subheadline.weight(.medium)).frame(minHeight:44)
+            Card(tr("Меню видео","Video menu")) {
+                SettingLine(.copyCaption)
+                Divider()
+                SettingLine(.links,hint:tr("Копируйте, отправляйте и открывайте в Safari ссылки без меток отслеживания.",
+                                           "Copy, share or open links in Safari without tracking tags."))
+                if c[.links] || c[.copyCaption] { Note(postMenuHint).padding(.bottom,12) }
+                Divider()
+                NavigationLink(destination:PanelScreen(panel:.media,target:"videoButton")) {
+                    HStack {
+                        Text(tr("Стрелка загрузки","Download arrow"))
+                            .foregroundColor(.primary).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+                        Spacer()
+                        NextArrow()
+                    }.padding(.vertical,8).frame(minHeight:49).contentShape(Rectangle())
+                }.buttonStyle(RowPress())
             }
         }
     }

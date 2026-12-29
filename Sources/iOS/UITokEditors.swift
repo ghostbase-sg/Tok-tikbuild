@@ -1,8 +1,8 @@
 import SwiftUI
 
 private var profileAccessHint: String {
-    tr("Профиль скрыт. Чтобы снова открыть настройки JerkTok, коснитесь нижней панели двумя пальцами.",
-       "Profile is hidden. Tap the tab bar with two fingers to reopen JerkTok settings.")
+    tr("Профиль скрыт. Коснитесь нижней панели двумя пальцами, чтобы открыть настройки JerkTok.",
+       "Profile is hidden. Tap the tab bar with two fingers to open JerkTok settings.")
 }
 
 struct DockControls: View {
@@ -22,21 +22,20 @@ struct DockControls: View {
     var body: some View {
         let c = model.config
         Card(tr("Нижняя панель","Tab bar")) {
-            SettingLine(.dock,symbol:"rectangle.bottomthird.inset.filled")
+            SettingLine(.dock)
             if c[.dock] {
                 let hidden = TokTab.hidden(c[.hiddenTabs],among:tabs)
                 DockPreview(names:tabs,config:preview).padding(.bottom,5)
                 NavigationLink { TabEditor(header:false,source:tabs) } label: {
                     SettingValue {
-                        HStack(spacing:9) {
-                            Image(systemName:"arrow.up.arrow.down").font(.system(size:17,weight:.medium)).frame(width:22)
-                            Text(tr("Порядок и видимость","Order and visibility"))
-                        }
+                        Text(tr("Порядок и видимость","Order and visibility")).fixedSize(horizontal:false,vertical:true)
                     } value: {
                         HStack(spacing:9) {
                             let visible = tabs.filter { !hidden.contains(TokTab.key($0)) }
-                            Text("\(visible.isEmpty ? tabs.count:visible.count) / \(tabs.count)")
+                            let count = visible.isEmpty ? tabs.count:visible.count
+                            Text("\(count) / \(tabs.count)")
                                 .font(.subheadline.monospacedDigit()).foregroundColor(TokPalette.detail)
+                                .accessibilityLabel(tr("Видно \(count) из \(tabs.count)","\(count) of \(tabs.count) visible"))
                             NextArrow()
                         }
                     }.multilineTextAlignment(.leading).foregroundColor(.primary)
@@ -56,26 +55,26 @@ struct DockControls: View {
                 ValueSlider(title:tr("Размер значков","Icon size"),value:model.preference(\.barScale,1),
                             range:0.75...1.3,step:0.05,label:percent,preview:{ scale = $0 }).indexed("tabScale")
                 Divider()
-                ValueSlider(title:tr("Расстояние между вкладками","Tab spacing"),value:model.preference(\.barSpacing,1),
+                ValueSlider(title:tr("Интервал между вкладками","Tab spacing"),value:model.preference(\.barSpacing,1),
                             range:0.6...1,step:0.05,label:percent,preview:{ spacing = $0 }).indexed("tabSpacing")
-                Divider()
-                Button(tr("Сбросить размеры","Reset sizes")) {
-                    var config = model.config
-                    config.barScale = nil
-                    config.barSpacing = nil
-                    model.config = config
-                }.frame(minHeight:48).disabled(c.barScale ?? 1 == 1 && c.barSpacing ?? 1 == 1)
+                if (c.barScale ?? 1) != 1 || (c.barSpacing ?? 1) != 1 {
+                    Divider()
+                    Button(tr("Сбросить размеры","Reset sizes")) {
+                        var config = model.config
+                        config.barScale = nil
+                        config.barSpacing = nil
+                        model.config = config
+                    }.frame(minHeight:48)
+                }
             }
         }
         .onAppear { if c[.dock] { discover() } }
         .onChange(of:c[.dock]) { enabled in if enabled { discover() } }
         .animation(reduced ? nil:.easeInOut(duration:0.22),value:c[.dock])
     }
-    private var glassMessage:String {
-        if #available(iOS 26,*) {
-            return tr("Использовать системное стекло под вкладками.","Use system glass behind the tabs.")
-        }
-        return tr("На этой версии iOS доступно системное размытие.","This iOS version uses the system blur effect.")
+    private var glassMessage:String? {
+        if #available(iOS 26,*) { return nil }
+        return tr("На этой версии iOS используется размытие.","This version of iOS uses blur.")
     }
     private func discover() {
         _ = TabLayout.discover()
@@ -86,40 +85,20 @@ struct DockControls: View {
 
 private struct TabIconPicker: View {
     @ObservedObject var model = Model.shared
-    @Environment(\.dynamicTypeSize) var size
+    private var style:Binding<TabIcons> {
+        Binding(get:{ model.config.tabIcons ?? .original },
+                set:{ model.config.tabIcons = $0 == .original ? nil:$0 })
+    }
     var body: some View {
-        let config = model.config
-        let selected = config.tabIcons ?? .original
-        VStack(alignment:.leading,spacing:9) {
-            Text(tr("Значки нижних вкладок","Tab bar icons"))
-            let columns = Array(repeating:GridItem(.flexible(),spacing:6),count:size.isAccessibilitySize ? 1:3)
-            LazyVGrid(columns:columns,spacing:6) {
-                ForEach(TabIcons.allCases,id:\.self) { style in
-                    let active = style == selected
-                    Button { model.config.tabIcons = style == .original ? nil:style } label: {
-                        VStack(spacing:7) {
-                            HStack(spacing:7) {
-                                Image(systemName:style.symbol("home") ?? "house.fill")
-                                Image(systemName:style.symbol("inbox") ?? "bubble.left")
-                            }.font(.system(size:15,weight:.medium))
-                            Text(style.title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.73)
-                        }
-                        .frame(maxWidth:.infinity,minHeight:65)
-                        .foregroundColor(.primary)
-                        .background(active ? config.readableTint.opacity(0.12):Color.secondary.opacity(0.06),
-                                    in:RoundedRectangle(cornerRadius:11,style:.continuous))
-                        .overlay(RoundedRectangle(cornerRadius:11,style:.continuous)
-                            .strokeBorder(active ? config.readableTint:.clear,lineWidth:1.5))
-                    }.buttonStyle(RowPress()).accessibilityLabel(style.title)
-                        .accessibilityAddTraits(active ? .isSelected:[])
-                        .accessibilityIdentifier("JerkTok.tabIcons."+style.rawValue)
-                }
+        VStack(alignment:.leading,spacing:0) {
+            ChoiceRow(title:tr("Значки вкладок","Tab icons"),values:TabIcons.allCases,
+                      selection:style,label:{ $0.title })
+                .accessibilityIdentifier("JerkTok.tabIcons")
+            if style.wrappedValue != .original {
+                Note(tr("Кнопка «+» и анимации не меняются.",
+                        "The Create button and animations stay unchanged.")).padding(.bottom,12)
             }
-            if selected != .original {
-                Note(tr("Меняются только статичные значки. Кнопка создания и анимации останутся прежними.",
-                        "Only static icons change. TikTok keeps the Create button and its animations."))
-            }
-        }.padding(.vertical,13)
+        }
     }
 }
 
@@ -149,20 +128,13 @@ struct HeaderControls: View {
     @ObservedObject var model = Model.shared
     var body: some View {
         Card(tr("Верхняя панель","Feed header")) {
-            SettingLine(.hideTako,symbol:"sparkles")
-            Divider().padding(.leading,34)
-            SettingLine(.hideSearch,symbol:"magnifyingglass")
-            Divider().padding(.leading,34)
-            SettingLine(.hideLive,symbol:"dot.radiowaves.left.and.right")
-            Divider().padding(.leading,34)
+            Switches([.hideTako,.hideSearch,.hideLive])
+            Divider()
             NavigationLink {
                 TabEditor(header:true,source:TokTab.unique(TabLayout.topNames+TokTab.header))
             } label: {
                 SettingValue {
-                    HStack(spacing:12) {
-                        Image(systemName:"rectangle.topthird.inset.filled").font(.system(size:17)).frame(width:22)
-                        Text(tr("Видимость вкладок","Tab visibility"))
-                    }
+                    Text(tr("Видимость вкладок","Tab visibility")).fixedSize(horizontal:false,vertical:true)
                 } value: {
                     HStack(spacing:8) {
                         let count = model.config[.topTabs].count
@@ -189,7 +161,8 @@ private struct TabEditor: View {
     private var known:[String] {
         header && !TabLayout.topNames.isEmpty ? TabLayout.topNames:source
     }
-    private var hidden:Set<String> { TokTab.hidden(model.config[kind],among:known) }
+    private var global:Set<String> { header ? model.config.hiddenHeaderButtons:[] }
+    private var hidden:Set<String> { TokTab.hidden(model.config[kind] + Array(global),among:known) }
     private var last:String? {
         let off = hidden
         let routes = Set(known.map(TokTab.key)).subtracting(off).subtracting(["+"])
@@ -202,12 +175,7 @@ private struct TabEditor: View {
     private var entries:[String] {
         let all = TokTab.unique(source+model.config[kind])
         if header { return all }
-        let order = model.config[.tabOrder].map(TokTab.key)
-        return all.enumerated().sorted { a,b in
-            let i = order.firstIndex(of:TokTab.key(a.element)) ?? .max
-            let j = order.firstIndex(of:TokTab.key(b.element)) ?? .max
-            return i == j ? a.offset < b.offset:i < j
-        }.map(\.element)
+        return TokTab.positions(all,order:model.config[.tabOrder]).map { all[$0] }
     }
     private var canAdd:Bool {
         let key = TokTab.key(custom)
@@ -217,6 +185,7 @@ private struct TabEditor: View {
     var body: some View {
         let off = hidden
         let finalRoute = last
+        let controlled = global
         List {
             if header {
                 Section {
@@ -230,36 +199,43 @@ private struct TabEditor: View {
                         }.buttonStyle(.borderless).disabled(!canAdd)
                     }
                 } footer: {
-                    Text(tr("Если нужной вкладки нет в списке, введите её название как в ленте.",
-                            "If a tab is missing here, enter its name exactly as it appears in the feed."))
+                    Text(tr("Нет вкладки в списке? Введите название как в ленте.",
+                            "Missing a tab? Enter its name as it appears in the feed."))
                 }
             } else {
                 Section {
                     DockPreview(names:source,config:model.config).listRowInsets(EdgeInsets())
                 } footer: {
                     VStack(alignment:.leading,spacing:7) {
-                        Text(tr("Тяните за полоски справа, чтобы менять порядок. Нажмите на глаз, чтобы скрыть или вернуть вкладку.",
-                                "Drag the handles to reorder. Tap an eye to hide or show a tab."))
+                        Text(tr("Тяните за полоски справа, чтобы поменять порядок. Глаз скрывает и возвращает вкладку.",
+                                "Drag to reorder. Tap the eye to hide or show a tab."))
                         if off.contains("profile") { Text(profileAccessHint).foregroundColor(.primary) }
                     }
                 }
             }
             Section {
                 if header {
-                    ForEach(entries,id:\.self) { row($0,hidden:off,lastRoute:finalRoute) }
+                    ForEach(entries,id:\.self) { row($0,hidden:off,lastRoute:finalRoute,controlled:controlled) }
                 } else {
                     ForEach(entries,id:\.self) { row($0,hidden:off,lastRoute:finalRoute) }
                         .onMove { offsets,index in move(offsets,index) }
                 }
             } footer: {
-                Text(header
-                     ? tr("Вкладки зависят от аккаунта и региона. Скрытие меняет только верхнюю панель.",
-                          "Tabs vary by account and region. Hiding them affects only the feed header.")
-                     : tr("Оставьте хотя бы одну вкладку помимо кнопки «+». Порядок сохранится, даже если отключить настройку панели.",
-                          "Keep at least one tab besides Create. Turning customization off preserves your order."))
+                if header {
+                    if !controlled.isEmpty {
+                        Text(tr("Кнопки LIVE и поиска можно вернуть в разделе «Верхняя панель».",
+                                "Restore LIVE and search buttons in Feed header."))
+                    } else {
+                        Text(tr("Вкладки зависят от аккаунта и региона.",
+                                "Tabs vary by account and region."))
+                    }
+                } else {
+                    Text(tr("Оставьте хотя бы одну вкладку помимо кнопки «+».",
+                            "Keep at least one tab besides Create."))
+                }
             }
             Section {
-                Button(header ? tr("Показать все вкладки","Show all tabs"):
+                Button(header ? tr("Сбросить видимость вкладок","Reset tab visibility"):
                                 tr("Сбросить порядок и видимость","Reset order and visibility")) {
                     var config = model.config
                     config.lists.removeValue(forKey:kind.rawValue)
@@ -273,13 +249,14 @@ private struct TabEditor: View {
             .navigationTitle(header ? tr("Верхние вкладки","Feed tabs"):tr("Нижние вкладки","Bottom tabs"))
             .navigationBarTitleDisplayMode(.inline)
     }
-    private func row(_ raw:String,hidden:Set<String>,lastRoute:String?) -> some View {
+    private func row(_ raw:String,hidden:Set<String>,lastRoute:String?,controlled:Set<String> = []) -> some View {
         let key = TokTab.key(raw)
         let off = hidden.contains(key)
         let last = key == lastRoute
+        let locked = off && controlled.contains(key)
         return HStack(spacing:11) {
-            Image(systemName:TokTab.symbol(raw)).font(.system(size:18,weight:.medium)).frame(width:23)
-            Text(TokTab.title(raw)).tokFont(16,weight:485).fixedSize(horizontal:false,vertical:true)
+            Image(systemName:TokTab.symbol(raw)).font(.system(size:18,weight:.medium)).frame(width:23).accessibilityHidden(true)
+            Text(TokTab.title(raw)).tokFont(16,weight:485).fixedSize(horizontal:false,vertical:true).accessibilityHidden(true)
             Spacer(minLength:4)
             Button {
                 withAnimation(reduced ? nil:.easeInOut(duration:0.18)) {
@@ -289,14 +266,15 @@ private struct TabEditor: View {
                     model.config[kind] = list
                 }
             } label: {
-                Image(systemName:off ? "eye.slash":"eye.fill")
+                Image(systemName:locked ? "lock":(off ? "eye.slash":"eye.fill"))
                     .foregroundColor(off || last ? .secondary:.primary)
                     .frame(width:44,height:44).contentShape(Rectangle())
-            }.buttonStyle(.borderless).disabled(last)
+            }.buttonStyle(.borderless).disabled(last || locked)
                 .accessibilityLabel(TokTab.title(raw))
                 .accessibilityValue(off ? tr("Скрыто","Hidden"):tr("Видно","Visible"))
-                .accessibilityHint(last ? tr("Последнюю вкладку скрыть нельзя","One tab must remain visible"):
-                                        (off ? tr("Показать","Show"):tr("Скрыть","Hide")))
+                .accessibilityHint(locked ? tr("Скрыто в разделе «Верхняя панель»","Hidden in Feed header"):
+                                    (last ? tr("Последнюю вкладку скрыть нельзя","One tab must remain visible"):
+                                        (off ? tr("Показать","Show"):tr("Скрыть","Hide"))))
         }.foregroundColor(off ? .secondary:.primary)
     }
     private func move(_ source:IndexSet,_ destination:Int) {

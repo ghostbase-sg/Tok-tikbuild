@@ -3,9 +3,49 @@ import UIKit
 @MainActor
 enum PostTools {
     static var focus = false
+
+    static func style(_ button:Control,symbol:String,points:CGFloat = 23) {
+        let config = UIImage.SymbolConfiguration(pointSize:points,weight:.semibold)
+        button.tintColor = .white
+        button.backgroundColor = .clear
+        button.setImage(UIImage(systemName:symbol,withConfiguration:config),for:.normal)
+        // Shadow the glyph alone. The 44-point target is invisible on video.
+        let layer = button.imageView?.layer
+        layer?.masksToBounds = false
+        layer?.shadowColor = UIColor.black.cgColor
+        layer?.shadowOpacity = 0.55
+        layer?.shadowRadius = 2
+        layer?.shadowOffset = CGSize(width:0,height:1)
+    }
     static var speeds: [Double] { (1...12).map { Double($0)/4 } }
     static func speedTitle(_ rate: Double) -> String {
         rate.formatted(.number.locale(Locale(identifier:Model.shared.ru ? "ru":"en")).precision(.fractionLength(0...2))) + "×"
+    }
+    static func viewingActions(hasVideo:Bool,focused:Bool,filter:UIMenu? = nil,
+                               toggle:@escaping (NSObject,UIView) -> Void,_ make:Media.Action) -> [UIMenuElement] {
+        let config = Model.shared.config
+        var items = [UIMenuElement]()
+        if config[.speedMenu] && hasVideo {
+            let rates = PostTools.speeds.map { rate in
+                let action = make(PostTools.speedTitle(rate),"speedometer") { _,area in
+                    Model.shared.config.speed = rate
+                    Notice.show(tr("Скорость ","Playback speed ") + PostTools.speedTitle(rate),in:area)
+                }
+                action.state = abs(config.speed-rate) < 0.001 ? .on:.off
+                return action
+            }
+            items.append(UIMenu(title:tr("Скорость","Speed")+" · "+PostTools.speedTitle(config.speed),
+                                image:UIImage(systemName:"speedometer"),children:rates))
+        }
+        if config[.focusMode] {
+            items.append(make(focused ? tr("Вернуть интерфейс","Show controls"):tr("Чистый экран","Clear display"),
+                              focused ? "eye":"eye.slash",toggle))
+        }
+        if let filter { items.append(filter) }
+        items.append(make(tr("Настройки JerkTok","JerkTok settings"),"slider.horizontal.3") { _,_ in
+            DispatchQueue.main.async { Host.instance.present() }
+        })
+        return items
     }
     static func author(_ post: NSObject) -> String? {
         guard let raw = string(obj(post,"author"),"uniqueIDForShow") else { return nil }
@@ -22,6 +62,12 @@ enum PostTools {
             let exists = config[group].contains { canonical($0) == canonical(key) }
             items.append(action((exists ? remove:label) + " " + key,exists ? "arrow.uturn.backward":symbol) { _,view in
                 var c = Model.shared.config
+                guard exists == c[group].contains(where:{ canonical($0) == canonical(key) }) else {
+                    Notice.show(tr("Фильтры изменились. Откройте меню ещё раз","Filters changed. Reopen the menu"),in:view)
+                    return
+                }
+                let affected: [Group] = group == .tags ? [.tags]:[.authors,.alwaysShow]
+                let previous = affected.map { c.lists[$0.rawValue] }
                 if exists {
                     c[group].removeAll { canonical($0) == canonical(key) }
                 } else {
@@ -36,7 +82,20 @@ enum PostTools {
                     }
                 }
                 Model.shared.config = c
-                Notice.show(exists ? tr("Правило удалено","Rule removed"):tr("Правило добавлено","Rule added"),in:view)
+                guard Model.shared.config == c else { return }
+                let expected = affected.map { c.lists[$0.rawValue] }
+                guard expected != previous else { return }
+                let text = exists ? tr("Правило удалено","Rule removed"):tr("Правило добавлено","Rule added")
+                Notice.show(text,in:view,undo:{
+                    var live = Model.shared.config
+                    guard affected.map({ live.lists[$0.rawValue] }) == expected else {
+                        Notice.show(tr("Фильтры уже изменены","Filters have changed"))
+                        return
+                    }
+                    for (group,values) in zip(affected,previous) { live.lists[group.rawValue] = values }
+                    Model.shared.config = live
+                    if Model.shared.config == live { Notice.show(tr("Изменение отменено","Change undone")) }
+                })
             })
         }
         if let handle = author(post) {
@@ -52,6 +111,75 @@ enum PostTools {
         }
         if items.isEmpty { return nil }
         return UIMenu(title:tr("Фильтры ленты","Feed filters"),image:UIImage(systemName:"line.3.horizontal.decrease.circle"),children:items)
+    }
+}
+
+/// A two-finger tap does not replace TikTok's tap, hold or swipe. Only the
+/// shortcut's own long press cancels its primary action.
+@MainActor
+final class PostActionTrigger: NSObject, UIGestureRecognizerDelegate {
+    private weak var button:Control?
+    private weak var tap:UITapGestureRecognizer?
+    private weak var hold:UILongPressGestureRecognizer?
+    private weak var accessibilityTarget:UIView?
+    private weak var accessibilityAction:UIAccessibilityCustomAction?
+    private let open:() -> Void
+    init(in view:UIView,button:Control?,open:@escaping () -> Void) {
+        self.button = button
+        self.open = open
+        super.init()
+        let tap = UITapGestureRecognizer(target:self,action:#selector(tapped))
+        tap.numberOfTouchesRequired = 2
+        tap.allowedTouchTypes = [NSNumber(value:UITouch.TouchType.direct.rawValue)]
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
+        view.addGestureRecognizer(tap)
+        self.tap = tap
+        if let button {
+            let press = UILongPressGestureRecognizer(target:self,action:#selector(longPressed(_:)))
+            press.minimumPressDuration = 0.36
+            press.cancelsTouchesInView = true
+            button.addGestureRecognizer(press)
+            hold = press
+        }
+        let target = button ?? view
+        let more = UIAccessibilityCustomAction(name:tr("Действия с публикацией","Post actions")) { [weak self] _ in
+            guard let self else { return false }
+            self.open()
+            return true
+        }
+        target.accessibilityCustomActions = (target.accessibilityCustomActions ?? []) + [more]
+        accessibilityTarget = target
+        accessibilityAction = more
+    }
+    func detach() {
+        if let tap { tap.view?.removeGestureRecognizer(tap) }
+        if let hold { hold.view?.removeGestureRecognizer(hold) }
+        if let target = accessibilityTarget, let action = accessibilityAction,
+           var actions = target.accessibilityCustomActions, actions.contains(where:{ $0 === action }) {
+            actions.removeAll { $0 === action }
+            target.accessibilityCustomActions = actions.isEmpty ? nil:actions
+        }
+    }
+    @objc private func tapped() { open() }
+    @objc private func longPressed(_ press:UILongPressGestureRecognizer) {
+        guard press.state == .began else { return }
+        button?.cancelTracking(with:nil)
+        open()
+    }
+    func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch) -> Bool {
+        var next = touch.view
+        while let v = next, v !== gestureRecognizer.view {
+            if v is UIControl || v is UITextView || v is JTDecoration { return false }
+            next = v.superview
+        }
+        return true
+    }
+    func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other:UIGestureRecognizer) -> Bool {
+        other is UIPanGestureRecognizer || other is UIPinchGestureRecognizer
     }
 }
 
@@ -100,27 +228,18 @@ extension Effect {
         let c = Model.shared.config
         let quickTitle = Media.quickTitle(post)
         let quick = quickTitle != nil
-        guard quick || c.extraPostActions else { return false }
+        let focused = c[.focusMode] && PostTools.focus
+        quickActionTitle = quickTitle
+        checkedTools = true
+        // Even when a video cannot be saved, its menu can explain the
+        // restriction without placing another button over the frame.
+        guard quick || focused || c.extraPostActions ||
+                (!yes(post,"isLive") && !yes(post,"isAds") && obj(post,"video") != nil) else { return false }
         rollback.append { [weak view] in
             if let view { Transfer.postWillChange(view) }
         }
-        let button = Control(type:.custom)
         let version = revision
         let postID = identity
-        func icon(_ name: String) -> UIImage? {
-            UIImage(systemName:name,withConfiguration:UIImage.SymbolConfiguration(pointSize:19,weight:.semibold))
-        }
-        button.tintColor = .white
-        button.accessibilityIdentifier = "sg.ghostbase.jerktok.postTools"
-        button.backgroundColor = UIColor.black.withAlphaComponent(0.45)
-        button.layer.cornerRadius = 22
-        button.layer.borderWidth = 1 / max(1,view.traitCollection.displayScale)
-        button.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
-        let focused = c[.focusMode] && PostTools.focus
-        button.setImage(icon(focused ? "eye":(quick ? "arrow.down.to.line":"ellipsis")),for:.normal)
-        button.accessibilityLabel = focused ? tr("Показать интерфейс","Show controls"):
-            (quickTitle ?? tr("Действия JerkTok","JerkTok actions"))
-        if quick || focused { button.accessibilityHint = tr("Удерживайте для меню","Touch and hold for more actions") }
         // A permission sheet may trigger the same post's view lifecycle again.
         // Its new effect revision is fine; recycling the cell for a different
         // model, a different ID or an off-screen post is not.
@@ -154,43 +273,32 @@ extension Effect {
             PostTools.focus.toggle()
             Host.instance.receive(owner,"post")
         }
-        let content = UIDeferredMenuElement.uncached { [weak self] done in
-            guard let (post,_) = resolve() else { done([Media.disabled(reopen,icon:"arrow.clockwise")]); return }
+        let open = { [weak self] in
+            guard let (post,container) = resolve() else { Notice.show(reopen); return }
             let config = Model.shared.config
             var items = Media.actions(post,owner:self?.owner,stillCurrent:current,make)
-            if config[.speedMenu], !yes(post,"isLive"), !yes(post,"isAds"),
-               obj(post,"photoAlbum") == nil, obj(post,"video") != nil {
-                let rates = PostTools.speeds.map { rate in
-                    let action = make(PostTools.speedTitle(rate),"speedometer") { _,area in
-                        Model.shared.config.speed = rate
-                        Notice.show(tr("Скорость ","Playback speed ") + PostTools.speedTitle(rate),in:area)
-                    }
-                    action.state = abs(config.speed-rate) < 0.001 ? .on:.off
-                    return action
-                }
-                items.append(UIMenu(title:tr("Скорость","Speed")+" · "+PostTools.speedTitle(config.speed),
-                                    image:UIImage(systemName:"speedometer"),children:rates))
-            }
-            if config[.focusMode] {
-                items.append(make(focused ? tr("Вернуть интерфейс","Show controls"):tr("Чистый экран","Clear display"),
-                                  focused ? "eye":"eye.slash",toggle))
-            }
-            if config[.filterShortcuts], let filter = PostTools.filter(post,make) { items.append(filter) }
-            items.append(make(tr("Настройки JerkTok","JerkTok settings"),"slider.horizontal.3") { _,_ in
-                DispatchQueue.main.async { Host.instance.present() }
-            })
-            done(items)
+            let hasVideo = config[.speedMenu] && !yes(post,"isLive") && !yes(post,"isAds")
+                && obj(post,"photoAlbum") == nil && obj(post,"video") != nil
+            let filter = config[.filterShortcuts] ? PostTools.filter(post,make):nil
+            items += PostTools.viewingActions(hasVideo:hasVideo,focused:focused,filter:filter,toggle:toggle,make)
+            PostActionSheet.present(items,from:container,stillCurrent:current)
         }
-        button.menu = UIMenu(children:[content])
-        button.showsMenuAsPrimaryAction = !quick && !focused
         if quick || focused {
+            let button = Control(type:.custom)
+            button.accessibilityIdentifier = "sg.ghostbase.jerktok.postTools"
+            PostTools.style(button,symbol:focused ? "eye":"arrow.down.to.line",points:focused ? 21:24)
+            button.accessibilityLabel = focused ? tr("Показать интерфейс","Show controls"):quickTitle
+            button.accessibilityHint = tr("Удерживайте для меню","Touch and hold for more actions")
             button.addAction(UIAction { _ in
                 guard let (post,view) = resolve() else { Notice.show(reopen); return }
                 if focused { toggle(post,view) } else { Media.quick(post,from:view,stillCurrent:current) }
             },for:.primaryActionTriggered)
+            placeTools(button,in:view,left:c[.toolsOnLeft],position:c.toolPosition ?? 0)
+            toolButton = button
         }
-        placeTools(button,in:view,left:c[.toolsOnLeft],position:c.toolPosition ?? 0)
-        return true
+        let trigger = PostActionTrigger(in:view,button:toolButton,open:open)
+        rollback.append { trigger.detach() }
+        return toolButton != nil
     }
 
     func avatarDownload(_ profile: NSObject,in view: UIView) {

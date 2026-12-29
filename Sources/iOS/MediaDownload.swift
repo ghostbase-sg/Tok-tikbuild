@@ -10,7 +10,9 @@ final class MediaDownload: NSObject, URLSessionDownloadDelegate, @unchecked Send
     private let file: String
     private let kind: MediaSource.Kind
     private let limit: Int
-    private let directVideo: Bool
+    // nil denotes a non-video export. An empty set still requires all
+    // direct-video checks on the request, redirects and final response.
+    private let directExclusions: Set<URL>?
     private weak var checkedResponse: HTTPURLResponse?
     private let report: @MainActor @Sendable (Int64,Int64) -> Void
     private var completion: CheckedContinuation<Output,Error>?
@@ -23,18 +25,19 @@ final class MediaDownload: NSObject, URLSessionDownloadDelegate, @unchecked Send
     // malformed files and partial responses.
     private(set) var completedBytes = 0
 
-    init(folder: URL,index: Int,kind: MediaSource.Kind,limit: Int,directVideo: Bool = false,
+    init(folder: URL,index: Int,kind: MediaSource.Kind,limit: Int,directExclusions: Set<URL>? = nil,
          report: @escaping @MainActor @Sendable (Int64,Int64) -> Void) {
         self.folder = folder
         self.file = String(format:"TikTok-%03d",index+1)
         self.kind = kind
         self.limit = min(limit,kind == .image ? MediaFiles.maxImageSize:limit)
-        self.directVideo = directVideo
+        self.directExclusions = directExclusions
         self.report = report
     }
 
     private func allowed(_ url: URL) -> Bool {
-        directVideo ? DirectVideo.allows(url):MyPost.allowed(url)
+        guard let directExclusions else { return MyPost.allowed(url) }
+        return DirectVideo.allows(url,excluding:directExclusions)
     }
 
     func start(_ url: URL,in session: URLSession) async throws -> Output {

@@ -191,7 +191,16 @@ extension Effect {
             retained = search
             search.attach(view,to:self)
         }
-        if c.opacity < 1 { discussionBackground(view,table:table,alpha:CGFloat(c.opacity)) }
+        if c.opacity < 1 {
+            discussionBackground(view,table:table,opacity:CGFloat(c.opacity),controller:vc)
+            if let table {
+                for section in Set((table.indexPathsForVisibleRows ?? []).map(\.section)) {
+                    for element in [table.headerView(forSection:section),table.footerView(forSection:section)] {
+                        if let element { Host.instance.receive(element,"commentSection") }
+                    }
+                }
+            }
+        }
         if c[.noShift] { keepVideoPosition(whileShowing:vc) }
         if let table {
             if c.changesCommentCells {
@@ -203,30 +212,6 @@ extension Effect {
                 for section in Set((table.indexPathsForVisibleRows ?? []).map(\.section)) {
                     if let footer = table.footerView(forSection:section) { Discussion.expand(footer) }
                 }
-            }
-        }
-    }
-    private func discussionBackground(_ root: UIView,table: UITableView?,alpha: CGFloat) {
-        var surfaces: [UIView] = []
-        if let table {
-            var next: UIView? = table
-            while let surface = next, surface !== root, surface.isDescendant(of:root) {
-                surfaces.append(surface)
-                next = surface.superview
-            }
-            if let bg = table.backgroundView { surfaces.insert(bg,at:0) }
-        }
-        surfaces.append(root)
-        var painted = false
-        // Stacking multiple translucent backgrounds made the old control almost
-        // opaque. Keep exactly one backdrop and leave controls and text alone.
-        for surface in surfaces.reversed() {
-            guard let old = surface.backgroundColor, old.resolvedColor(with:surface.traitCollection).cgColor.alpha > 0 else { continue }
-            let color = painted ? UIColor.clear:old.withAlphaComponent(alpha)
-            painted = true
-            surface.backgroundColor = color
-            rollback.append { [weak surface] in
-                if surface?.backgroundColor == color { surface?.backgroundColor = old }
             }
         }
     }
@@ -260,8 +245,9 @@ extension Effect {
     func comment(_ cell:UIView,revealed: Bool = false) {
         let c = Model.shared.config
         let filtering = !c[.commentWords].isEmpty || !c[.mutedCommenters].isEmpty
-        guard c.changesCommentCells,
-              let item = obj(cell,"commentModel"), matches(item,"AWECommentModel"), !yes(item,"isVideoTitle") else { return }
+        guard c.changesCommentCells else { return }
+        if c.opacity < 1 { commentRow(cell) }
+        guard let item = obj(cell,"commentModel"), matches(item,"AWECommentModel"), !yes(item,"isVideoTitle") else { return }
         let text = filtering || c[.copyText] ? (string(item,"content") ?? ""):""
         let author = c[.commentAuthors] || !c[.mutedCommenters].isEmpty ? DisplayComment.handle(item):nil
         if !revealed && filtering && Model.shared.rules.rejectComment(text,author:author) {
@@ -269,20 +255,16 @@ extension Effect {
             coverComment(in:cell,item:item,muted:muted)
             return
         }
-        if c.opacity < 1 {
-            var surfaces = [cell]
-            if let row = cell as? UITableViewCell { surfaces.append(row.contentView) }
-            for surface in surfaces {
-                guard let old = surface.backgroundColor, old != .clear else { continue }
-                surface.backgroundColor = .clear
-                rollback.append { [weak surface] in if surface?.backgroundColor == .clear { surface?.backgroundColor = old } }
-            }
-        }
         guard !yes(item,"commentFolded") else { return }
         let hasMedia = (c[.blockMedia] || c[.saveImages]) &&
             (yes(item,"hasImage") || yes(item,"hasSticker") || (number(item,"imageCount")?.intValue ?? 0) > 0 ||
              obj(item,"stickerData") != nil || ((obj(item,"imageList") as? NSArray)?.count ?? 0) > 0 ||
              DiscussionAttachment.hasPhotoPreview(in:cell,comment:item))
+        if hasMedia, c[.saveImages] {
+            rollback.append { [weak cell] in
+                if let cell { Transfer.postWillChange(cell) }
+            }
+        }
         if hasMedia, c[.blockMedia], !c[.blockedImages].isEmpty {
             filterCommentArt(cell,item)
             later(0.65) { [weak item] effect,row in
@@ -292,7 +274,7 @@ extension Effect {
         }
         let canCopy = c[.copyText] && !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
         let canMute = c[.commentAuthors] && author != nil && (TabLayout.me == nil || string(obj(item,"author"),"userID") != TabLayout.me)
-        let commands = canCopy || canMute || (hasMedia && (c[.blockMedia] || (c[.saveImages] && yes(item,"allowDownloadPhoto"))))
+        let commands = canCopy || canMute || (hasMedia && (c[.blockMedia] || (c[.saveImages] && DiscussionAttachment.canSave(item))))
         let date = c[.commentTime] ? DisplayComment.time(item):nil
         guard commands || date != nil else { return }
         let stamp = date.map(Discussion.timeText)
@@ -357,7 +339,7 @@ extension Effect {
                 })
             }
             if hasMedia {
-                let permitted = yes(item,"allowDownloadPhoto")
+                let permitted = DiscussionAttachment.canSave(item)
                 let count = options.count
                 for picture in DiscussionAttachment.attachments(in:cell,comment:item,forMenu:true) {
                     picture.addOptions(&options,allowSave:permitted,action:make)

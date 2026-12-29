@@ -24,6 +24,8 @@ extension Effect {
         let model = obj(owner,"model")
         let post = matches(model,"AWEAwemeModel") ? model:nil
         guard post != nil || FeedSignals.supportedCard(owner) else { return }
+        toolPost = model
+        feedRoot = view
         identity = string(post,"itemID")
         let config = Model.shared.config
         let focus = config[.focusMode] && PostTools.focus
@@ -37,6 +39,7 @@ extension Effect {
         if !revealed {
             let reason = config.filtersFeed ? FeedSignals.reason(owner,post:post,views:visible):nil
             if !keepsReveal(view,reason:reason), let reason {
+                filtered = true
                 filterPost(view,reason:reason)
                 return
             }
@@ -44,7 +47,7 @@ extension Effect {
         if config[.noRefresh] || config.wantsOverlays || focus {
             applyOverlays(config.wantsOverlays || focus ? visible():[],view,focus:focus)
         }
-        guard let post, identity != nil else { return }
+        guard !awaitingCenter, let post, identity != nil else { return }
         if config.customHeader { header(view) }
         let menu = postTools(view,post:post)
         if !focus && (config[.date] || config[.region]), !yes(post,"isLive") {

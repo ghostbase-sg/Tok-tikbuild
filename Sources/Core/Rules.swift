@@ -93,7 +93,7 @@ struct Settings: Codable, Equatable {
             s = try decoder.decode(Self.self,from:JSONSerialization.data(withJSONObject:object))
         }
         guard s.schema == 1, (0.25...3).contains(s.speed),
-              (0.15...1).contains(s.opacity), (0...0.5).contains(s.myRadius),
+              (0...1).contains(s.opacity), (0...0.5).contains(s.myRadius),
               (0...0.5).contains(s.otherRadius),
               (0...3600).contains(s.minSeconds ?? 0),
               (0...3600).contains(s.maxSeconds ?? 0),
