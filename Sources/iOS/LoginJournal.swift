@@ -37,7 +37,7 @@ final class LoginJournal: ObservableObject, @unchecked Sendable {
                 let field = event.value.map { " \($0)" } ?? ""
                 return "+\(event.seconds)s \(event.code.rawValue)" + field
             }
-            return (["JerkTok 1.0.0 (5) | TikTok 48.3.0 (483034)",
+            return ([JTRelease.label + " | TikTok 48.3.0 (483034)",
                      "Relative time. Flags: 1 yes, 0 no, -1 unknown. Probes do not verify sign-in."] + lines)
                 .joined(separator:"\n") + "\n"
         }

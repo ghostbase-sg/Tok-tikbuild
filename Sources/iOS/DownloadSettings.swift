@@ -38,8 +38,46 @@ extension Model {
 
 // The menu gesture is shared by the dedicated download, playback and feed pages.
 var postMenuHint:String {
-    tr("Удерживайте стрелку загрузки или коснитесь видео двумя пальцами.",
-       "Touch and hold the download arrow or tap the video with two fingers.")
+    tr("Коснитесь видео двумя пальцами или удерживайте стрелку загрузки.",
+       "Tap the video with two fingers or hold the download arrow.")
+}
+
+/// Show the current value here, but edit it in the section that owns it.
+struct RelatedSetting: View {
+    @ObservedObject private var model = Model.shared
+    let flag: Flag
+    let title: String
+    let hint: String
+
+    init(_ flag: Flag,title: String,hint: String) {
+        self.flag = flag
+        self.title = title
+        self.hint = hint
+    }
+
+    var body: some View {
+        let value = model.config[flag] ? tr("Вкл.","On"):tr("Выкл.","Off")
+        NavigationLink {
+            PanelScreen(panel:flag.section,target:flag.rawValue)
+        } label: {
+            SettingValue {
+                VStack(alignment:.leading,spacing:4) {
+                    Text(title).foregroundColor(.primary)
+                    Text(hint).tokFont(13).foregroundColor(TokPalette.detail).lineSpacing(1)
+                }.fixedSize(horizontal:false,vertical:true).multilineTextAlignment(.leading)
+            } value: {
+                HStack(spacing:8) {
+                    Text(value).font(.subheadline).foregroundColor(TokPalette.detail).fixedSize()
+                    NextArrow()
+                }
+            }
+            .padding(.vertical,12).frame(minHeight:50).contentShape(Rectangle())
+        }
+        .buttonStyle(RowPress())
+        .accessibilityLabel(title).accessibilityValue(value).accessibilityHint(hint)
+        .accessibilityIdentifier("JerkTok.related."+flag.rawValue)
+        .indexed(flag.rawValue)
+    }
 }
 
 private struct PostButtonPreview: View {
@@ -112,9 +150,11 @@ struct DownloadSettings: View {
             }
             Card(tr("Стрелка загрузки","Download arrow")) {
                 VStack(alignment:.leading,spacing:10) {
-                    Note(tr("Нажмите на стрелку, чтобы скачать. Для меню удерживайте стрелку или коснитесь видео двумя пальцами.",
-                            "Tap the arrow to save. For more options, hold the arrow or tap the video with two fingers."))
+                    Note(tr("Нажмите, чтобы скачать видео. Удерживайте для разового выбора качества.",
+                            "Tap to save the video. Hold to choose the quality for this download."))
                     PostButtonPreview(position:draft)
+                    Note(tr("Стрелки может не быть, если автор ограничил загрузку или нет копии без водяного знака. Чтобы открыть меню без стрелки, коснитесь видео двумя пальцами.",
+                            "The arrow may be hidden if the creator restricts downloads or there’s no watermark-free copy. Tap the video with two fingers to open the menu without the arrow."))
                 }.padding(.top,12).indexed("videoButton")
                 SettingLine(.toolsOnLeft)
                 Divider()
@@ -133,6 +173,10 @@ struct DownloadSettings: View {
                 Divider()
                 SettingLine(.saveAudio,hint:tr("Добавить в меню сохранение звука в M4A.",
                                                "Add an option to save audio as M4A."))
+                Divider()
+                RelatedSetting(.voiceNotes,title:tr("Голосовые сообщения","Voice messages"),
+                               hint:tr("Кнопка сохранения в чатах настраивается в разделе «Сообщения».",
+                                       "Set up the save button for chats in Direct messages."))
             }
             Note(tr("Файлы загружаются напрямую из TikTok, если автор разрешил сохранение.",
                     "Files come directly from TikTok when the creator allows downloads."))

@@ -9,10 +9,14 @@ struct AvatarControls: View {
     var body: some View {
         let c = model.config
         Card(tr("Форма аватаров","Avatar shapes")) {
-            SettingChoices(spacing:8) {
-                face(true,mode:c.mine,radius:mineDraft ?? c.myRadius)
-                face(false,mode:c.others,radius:othersDraft ?? c.otherRadius)
-            }.padding(.top,18).padding(.bottom,14).indexed("shape")
+            VStack(alignment:.leading,spacing:10) {
+                SettingChoices(spacing:8) {
+                    face(true,mode:c.mine,radius:mineDraft ?? c.myRadius)
+                    face(false,mode:c.others,radius:othersDraft ?? c.otherRadius)
+                }
+                Note(tr("Нажмите на аватар, чтобы выбрать его форму. Вариант «\(AvatarStyle.custom.title)» откроет ползунок радиуса.",
+                        "Tap either avatar to choose its shape. Select “\(AvatarStyle.custom.title)” to show the radius slider."))
+            }.padding(.top,18).padding(.bottom,12).indexed("shape")
             if c.mine == .custom {
                 Divider()
                 ValueSlider(title:tr("Радиус моего аватара","My corner radius"),value:$model.config.myRadius,

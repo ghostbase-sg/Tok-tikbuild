@@ -4,20 +4,16 @@ struct SearchEntry: Identifiable {
     let section: Panel
     let label: BilingualLabel
     let key: String?
-    let terms: String
     let flag: Flag?
-    let group: Group?
     var id: String { section.rawValue + "/" + (key ?? "all") }
     private let title: String
     private let context: String
 
-    init(_ section:Panel,_ key:String?,_ label:BilingualLabel,_ terms:String = "",flag:Flag? = nil,group:Group? = nil) {
+    init(_ section:Panel,_ key:String?,_ label:BilingualLabel,_ terms:String = "",flag:Flag? = nil) {
         self.section = section
         self.label = label
         self.key = key
-        self.terms = terms
         self.flag = flag
-        self.group = group
         // A pinned switch can have a longer name than the original row.
         // Index both translations once, including after a language change.
         var titles = label.both
@@ -41,12 +37,15 @@ struct SearchEntry: Identifiable {
     ]
     private static let catalog: [SearchEntry] = {
         var list = [SearchEntry]()
-        let videos = "скачать видео без водяного знака водяной знак сохранить загрузить вотермарка вотермарки в одно касание удерживать стрелку mp4 no watermark watermark-free download save videos one tap touch hold"
+        let videos = "водянка водянки без водянок сохранение скачивание скачать видео без водяного знака водяной знак сохранить загрузить вотермарка вотермарки в одно касание удерживать стрелку mp4 no watermark watermark-free download save videos one tap touch hold"
         let actions = " меню видео действия ролика по на жест касание тап коснитесь два пальца двумя пальцами удержать удерживайте удержание стрелку стрелки post video actions menu two finger tap with two fingers touch long press hold the arrow"
         for panel in Panel.allCases {
             list.append(SearchEntry(panel,nil,panel.label,panel == .media ? videos:""))
             for f in panel.flags {
                 var terms = f.terms
+                if f == .saveAudio { terms += " сохранить скачать аудио звук save download audio soundtrack" }
+                if f == .links { terms += " скопировать ссылку ссылки отправить без отслеживания share links tracking" }
+                if f == .exactWords { terms += " комментарии комментариев фильтры comments comment filters" }
                 if panel == .confirm { terms += " подтверждать подтвердить спросить перед confirm ask before" }
                 if [.ads,.live,.shop,.accounts,.ai,.reposts].contains(f) {
                     terms += " пропускать скрыть скрывать блокировать hide skip block"
@@ -63,14 +62,15 @@ struct SearchEntry: Identifiable {
                 case .alwaysShow: more = "белый список исключения авторов allowlist whitelist"
                 case .words,.commentWords: more = "словарь фильтр ключевые слова phrases filter keywords"
                 case .blockedImages: more = "черный список фото стикеров sticker blacklist photos"
-                case .topTabs: more = "скрыть для вас подписки друзья hiding for you following friends"
-                case .hiddenTabs: more = "скрыть показать вернуть главная друзья профиль вкладки тап коснитесь нижней панели двумя пальцами hide show tabs profile friends tab bar two finger tap with two fingers"
-                case .tabOrder: more = "изменить порядок переместить нижние вкладки перестановка reorder dock bar"
+                case .myHandle: more = "мой аккаунт мой профиль имя никнейм my account profile handle username"
+                case .topTabs: more = "верхняя панель видимость вкладок верхние tab visibility top tabs скрыть для вас подписки друзья hiding for you following friends"
+                case .hiddenTabs: more = "видимость вкладок нижняя панель tab visibility скрыть показать вернуть главная друзья профиль вкладки тап коснитесь нижней панели двумя пальцами hide show tabs profile friends tab bar two finger tap with two fingers"
+                case .tabOrder: more = "порядок и видимость нижняя панель order and visibility bottom tabs изменить порядок переместить нижние вкладки перестановка reorder dock bar"
                 case .tags: more = "хэштег hashtags keywords"
                 case .exceptions: more = "разрешить исключения friends reposts exceptions"
                 default: more = ""
                 }
-                list.append(SearchEntry(panel,g.rawValue,g.label,more,group:g))
+                list.append(SearchEntry(panel,g.rawValue,g.label,more))
             }
         }
         func add(_ p: Panel,_ id: String,_ ru: String,_ en: String,_ more: String = "") {
@@ -78,7 +78,7 @@ struct SearchEntry: Identifiable {
         }
         add(.look,"theme","Тема","Theme","темы стиль дизайн цвет оформление классика лёд сумерки своя themes classic frost dusk presets custom accent palette")
         add(.look,"accent","Цвет акцента","Accent color","палитра свой выбрать custom rgb hex picker")
-        add(.look,"shape","Форма аватаров","Avatar shapes","мой другие аватары скругление квадрат круг печенье радиус обводка cookie circle square rounded custom avatar my others radius stories live rings")
+        add(.look,"shape","Форма аватаров","Avatar shapes","мой другие аватары свое скругление своя аватарка настраиваемый радиус собственные квадрат круг печенье радиус обводка cookie circle square rounded custom avatar my others radius stories live rings")
         add(.look,"tabScale","Размер значков","Icon size","масштаб нижние кнопки scale buttons")
         add(.look,"tabSpacing","Интервал между вкладками","Tab spacing","расстояние отступы панель gap")
         add(.look,"tabIcons","Значки вкладок","Tab icons","нижние нижних стиль иконки контур заливка sf symbols original outline solid glyphs tab bar icons")
@@ -86,7 +86,7 @@ struct SearchEntry: Identifiable {
         add(.discussion,"opacity","Прозрачность фона","Background transparency","подложка подложки комментарии непрозрачность прозрачный текст аватары стикеры comment opacity transparent background panel stickers avatars")
         add(.media,"videoQuality","Качество видео","Video quality",videos+" разрешение размер исходник без перекодирования сжатия 720p 1080p resolution original quality source without re-encoding compression")
         add(.media,"saveTo","Место сохранения","Save destination","фото файлы поделиться photos files share downloads")
-        add(.media,"videoButton","Стрелка загрузки","Download arrow","кнопка позиция положение перетащить стрелка отступ сверху высота слева справа button drag position height distance from top" + actions)
+        add(.media,"videoButton","Стрелка загрузки","Download arrow","три точки старое меню кнопка позиция положение перетащить стрелка three dots ellipsis отступ сверху высота слева справа button drag position height distance from top" + actions)
         add(.player,"speed","Скорость воспроизведения","Playback speed","ускорение замедлить 3x 3х")
         add(.player,"progressWidth","Толщина шкалы времени","Seek bar thickness","толщина полосы progress width")
         add(.prefs,"language","Язык JerkTok","JerkTok language","язык приложения настройки русский английский app language russian english auto ru en")
@@ -117,24 +117,7 @@ struct SearchEntry: Identifiable {
         }
         return values.sorted { $0.score > $1.score }.map(\.entry)
     }
-    func target(_ c: Settings) -> String? {
-        guard let key else { return nil }
-        switch section {
-        case .privacy: return c[.ghost] ? key:Flag.ghost.rawValue
-        case .feed: return group == .exceptions && !c[.reposts] ? Flag.reposts.rawValue:key
-        case .discussion: return group == .blockedImages && !c[.blockMedia] && c[.blockedImages].isEmpty ? Flag.blockMedia.rawValue:key
-        case .look:
-            let needsBar = ["tabIcons","tabScale","tabSpacing","hiddenTabs","tabOrder","glass","centered","noTitles","tabIndicator","tabHaptics"]
-            return !c[.dock] && needsBar.contains(key) ? Flag.dock.rawValue:key
-        case .player: return key == "progressWidth" && !c[.progress] ? Flag.progress.rawValue:key
-        default: return key
-        }
-    }
-    func prerequisite(_ c:Settings) -> String? {
-        guard let key, let route = target(c), route != key,
-              let parent = Flag(rawValue:route) else { return nil }
-        return tr("Сначала включите «\(parent.title)».","Turn on “\(parent.title)” first.")
-    }
+
 }
 
 struct SearchResults: View {
@@ -154,7 +137,6 @@ struct SearchResults: View {
                 LazyVStack(alignment:.leading,spacing:0) {
                     ForEach(results) { hit in
                         if hit.id != results.first?.id { Divider().padding(.leading,34) }
-                        let prerequisite = hit.prerequisite(model.config)
                         let pinned = hit.flag.map { model.config.pinned?.contains($0) == true } ?? false
                         let link = NavigationLink {
                             if hit.key == "pins" { PinSettings() }
@@ -178,13 +160,9 @@ struct SearchResults: View {
                                         Text(hit.section.title).tokFont(13).foregroundColor(TokPalette.detail)
                                             .fixedSize(horizontal:false,vertical:true)
                                     }
-                                    if let prerequisite {
-                                        Text(prerequisite).tokFont(13).foregroundColor(TokPalette.detail)
-                                            .fixedSize(horizontal:false,vertical:true)
-                                    }
                                 }
                                 Spacer(minLength:0)
-                                if prerequisite == nil, let key = hit.flag, model.config[key] {
+                                if let key = hit.flag, model.config[key] {
                                     Image(systemName:"checkmark").font(.system(size:14,weight:.bold)).foregroundColor(model.config.readableTint)
                                         .accessibilityLabel(tr("Включено","On"))
                                 }

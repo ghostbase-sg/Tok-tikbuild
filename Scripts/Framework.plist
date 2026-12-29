@@ -7,7 +7,7 @@
 <key>CFBundlePackageType</key><string>FMWK</string>
 <key>CFBundleIdentifier</key><string>sg.ghostbase.JerkTok</string>
 <key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleVersion</key><string>5.1</string>
 <key>MinimumOSVersion</key><string>15.0</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 </dict></plist>

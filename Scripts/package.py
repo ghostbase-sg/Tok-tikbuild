@@ -6,13 +6,19 @@ from copy import copy
 from hashlib import sha256
 import os
 import plistlib
+import re
 import stat
 import tempfile
 import zipfile
 
 BASE_SHA256="695f2b917804f68c358b0719e521a2a43e0168faac38cd02c9df6e213a012230"
 BASE_NAME="JerkTok-1.0.0-4-483034-unsigned.ipa"
-ARCHIVE="JerkTok-1.0.0-5-483034-unsigned.ipa"
+RELEASE=plistlib.loads(Path(__file__).with_name("Framework.plist").read_bytes())
+VERSION=RELEASE["CFBundleShortVersionString"]
+BUILD=RELEASE["CFBundleVersion"]
+if not all(re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}",value) for value in (VERSION,BUILD)):
+    raise ValueError("Invalid JerkTok release identity")
+ARCHIVE=f"JerkTok-{VERSION}-{BUILD}-483034-unsigned.ipa"
 APP="Payload/TikTok.app/"
 FRAMEWORK=APP+"Frameworks/JerkTok.framework/"
 PATCHES={FRAMEWORK+name:"JerkTok.framework/"+name for name in ("Info.plist","JerkTok")}
@@ -101,7 +107,9 @@ def archive_check(file,out,original=None,deep=False):
         for name,path in PATCHES.items():
             check(z.read(name)==(out/path).read_bytes(),"Bundled framework differs from the release")
         check(z.getinfo(FRAMEWORK+"JerkTok").external_attr >> 16 & 0o111,"Missing executable mode")
-        check(plistlib.loads(z.read(FRAMEWORK+"Info.plist"))["CFBundleVersion"]=="5","Expected Build 5")
+        metadata=plistlib.loads(z.read(FRAMEWORK+"Info.plist"))
+        check(metadata["CFBundleVersion"]==BUILD and metadata["CFBundleShortVersionString"]==VERSION,
+              "Unexpected JerkTok release")
         if original:
             check(original.namelist()==z.namelist(),"Changed member list")
             for info in infos:

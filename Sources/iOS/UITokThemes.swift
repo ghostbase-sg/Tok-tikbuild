@@ -48,8 +48,8 @@ struct ThemeControls: View {
                               withAnimation(reduced ? nil:.easeInOut(duration:0.22)) { model.config = changed }
                           }),label:{ $0?.title ?? tr("Своя","Custom") })
                     .accessibilityIdentifier("JerkTok.theme")
-                Note(tr("Тема меняет цвет акцента, фон OLED, формы аватаров и нижнюю панель.",
-                        "Themes change the accent color, OLED background, avatar shapes and tab bar."))
+                Note(tr("Тема меняет акцент, фон OLED, форму аватаров и нижнюю панель. Светлый и тёмный режимы следуют настройкам iOS.",
+                        "Themes change the accent, OLED background, avatar shapes and tab bar. Light and dark modes follow iOS."))
                     .padding(.bottom,12)
             }.indexed("theme")
             Divider()
@@ -91,8 +91,8 @@ struct ThemeControls: View {
                         "Used for switches, the active tab indicator and the seek bar."))
             }.padding(.vertical,12).indexed("accent")
             Divider()
-            SettingLine(.oled,hint:tr("В тёмной теме JerkTok, в профиле и ленте.",
-                                     "In dark mode in JerkTok, profiles and the feed."))
+            SettingLine(.oled,hint:tr("В тёмном режиме делает фон настроек, профиля и ленты чёрным.",
+                                     "Use a black background in settings, profiles and the feed in dark mode."))
         }
         .sheet(isPresented:$edit) { AccentPicker(initial:c.tint) }
     }

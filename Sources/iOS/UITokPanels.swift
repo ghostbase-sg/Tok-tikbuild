@@ -11,9 +11,12 @@ struct FeedSettings: View {
                 SettingLine(.ai,hint:tr("По отметке TikTok или автора.","Based on labels from TikTok or the creator."))
                 Divider()
                 Switches([.accounts,.reposts])
-                if model.config[.reposts] {
-                    Divider()
-                    ListLink(.exceptions)
+                Divider()
+                ListLink(.exceptions)
+                if !model.config[.reposts] {
+                    Note(tr("Укажите заранее, чьи репосты оставить. Список действует при включённом фильтре «Репосты».",
+                            "Choose whose reposts to keep. This list applies when the Reposts filter is on."))
+                        .padding(.bottom,12)
                 }
             }
             Card(tr("Мои правила","My rules")) {

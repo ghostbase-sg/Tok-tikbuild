@@ -51,9 +51,17 @@ struct Root: View {
     }
     private var heading: some ToolbarContent {
         ToolbarItem(placement:.principal) {
-            Text(page?.title ?? "JerkTok").tokFont(17,weight:680)
+            HStack(alignment:.firstTextBaseline,spacing:6) {
+                Text(page?.title ?? "JerkTok").tokFont(17,weight:680)
+                if page == nil {
+                    Text(verbatim:JTRelease.build).tokFont(13,weight:570)
+                        .monospacedDigit().foregroundColor(TokPalette.detail)
+                        .accessibilityLabel(tr("Сборка ","Build ") + JTRelease.build)
+                }
+            }
                 .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 .lineLimit(1).minimumScaleFactor(0.65)
+                .accessibilityElement(children:.combine)
                 .accessibilityAddTraits(.isHeader)
         }
     }
@@ -71,15 +79,12 @@ struct Root: View {
 }
 
 struct PanelScreen: View {
-    @ObservedObject var model = Model.shared
     let panel: Panel
     var target: String? = nil
     var match: SearchEntry? = nil
     var body: some View {
         panel.page()
-            // A search result may first expose a prerequisite. Re-evaluate the
-            // destination here when the user turns that parent switch on.
-            .environment(\.settingsTarget,match?.target(model.config) ?? target)
+            .environment(\.settingsTarget,match?.key ?? target)
             .navigationTitle(panel.title)
             .navigationBarTitleDisplayMode(.inline)
     }
@@ -98,7 +103,19 @@ private struct MainPage: View {
                     Card(tr("Быстрый доступ","Quick access")) {
                         ForEach(pinned,id:\.self) { flag in
                             if flag != pinned.first { Divider() }
-                            SettingLine(flag,symbol:"pin.fill",title:flag.quickLabel)
+                            VStack(alignment:.leading,spacing:0) {
+                                SettingLine(flag,symbol:"pin.fill",title:flag.quickLabel)
+                                if flag == .ghost && model.config[.ghost] && model.config.wantsPrivacy.isEmpty {
+                                    NavigationLink { PanelScreen(panel:.privacy) } label: {
+                                        HStack {
+                                            Text(tr("Выберите, что скрывать","Choose what to hide"))
+                                                .tokFont(14,weight:550).multilineTextAlignment(.leading)
+                                            Spacer()
+                                            NextArrow()
+                                        }.frame(minHeight:44).contentShape(Rectangle())
+                                    }.buttonStyle(RowPress())
+                                }
+                            }
                         }
                     }
                 }
@@ -106,7 +123,7 @@ private struct MainPage: View {
                 list(tr("Контент и оформление","Content and display"),[.feed,.discussion,.player,.overlays,.look])
                 list(tr("Другое","Other"),[.links,.prefs])
                 VStack(spacing:7) {
-                    Text("JerkTok 1.0.0  ·  " + tr("Сборка 5","Build 5"))
+                    Text(JTRelease.name + "  ·  " + tr("Сборка ","Build ") + JTRelease.build)
                         .tokFont(13,weight:490).monospacedDigit()
                     if model.config.pinned?.isEmpty != false {
                         Text(tr("Нажмите на булавку вверху, чтобы закрепить частые настройки.","Tap the pin at the top for quick access to your settings."))

@@ -14,16 +14,15 @@ import sys
 import tempfile
 import time
 import zipfile
+from package import BUILD, VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "build/arch-ios"
 SDK = TOOLS / "apple/iPhoneOS.sdk"
 RESOURCES = TOOLS / "apple/lib/swift"
 WORK = TOOLS / "work" / os.environ.get("JT_WORK","main")
-DIST = ROOT / "dist/Build5"
+DIST = ROOT / "dist" / ("Build"+BUILD)
 TARGET = "arm64-apple-ios15.0"
-VERSION = "1.0.0"
-BUILD = "5"
 FRAMEWORK = "JerkTok.framework/JerkTok"
 BINARY = "JerkTok.dylib"
 OUTPUTS = [BINARY, FRAMEWORK, "JerkTok.framework/Info.plist", "JerkTok.framework/Headers/JerkTok.h",
@@ -83,7 +82,12 @@ def sources():
     files = sorted((ROOT / "Sources").glob("*/*.swift"))
     require(files and len(set(f.stem for f in files)) == len(files),"Swift file names must be distinct")
     files.extend([ROOT/"Sources/iOS/Entry.m",ROOT/"Sources/iOS/JerkTok.h",ROOT/"Scripts/Framework.plist"])
-    return {f.relative_to(ROOT).as_posix():f.read_bytes() for f in files}
+    inputs={f.relative_to(ROOT).as_posix():f.read_bytes() for f in files}
+    label=inputs["Sources/Core/Release.swift"].decode()
+    for key,value in (("build",BUILD),("version",VERSION)):
+        require(f'static let {key} = "{value}"' in label,
+                "The in-app JerkTok version must match the framework and IPA name")
+    return inputs
 
 
 def digest(parts):

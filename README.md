@@ -1,8 +1,10 @@
-# JerkTok 1.0.0 · Build 5
+# JerkTok 1.0.0 · Build 5.1
 
 iOS 15+ · arm64 · TikTok 48.3.0 (483034) · RU / EN
 
 ## Начало работы
+
+В этой сборке рядом с заголовком JerkTok отображается **5.1**, справа вверху есть булавка. В разделе «Основное» сразу под Ghost Mode находятся «Загрузки». Версия самого TikTok остаётся 48.3.0 (483034). Старые пакеты с надписью «Сборка 5» могут содержать другой интерфейс.
 
 Откройте **Профиль → ☰ → Настройки и конфиденциальность → JerkTok**. Сохранение видео доступно сразу. Настройки Build 4 переносятся автоматически. Используйте поиск на главном экране или закрепите до пяти переключателей кнопкой с булавкой.
 
@@ -16,6 +18,8 @@ iOS 15+ · arm64 · TikTok 48.3.0 (483034) · RU / EN
 - **Язык и данные** содержит выбор языка, импорт, экспорт и сброс. История и блокировки чатов не переносятся через файл настроек.
 
 ## Getting started
+
+Look for **5.1** next to JerkTok in the title bar and a pin in the upper right. Downloads is directly below Ghost Mode in General. The host version stays at 48.3.0 (483034). Older packages labeled Build 5 may show a different interface.
 
 Open **Profile → ☰ → Settings and privacy → JerkTok**. Saving videos is built in. Build 4 preferences carry over. Search in either language or use the pin button to keep up to five switches on the main screen.
 
@@ -40,7 +44,7 @@ bash Scripts/linux.sh build
 bash Scripts/linux.sh release
 ```
 
-`build` updates changed objects and their dependencies in `build/arch-ios/work/main/build/out`. Use `JT_JOBS` for compiler parallelism and `JT_WORK` for an independent worker. `release` writes the standalone optimized library, framework and ZIP to `dist/Build5-library`. This keeps the last complete IPA and its matching binaries together.
+`build` updates changed objects and their dependencies in `build/arch-ios/work/main/build/out`. Use `JT_JOBS` for compiler parallelism and `JT_WORK` for an independent worker. `release` writes the standalone optimized library, framework and ZIP to `dist/Build5.1-library`. This keeps the last complete IPA and its matching binaries together.
 
 Local packaging requires the verified unsigned JerkTok Build 4 already present in `dist/Build4` or supplied as the last argument. Only the JerkTok framework executable and its Info.plist are replaced.
 
@@ -50,7 +54,7 @@ bash Scripts/linux.sh ipa
 bash Scripts/linux.sh verify
 ```
 
-`quick-ipa` packages the incremental build inside the worker. `ipa` produces the complete optimized set (IPA, dylib, framework and ZIP) in `dist/Build5`. With the base available, `verify` compares every other member against Build 4. Signing is separate.
+`quick-ipa` packages the incremental build inside the worker. `ipa` produces the complete optimized set (IPA, dylib, framework and ZIP) in `dist/Build5.1`. Its version is checked against the in-app label and the embedded framework. With the base available, `verify` compares every other member against Build 4. Signing is separate.
 
 ## macOS and verification
 

@@ -32,14 +32,14 @@ struct PlayerSettings: View {
                 SettingLine(.speedMenu,hint:c[.speedMenu] ? postMenuHint:nil)
             }
             Card(tr("Перемотка","Seeking")) {
-                SettingLine(.progress,hint:tr("Для видео с перемоткой.","On videos that allow seeking."))
-                if c[.progress] {
-                    VStack(spacing:0) {
-                        TimelinePreview(width:CGFloat(thickness ?? c.progressWidth ?? 2),tint:c.tint)
-                        ValueSlider(title:tr("Толщина шкалы","Bar thickness"),value:model.preference(\.progressWidth,2),
-                                    range:1...6,step:1,label:{ tr("\(Int($0)) пт","\(Int($0)) pt") },preview:{ thickness = $0 })
-                    }.indexed("progressWidth")
-                }
+                SettingLine(.progress,hint:c[.progress] ? tr("Для видео с перемоткой.","On videos that allow seeking."):
+                    tr("Толщину можно выбрать заранее. Шкала появится после включения на видео с перемоткой.",
+                       "Choose the thickness now. Turn this on to show the bar on videos that allow seeking."))
+                VStack(spacing:0) {
+                    TimelinePreview(width:CGFloat(thickness ?? c.progressWidth ?? 2),tint:c.tint)
+                    ValueSlider(title:tr("Толщина шкалы","Bar thickness"),value:model.preference(\.progressWidth,2),
+                                range:1...6,step:1,label:{ tr("\(Int($0)) пт","\(Int($0)) pt") },preview:{ thickness = $0 })
+                }.indexed("progressWidth")
             }
             Card(tr("Просмотр","Viewing")) {
                 SettingLine(.background,hint:tr("Продолжать слушать вне TikTok, если плеер поддерживает фоновый звук.",
@@ -97,7 +97,7 @@ private struct CommentBackdropPreview: View {
             TwilightPreview().accessibilityHidden(true)
             VStack(spacing:9) {
                 Capsule().fill(Color(white:scheme == .dark ? 0.37:0.80)).frame(width:31,height:3)
-                Text(tr("12 комментариев","12 comments")).tokFont(12,weight:650)
+                caption(tr("12 комментариев","12 comments"),weight:650)
                     .frame(maxWidth:.infinity)
                     .overlay(alignment:.trailing) {
                         Image(systemName:"xmark").font(.system(size:12,weight:.semibold))
@@ -123,6 +123,15 @@ private struct CommentBackdropPreview: View {
         .accessibilityIdentifier("JerkTok.comments.preview")
     }
 
+    // At full transparency the same line can cross both sky and mountains.
+    // Keep an opaque glyph and a small contrasting edge at every setting.
+    private func caption(_ text: String,size: CGFloat = 12,weight: Int = 560) -> some View {
+        let edge = scheme == .dark ? Color.black:Color.white
+        return Text(text).tokFont(size,weight:weight).foregroundColor(.primary)
+            .shadow(color:edge,radius:0.8)
+            .shadow(color:edge,radius:1.4)
+    }
+
     private func comment(sticker:Bool) -> some View {
         HStack(alignment:.top,spacing:9) {
             if sticker {
@@ -133,8 +142,7 @@ private struct CommentBackdropPreview: View {
                 TwilightPreview().frame(width:29,height:29).clipShape(Circle())
             }
             VStack(alignment:.leading,spacing:3) {
-                Text(sticker ? tr("Мира","Mira"):tr("Лев","Leo"))
-                    .tokFont(11,weight:620).foregroundColor(TokPalette.detail)
+                caption(sticker ? tr("Мира","Mira"):tr("Лев","Leo"),weight:650)
                 if sticker {
                     ZStack {
                         Image(systemName:"star.fill").font(.system(size:33,weight:.bold)).foregroundColor(.white)
@@ -142,15 +150,15 @@ private struct CommentBackdropPreview: View {
                         Image(systemName:"face.smiling").font(.system(size:14,weight:.bold)).foregroundColor(.black)
                     }.rotationEffect(.degrees(-11)).frame(width:43,height:38)
                 } else {
-                    Text(tr("Какой закат!","What a sunset!")).tokFont(13)
-                    Text(tr("2 ч.   Ответить","2h   Reply")).tokFont(10,weight:520).foregroundColor(TokPalette.detail)
+                    caption(tr("Какой закат!","What a sunset!"),size:13,weight:470)
+                    caption(tr("2 ч.   Ответить","2h   Reply"),size:11)
                 }
             }.fixedSize(horizontal:false,vertical:true)
             Spacer(minLength:0)
             VStack(spacing:3) {
                 Image(systemName:sticker ? "heart":"heart.fill").font(.system(size:15))
-                    .foregroundColor(sticker ? TokPalette.detail:TokPalette.coral)
-                Text(sticker ? "8":"24").font(.system(size:10,weight:.medium))
+                    .foregroundColor(sticker ? Color.primary:TokPalette.coral)
+                caption(sticker ? "8":"24",size:11)
                     .foregroundColor(TokPalette.detail)
             }.padding(.top,11)
         }
@@ -193,19 +201,24 @@ struct CommentSettings: View {
             Card(tr("Меню комментария","Comment menu")) {
                 Switches([.copyText,.commentAuthors,.blockMedia])
                 if c[.copyText] || c[.commentAuthors] || c[.blockMedia] || c[.saveImages] {
-                    Note(tr("Нажмите ••• у комментария. Удержание откроет меню TikTok.",
-                            "Tap ••• on a comment. Hold the comment for TikTok’s own menu."))
+                    Note(tr("Нажмите ••• у комментария. Если места мало, попробуйте нажать на время. Удержание открывает меню TikTok.",
+                            "Tap ••• on a comment. If space is tight, try tapping the timestamp. Hold the comment for TikTok’s own menu."))
                         .padding(.bottom,12)
                 }
+                Divider()
+                RelatedSetting(.saveImages,title:tr("Фото и стикеры из комментариев","Comment photos and stickers"),
+                               hint:tr("Сохранение включается в «Загрузках» вместе с обложками и аватарами.",
+                                       "Turn on saving in Downloads. The same switch covers photos, stickers and avatars."))
             }
             Card(tr("Фильтры","Filters")) {
                 ListLink(.commentWords)
                 Divider()
+                SettingLine(.exactWords,hint:tr("«Чай» скроет «чай», но оставит «чайник». Правило действует и в ленте.",
+                                               "“Tea” won’t match “teacher”. Applies to feed filters too."))
+                Divider()
                 ListLink(.mutedCommenters)
-                if c[.blockMedia] || !c[.blockedImages].isEmpty {
-                    Divider()
-                    ListLink(.blockedImages)
-                }
+                Divider()
+                ListLink(.blockedImages)
             }
         }.animation(reduced ? nil:.easeInOut(duration:0.2),value:c[.blockMedia])
     }

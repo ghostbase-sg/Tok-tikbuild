@@ -370,12 +370,12 @@ enum NativeChecks {
             for query in ["без водяного знака","no watermark"] {
                 let hits = SearchEntry.find(query)
                 precondition(hits.contains { $0.section == .media && $0.key == nil })
-                precondition(hits.contains { $0.section == .media && $0.target(quick) == "videoQuality" })
+                precondition(hits.contains { $0.section == .media && $0.key == "videoQuality" })
             }
             for query in ["подложка","Background transparency"] {
                 let expectedTitle = locale == .ru ? "Прозрачность фона":"Background transparency"
                 precondition(SearchEntry.find(query).contains {
-                    $0.section == .discussion && $0.target(quick) == "opacity" && $0.label.text == expectedTitle
+                    $0.section == .discussion && $0.key == "opacity" && $0.label.text == expectedTitle
                 }, "Search did not reach the comment background slider")
             }
             Model.shared.setPinned(.live,true)
@@ -391,6 +391,16 @@ enum NativeChecks {
             let shared = personal.replacingPersonalLists(with:Settings())
             precondition(shared.personalListCount == 0 && shared[.hiddenTabs] == ["shop"])
             precondition(shared.replacingPersonalLists(with:personal) == personal)
+            for (query,key) in [
+                ("порядок и видимость","tabOrder"),("tab visibility","hiddenTabs"),
+                ("своё скругление","shape"),("my account","myHandle"),
+                ("точное время сообщений","exactTime"),("скачать голосовые","voiceNotes"),
+                ("прочтение сообщений","read"),("три точки","videoButton"),
+                ("скачать аудио","saveAudio"),("без водянок","videoQuality"),
+                ("толщина шкалы","progressWidth"),("blacklist","blockedImages")
+            ] {
+                precondition(SearchEntry.find(query).contains { $0.key == key }, "Missing settings destination for " + query)
+            }
             precondition(SearchEntry.find("faceid").contains { $0.flag == .lockChats })
             precondition(SearchEntry.find("cookie").contains { $0.section == .look })
             let flags = Set(Panel.allCases.flatMap(\.flags))

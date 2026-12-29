@@ -1,8 +1,10 @@
 import SwiftUI
 
-private var profileAccessHint: String {
-    tr("Профиль скрыт. Коснитесь нижней панели двумя пальцами, чтобы открыть настройки JerkTok.",
-       "Profile is hidden. Tap the tab bar with two fingers to open JerkTok settings.")
+private func profileAccessHint(_ applied:Bool) -> String {
+    let status = applied ? tr("Вкладка «Профиль» скрыта.","The Profile tab is hidden."):
+        tr("После применения вкладка «Профиль» скроется.","Applying these changes will hide the Profile tab.")
+    return status + " " + tr("Чтобы открыть настройки JerkTok, коснитесь нижней панели двумя пальцами.",
+                              "Tap the tab bar with two fingers to open JerkTok settings.")
 }
 
 struct DockControls: View {
@@ -22,53 +24,53 @@ struct DockControls: View {
     var body: some View {
         let c = model.config
         Card(tr("Нижняя панель","Tab bar")) {
-            SettingLine(.dock)
-            if c[.dock] {
-                let hidden = TokTab.hidden(c[.hiddenTabs],among:tabs)
-                DockPreview(names:tabs,config:preview).padding(.bottom,5)
-                NavigationLink { TabEditor(header:false,source:tabs) } label: {
-                    SettingValue {
-                        Text(tr("Порядок и видимость","Order and visibility")).fixedSize(horizontal:false,vertical:true)
-                    } value: {
-                        HStack(spacing:9) {
-                            let visible = tabs.filter { !hidden.contains(TokTab.key($0)) }
-                            let count = visible.isEmpty ? tabs.count:visible.count
-                            Text("\(count) / \(tabs.count)")
-                                .font(.subheadline.monospacedDigit()).foregroundColor(TokPalette.detail)
-                                .accessibilityLabel(tr("Видно \(count) из \(tabs.count)","\(count) of \(tabs.count) visible"))
-                            NextArrow()
-                        }
-                    }.multilineTextAlignment(.leading).foregroundColor(.primary)
-                        .padding(.vertical,7).frame(minHeight:54).contentShape(Rectangle())
-                }.buttonStyle(RowPress())
-                    .indexed(target == Group.hiddenTabs.rawValue ? Group.hiddenTabs.rawValue:Group.tabOrder.rawValue)
-                if hidden.contains("profile") {
-                    Note(profileAccessHint).padding(.bottom,13)
-                }
+            SettingLine(.dock,hint:c[.dock] ? nil:
+                        tr("Изменения видны в примере. Включите, чтобы применить их в TikTok.",
+                           "Changes appear in the preview. Turn this on to apply them in TikTok."))
+            let hidden = TokTab.hidden(c[.hiddenTabs],among:tabs)
+            DockPreview(names:tabs,config:preview).padding(.bottom,5)
+            NavigationLink { TabEditor(header:false,source:tabs) } label: {
+                SettingValue {
+                    Text(tr("Порядок и видимость","Order and visibility")).fixedSize(horizontal:false,vertical:true)
+                } value: {
+                    HStack(spacing:9) {
+                        let visible = tabs.filter { !hidden.contains(TokTab.key($0)) }
+                        let count = visible.isEmpty ? tabs.count:visible.count
+                        Text("\(count) / \(tabs.count)")
+                            .font(.subheadline.monospacedDigit()).foregroundColor(TokPalette.detail)
+                            .accessibilityLabel(tr("Видно \(count) из \(tabs.count)","\(count) of \(tabs.count) visible"))
+                        NextArrow()
+                    }
+                }.multilineTextAlignment(.leading).foregroundColor(.primary)
+                    .padding(.vertical,7).frame(minHeight:54).contentShape(Rectangle())
+            }.buttonStyle(RowPress())
+                .indexed(target == Group.hiddenTabs.rawValue ? Group.hiddenTabs.rawValue:Group.tabOrder.rawValue)
+            if hidden.contains("profile") {
+                Note(profileAccessHint(c[.dock])).padding(.bottom,13)
+            }
+            Divider()
+            TabIconPicker().indexed("tabIcons")
+            Divider()
+            SettingLine(.glass,hint:glassMessage)
+            Divider()
+            Switches([.centered,.noTitles,.tabIndicator,.tabHaptics])
+            Divider()
+            ValueSlider(title:tr("Размер значков","Icon size"),value:model.preference(\.barScale,1),
+                        range:0.75...1.3,step:0.05,label:percent,preview:{ scale = $0 }).indexed("tabScale")
+            Divider()
+            ValueSlider(title:tr("Интервал между вкладками","Tab spacing"),value:model.preference(\.barSpacing,1),
+                        range:0.6...1,step:0.05,label:percent,preview:{ spacing = $0 }).indexed("tabSpacing")
+            if (c.barScale ?? 1) != 1 || (c.barSpacing ?? 1) != 1 {
                 Divider()
-                TabIconPicker().indexed("tabIcons")
-                Divider()
-                SettingLine(.glass,hint:glassMessage)
-                Divider()
-                Switches([.centered,.noTitles,.tabIndicator,.tabHaptics])
-                Divider()
-                ValueSlider(title:tr("Размер значков","Icon size"),value:model.preference(\.barScale,1),
-                            range:0.75...1.3,step:0.05,label:percent,preview:{ scale = $0 }).indexed("tabScale")
-                Divider()
-                ValueSlider(title:tr("Интервал между вкладками","Tab spacing"),value:model.preference(\.barSpacing,1),
-                            range:0.6...1,step:0.05,label:percent,preview:{ spacing = $0 }).indexed("tabSpacing")
-                if (c.barScale ?? 1) != 1 || (c.barSpacing ?? 1) != 1 {
-                    Divider()
-                    Button(tr("Сбросить размеры","Reset sizes")) {
-                        var config = model.config
-                        config.barScale = nil
-                        config.barSpacing = nil
-                        model.config = config
-                    }.frame(minHeight:48)
-                }
+                Button(tr("Сбросить размеры","Reset sizes")) {
+                    var config = model.config
+                    config.barScale = nil
+                    config.barSpacing = nil
+                    model.config = config
+                }.frame(minHeight:48)
             }
         }
-        .onAppear { if c[.dock] { discover() } }
+        .onAppear { discover() }
         .onChange(of:c[.dock]) { enabled in if enabled { discover() } }
         .animation(reduced ? nil:.easeInOut(duration:0.22),value:c[.dock])
     }
@@ -207,9 +209,13 @@ private struct TabEditor: View {
                     DockPreview(names:source,config:model.config).listRowInsets(EdgeInsets())
                 } footer: {
                     VStack(alignment:.leading,spacing:7) {
-                        Text(tr("Тяните за полоски справа, чтобы поменять порядок. Глаз скрывает и возвращает вкладку.",
+                        Text(tr("Тяните за полоски справа, чтобы поменять порядок. Нажмите на глаз, чтобы скрыть или вернуть вкладку.",
                                 "Drag to reorder. Tap the eye to hide or show a tab."))
-                        if off.contains("profile") { Text(profileAccessHint).foregroundColor(.primary) }
+                        if !model.config[.dock] {
+                            Text(tr("Чтобы применить изменения, включите «\(Flag.dock.title)» на предыдущем экране.",
+                                    "To apply your changes, turn on “\(Flag.dock.title)” on the previous screen."))
+                        }
+                        if off.contains("profile") { Text(profileAccessHint(model.config[.dock])).foregroundColor(.primary) }
                     }
                 }
             }

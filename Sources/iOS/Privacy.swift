@@ -362,8 +362,20 @@ struct PrivacyView: View {
         default: return "bubble.left"
         }
     }
+    private var modeHint: String {
+        if !model.config[.ghost] {
+            return tr("Выберите пункты заранее. Чтобы применить их, включите режим и откройте указанные разделы TikTok.",
+                      "Choose your settings below. To apply them, turn on Ghost Mode and open the listed sections in TikTok.")
+        }
+        if model.config.wantsPrivacy.isEmpty {
+            return tr("Пока ничего не выбрано. Отметьте ниже, что отключить в TikTok.",
+                      "Nothing selected yet. Choose what to turn off in TikTok below.")
+        }
+        return tr("Отключает выбранные функции, когда вы открываете их настройки в TikTok.",
+                  "Turns off your selections when you open their settings in TikTok.")
+    }
     private func hint(_ f: Flag) -> String {
-        if model.config[f] {
+        if model.config[.ghost] && model.config[f] {
             switch status.marks[f] ?? .pending {
             case .off: return tr("В последний раз переключатель был выключен","Last seen switched off")
             case .busy: return tr("Проверяем переключатель…","Checking the switch…")
@@ -402,15 +414,15 @@ struct PrivacyView: View {
         let enabled = model.config[.ghost]
         SettingsPage {
             Card {
-                SettingLine(.ghost,symbol:"eye.slash.fill",hint:tr("Отключает выбранные функции, когда вы открываете их настройки в TikTok.","Turns off your selections when you open their settings in TikTok."))
+                SettingLine(.ghost,symbol:"eye.slash.fill",hint:modeHint)
+            }
+            Card(tr("Что отключать","What to turn off")) {
+                ForEach([Flag.profiles,.posts,.active,.read],id:\.self) { f in
+                    SettingLine(f,symbol:icon(f),hint:hint(f))
+                    if f != .read { Divider() }
+                }
             }
             if enabled {
-                Card(tr("Что отключать","What to turn off")) {
-                    ForEach([Flag.profiles,.posts,.active,.read],id:\.self) { f in
-                        SettingLine(f,symbol:icon(f),hint:hint(f))
-                        if f != .read { Divider() }
-                    }
-                }
                 if !model.config.wantsPrivacy.isEmpty {
                     Card(tr("Откройте раздел TikTok","Open TikTok settings")) {
                         let requested = model.config.wantsPrivacy
