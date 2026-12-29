@@ -103,6 +103,7 @@ struct SettingsPage<Content:View>: View {
                     .padding(.horizontal,16).padding(.top,10).padding(.bottom,32)
                     .frame(maxWidth:730).frame(maxWidth:.infinity)
             }
+            .settingsScrollEdge()
             .background(CanvasColor())
             .onChange(of:search) { value in
                 // Closing a long results list must return to the search field,

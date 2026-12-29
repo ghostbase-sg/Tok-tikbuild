@@ -23,7 +23,12 @@ private func threadID(_ conversation: NSObject?) -> String? {
     return token(user,chat)
 }
 
-// A bounded cache of previously rendered plain text. Never read an IM database or a message payload.
+private func messageKeys(_ message: NSObject,_ thread: String) -> [String] {
+    [string(message,"messageID"),string(message,"serverMessageID")].compactMap { $0 }
+        .filter(isChatID).map { token(thread,$0) }
+}
+
+// Only bounded local copies of ordinary text. No chat database or transport payloads.
 actor TextCache {
     typealias Entry = MessageBook.Entry
     static let store = TextCache()
@@ -31,7 +36,7 @@ actor TextCache {
     private var dirty = false
     private var scheduled = false
     // A delayed capture or lookup started before a wipe cannot repopulate it.
-    private var generation: UInt64 = 0
+    private var revisions = MessageBook.Revisions()
     private var path: URL {
         FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
             .appendingPathComponent("JerkTok",isDirectory:true).appendingPathComponent("visible.plist")
@@ -39,7 +44,7 @@ actor TextCache {
     private func open() throws {
         if book != nil { return }
         guard FileManager.default.fileExists(atPath:path.path) else { book = MessageBook(); return }
-        book = MessageBook(try PropertyListDecoder().decode([String:Entry].self,from:Data(contentsOf:path)))
+        book = try MessageBook.decode(Data(contentsOf:path))
     }
     private func save() throws {
         guard dirty, let book else { return }
@@ -48,7 +53,7 @@ actor TextCache {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try dir.setResourceValues(values)
-        let data = try PropertyListEncoder().encode(book.rows)
+        let data = try book.encoded()
         try data.write(to:path,options:[.atomic,.completeFileProtection])
         dirty = false
     }
@@ -68,17 +73,33 @@ actor TextCache {
         if !dirty { book = nil }
     }
     func capture(_ ids: [String],thread: String,body: String,date: Date,outgoing: Bool,revision: UInt64) {
-        guard revision == generation, !Task.isCancelled, (try? open()) != nil, !Task.isCancelled else { return }
+        guard revisions.accepts(revision,thread:thread), !Task.isCancelled, (try? open()) != nil, !Task.isCancelled else { return }
         if book?.record(ids,thread:thread,body:body,date:date,outgoing:outgoing) == true || dirty { mark() }
     }
+    func receive(_ batch: [ChatDelivery.Incoming],revision: UInt64,immediate: Bool,recalls: [String:String] = [:]) {
+        guard !batch.isEmpty || !recalls.isEmpty, !Task.isCancelled, (try? open()) != nil else { return }
+        for item in batch where revisions.accepts(revision,thread:item.thread) {
+            if Task.isCancelled { break }
+            if book?.record(item.keys,thread:item.thread,body:item.text,date:item.date,outgoing:false,delivery:true) == true {
+                dirty = true
+            }
+        }
+        for (key,scope) in recalls where revisions.accepts(revision,thread:scope) {
+            if Task.isCancelled { break }
+            if book?.markRecalled(serverKey:key,thread:scope) == true { dirty = true }
+        }
+        if dirty {
+            if immediate { flush() } else { mark() }
+        }
+    }
     func recall(_ ids: [String],thread: String,revision: UInt64) -> Entry? {
-        guard revision == generation, !Task.isCancelled, (try? open()) != nil, !Task.isCancelled,
+        guard revisions.accepts(revision,thread:thread), !Task.isCancelled, (try? open()) != nil, !Task.isCancelled,
               let (row,changed) = book?.recall(ids,thread:thread) else { return nil }
         if changed || dirty { mark() }
         return row
     }
     func history(_ thread: String,selected: [String],revision: UInt64) throws -> ([Entry],Entry?) {
-        guard revision == generation else { return ([],nil) }
+        guard revisions.accepts(revision,thread:thread) else { return ([],nil) }
         try open()
         let focused = selected.isEmpty ? nil:recall(selected,thread:thread,revision:revision)
         return (book?.history(thread) ?? [],focused)
@@ -95,16 +116,26 @@ actor TextCache {
             dirty = hadChanges
             throw error
         }
-        generation &+= 1
-        await ChatLock.historyCleared(thread,revision:generation)
+        revisions.clear(thread)
+        await ChatLock.historyCleared(thread,revisions:revisions)
     }
     func erase() async throws {
-        do { try FileManager.default.removeItem(at:path) }
-        catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
-        book = nil
-        dirty = false
-        generation &+= 1
-        await ChatLock.historyCleared(nil,revision:generation)
+        try? open()
+        let original = book
+        let hadChanges = dirty
+        // Atomically replace all local copies with just a deletion timestamp.
+        // A corrupted archive can still be replaced if decoding failed.
+        if book == nil { book = MessageBook() }
+        book?.clear(at:Date())
+        dirty = true
+        do { try save() }
+        catch {
+            book = original
+            dirty = hadChanges
+            throw error
+        }
+        revisions.clear(nil)
+        await ChatLock.historyCleared(nil,revisions:revisions)
     }
 }
 
@@ -161,9 +192,14 @@ final class ChatLock: NSObject {
     }
     private static var bindings: NSMapTable<NSObject,InboxBinding>?
     private static var wasCaching = false
-    static private(set) var historyRevision: UInt64 = 0
-    static func historyCleared(_ scope: String?,revision: UInt64) {
-        historyRevision = max(historyRevision,revision)
+    private static var versions = MessageBook.Revisions()
+    static var historyRevision: UInt64 { versions.current }
+    static func accepts(_ revision: UInt64,thread: String) -> Bool {
+        versions.accepts(revision,thread:thread)
+    }
+    static func historyCleared(_ scope: String?,revisions: MessageBook.Revisions) {
+        if versions.current < revisions.current { versions = revisions }
+        ChatDelivery.cleared(scope)
         RecallButton.clear(scope)
         for case let session as ChatLock in sessions.objectEnumerator()?.allObjects ?? []
             where scope == nil || session.thread == scope { session.closeHistory() }
@@ -171,6 +207,7 @@ final class ChatLock: NSObject {
     private static var locks = Set(UserDefaults.standard.stringArray(forKey:key) ?? []) {
         didSet {
             guard oldValue != locks else { return }
+            ChatDelivery.protectionChanged(locks.symmetricDifference(oldValue))
             if locks.isEmpty { bindings = nil }
             UserDefaults.standard.set(Array(locks),forKey:key)
             // The inbox may be retained under the conversation. Rebind the
@@ -270,6 +307,7 @@ final class ChatLock: NSObject {
     static func changed() {
         if !Model.shared.config[.markRead], !InboxRead.sent.isEmpty { InboxRead.sent.removeAll() }
         let caching = Model.shared.config[.keepText]
+        ChatDelivery.enabledChanged(caching)
         if wasCaching && !caching { Task { await TextCache.store.releaseMemory() } }
         wasCaching = caching
         if !needsSession {
@@ -280,6 +318,19 @@ final class ChatLock: NSObject {
     static func markableScope(_ chat: NSObject) -> String? {
         guard let id = inboxScope(chat,preview:false), !locks.contains(id) else { return nil }
         return id
+    }
+    static func canReceive(_ scope: String) -> Bool {
+        Model.shared.config[.keepText] && !scope.isEmpty && !locks.contains(scope)
+    }
+    static func deliveryScope(_ message: NSObject) -> String? { threadID(message) }
+    static func incomingKeys(_ message: NSObject,account: String,conversation: NSObject) -> (thread:String,keys:[String])? {
+        guard let thread = threadID(message), canReceive(thread),
+              string(message,"currentUserID") == account,
+              string(message,"conversationID") == string(conversation,"conversationID"),
+              let server = number(message,"serverMessageID"), server.int64Value > 0 else { return nil }
+        if let user = string(conversation,"currentUserID"), user != account { return nil }
+        let keys = messageKeys(message,thread)
+        return keys.isEmpty ? nil:(thread,keys)
     }
     static func protectedPreview(_ chat: NSObject) -> Bool? {
         guard any else { return false }
@@ -548,7 +599,7 @@ final class ChatLock: NSObject {
             })
         }
         if c[.keepText], !thread.isEmpty {
-            actions.append(UIAction(title:tr("Показанные сообщения","Viewed messages"),image:UIImage(systemName:"clock")) { [weak self] _ in self?.showHistory() })
+            actions.append(UIAction(title:tr("История чата","Chat history"),image:UIImage(systemName:"clock")) { [weak self] _ in self?.showHistory() })
         }
         bar.accessibilityLabel = tr("Действия с чатом","Chat actions")
         bar.isHidden = actions.isEmpty || history != nil
@@ -571,7 +622,7 @@ final class ChatLock: NSObject {
                   self.owner?.viewIfLoaded?.window?.isKeyWindow == true, Model.shared.config[.keepText] else { return }
             do {
                 let (entries,focus) = try await TextCache.store.history(thread,selected:selected,revision:revision)
-                guard Self.historyRevision == revision, version == request, isCurrent,
+                guard Self.accepts(revision,thread:thread), version == request, isCurrent,
                       let owner, let host = owner.viewIfLoaded, host.window?.isKeyWindow == true,
                       !locked || unlocked, Model.shared.config[.keepText] else { return }
                 if !selected.isEmpty, focus == nil {
@@ -600,7 +651,7 @@ final class ChatLock: NSObject {
                 bar.isHidden = true
                 UIAccessibility.post(notification:.screenChanged,argument:child.view)
             } catch {
-                guard Self.historyRevision == revision, version == request, isCurrent,
+                guard Self.accepts(revision,thread:thread), version == request, isCurrent,
                       let host = owner?.viewIfLoaded, host.window?.isKeyWindow == true,
                       !locked || unlocked, Model.shared.config[.keepText] else { return }
                 Notice.show(tr("Не удалось открыть историю","Unable to open history"),in:host)
@@ -626,11 +677,6 @@ final class ChatLock: NSObject {
 }
 
 extension Effect {
-    private func localKeys(_ message: NSObject,_ thread: String) -> [String] {
-        [string(message,"messageID"),string(message,"serverMessageID")].compactMap { $0 }
-            .filter(isChatID).map { token(thread,$0) }
-    }
-
     // Both the controller and a cell's mutable model can be reused during a
     // deferred capture or a disk lookup. Recheck scope and message IDs; a
     // newly assigned server ID is fine if the original local ID is still here.
@@ -639,7 +685,7 @@ extension Effect {
               threadID(message) == thread, ChatLock.visible(thread,in:cell),
               number(message,"isDisappearingMessage")?.boolValue == false,
               number(message,"hasMessageExpiredOnServer")?.boolValue == false else { return nil }
-        let current = localKeys(message,thread)
+        let current = messageKeys(message,thread)
         return !expected.isEmpty && expected.allSatisfy(current.contains) ? current:nil
     }
 
@@ -674,11 +720,12 @@ extension Effect {
     private func captureText(_ message: NSObject,thread: String,ids: [String],date: Date,outgoing: Bool,
                              historyRevision: UInt64,retry: Bool = false) {
         later(retry ? 0.62:0.16) { [weak message] effect,item in
-            guard let message, let cell = item as? UIView, ChatLock.historyRevision == historyRevision else { return }
+            guard let message, let cell = item as? UIView, ChatLock.accepts(historyRevision,thread:thread) else { return }
             let version = effect.revision
             let capture = Task { [weak cell,weak message,weak effect] in
                 guard !Task.isCancelled, let cell, let message, let effect, effect.revision == version,
-                      ChatLock.historyRevision == historyRevision, number(message,"recalled")?.boolValue == false,
+                      ChatLock.accepts(historyRevision,thread:thread), number(message,"recalled")?.boolValue == false,
+                      ChatDelivery.ordinaryText(message),
                       !effect.isRecall(message,in:cell), yes(message,"sendFromMe") == outgoing,
                       number(message,"createTime").flatMap({ MessageTime.date($0.doubleValue) }) == date,
                       let keys = effect.boundKeys(cell,message:message,thread:thread,expected:ids) else { return }
@@ -748,14 +795,14 @@ extension Effect {
               ChatLock.visible(thread,in:cell) else { return }
         if !recalled, matches(cell,"AWEIMVoiceMessageCellView") {
             guard c[.voiceNotes] else { return }
-            let ids = localKeys(message,thread)
+            let ids = messageKeys(message,thread)
             guard !ids.isEmpty else { return }
             voiceAction(cell,thread:thread,message:message,ids:ids,outgoing:outgoing,stamp:label)
             return
         }
         guard c[.keepText] else { return }
         let historyRevision = ChatLock.historyRevision
-        let ids = localKeys(message,thread)
+        let ids = messageKeys(message,thread)
         guard !ids.isEmpty else { return }
         if recalled {
             let version = revision
@@ -764,7 +811,7 @@ extension Effect {
                       self.isRecall(message,in:cell),
                       let current = self.boundKeys(cell,message:message,thread:thread,expected:ids),
                       await TextCache.store.recall(current,thread:thread,revision:historyRevision) != nil,
-                      ChatLock.historyRevision == historyRevision, self.revision == version,
+                      ChatLock.accepts(historyRevision,thread:thread), self.revision == version,
                       let label, label.superview === cell, self.isRecall(message,in:cell),
                       self.boundKeys(cell,message:message,thread:thread,expected:current) != nil else { return }
                 let button = RecallButton(label,thread:thread)

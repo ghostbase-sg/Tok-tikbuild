@@ -62,34 +62,38 @@ struct DockView: View {
     let activate:(Int) -> Void
     @Namespace private var highlight
     var body: some View {
+        let glass = config[.glass] || TabLayout.nativeGlass
         GeometryReader { proxy in
-            let glass = config[.glass]
             let geometry = DockGeometry(available:proxy.size.width,count:items.count,config:config,reserveGlass:glass)
             let row = HStack(spacing:0) {
                 ForEach(items) { item in
-                    tab(item,step:geometry.step)
+                    tab(item,step:geometry.step,glass:glass)
                 }
             }
             if glass {
                 if #available(iOS 26,*) {
-                    row.padding(.horizontal,5).glassEffect(.regular,in:Capsule()).frame(maxWidth:.infinity)
+                    row.padding(.horizontal,DockGeometry.inset).glassEffect(.regular,in:Capsule()).frame(maxWidth:.infinity)
                 } else {
-                    row.padding(.horizontal,5).background(.ultraThinMaterial,in:Capsule())
+                    row.padding(.horizontal,DockGeometry.inset).background(.ultraThinMaterial,in:Capsule())
                         .overlay(Capsule().strokeBorder(.white.opacity(0.17),lineWidth:0.6)).frame(maxWidth:.infinity)
                 }
             } else {
                 row.frame(maxWidth:.infinity).background(.black.opacity(0.82))
             }
-        }.frame(height:57).padding(.bottom,config[.glass] ? 8:0).environment(\.colorScheme,.dark)
+        }.frame(height:57).padding(.bottom,glass ? 8:0).environment(\.colorScheme,.dark)
     }
 
-    private func tab(_ item:DockItem,step:CGFloat) -> some View {
+    private func tab(_ item:DockItem,step:CGFloat,glass:Bool) -> some View {
         let active = item.id == selected
         let scale = CGFloat(config.barScale ?? 1)
         let isCreate = TokTab.key(item.name) == "+"
         return Button { activate(item.id) } label: {
             ZStack(alignment:.top) {
-                if config[.tabIndicator] && active {
+                if glass && active {
+                    Capsule().fill(.white.opacity(0.18))
+                        .frame(width:max(0,step-4),height:51).padding(.top,3)
+                        .matchedGeometryEffect(id:"tab",in:highlight)
+                } else if config[.tabIndicator] && active {
                     Capsule().fill(config.customColor == nil ? config.tint:config.readableTint)
                         .frame(width:19,height:3).matchedGeometryEffect(id:"tab",in:highlight)
                 }
@@ -129,26 +133,13 @@ func ordered(_ items:[DockItem],_ config:Settings) -> [DockItem] {
     return TokTab.positions(visible.map(\.name),order:config[.tabOrder]).map { visible[$0] }
 }
 
-struct AppearanceView: View {
+struct AvatarSettings: View {
     var body: some View {
         SettingsPage {
-            ThemeControls()
             AvatarControls()
-            DockControls()
-            HeaderControls()
             Card(tr("Профиль","Profile")) {
                 SettingLine(.profileStats,symbol:"chart.bar",hint:tr("Добавить показатели прямо на обложки публикаций.",
                                                                    "Show available stats on post covers."))
-            }
-            Card {
-                NavigationLink { PanelScreen(panel:.overlays) } label: {
-                    HStack(spacing:12) {
-                        Image(systemName:Panel.overlays.icon).font(.system(size:17)).frame(width:22)
-                        Text(Panel.overlays.title)
-                        Spacer(minLength:2)
-                        NextArrow()
-                    }.foregroundColor(.primary).frame(minHeight:53).contentShape(Rectangle())
-                }.buttonStyle(RowPress())
             }
         }
     }

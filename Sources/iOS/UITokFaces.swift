@@ -141,11 +141,8 @@ private struct AvatarHandle: View {
             Note(tr("Ник помогает отличить ваш аватар от чужих, пока приложение не распознало профиль. Оставьте поле пустым для автоматического выбора.",
                     "The username helps identify your avatar until TikTok recognizes your profile. Leave it empty for automatic matching."))
         }
-        .navigationTitle(tr("Мой аккаунт","My account")).navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement:.confirmationAction) {
-                Button(tr("Готово","Done"),action:save).disabled(!valid)
-            }
+        .settingsHeader(tr("Мой аккаунт","My account")) {
+            Button(tr("Готово","Done"),action:save).frame(minHeight:44).disabled(!valid)
         }
     }
     private func save() {

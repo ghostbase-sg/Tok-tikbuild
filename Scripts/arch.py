@@ -251,6 +251,16 @@ def verify_zip(folder):
             require(executable==(item.filename in (BINARY,FRAMEWORK)),"Incorrect ZIP mode for "+item.filename)
 
 
+def release_checksums(folder,with_ipa):
+    # Both component manifests have already been checked against the files.
+    # Include the exact library ZIP and source stamp in one user-facing list.
+    manifest=(folder/"IPA-SHA256SUMS").read_text() if with_ipa else ""
+    manifest+=(folder/"SHA256SUMS").read_text()
+    for name in (ZIP_NAME,"Sources.sha256"):
+        manifest+=f"{checksum(folder/name)}  {name}\n"
+    return manifest
+
+
 def publish(out,src_hash,base=None):
     require(digest(sources())==src_hash,"New edits were made during compilation. Run again to publish a current build.")
     # A library-only release must never replace files beside an older IPA.
@@ -280,7 +290,8 @@ def publish(out,src_hash,base=None):
             from package import ARCHIVE, package
             package(stage,base)
             files.extend([ARCHIVE,"IPA-SHA256SUMS"])
-        files.append("Sources.sha256")
+        put(stage/"Checksums.sha256",release_checksums(stage,base is not None).encode())
+        files.extend(["Sources.sha256","Checksums.sha256"])
         # Workers share one publication lock. No compiler work holds it.
         # Leave unrelated files in the release directory alone.
         with (TOOLS/"publication.lock").open("a") as lock:
@@ -311,6 +322,7 @@ def main():
             verify_zip(DIST)
             require((DIST/"Sources.sha256").read_text().strip()==digest(sources()),"Release differs from working sources")
             verify_package(DIST,base)
+            require((DIST/"Checksums.sha256").read_text()==release_checksums(DIST,True),"Release checksum list mismatch")
         return
     out,src_hash=compile_module("build" if mode in ("build","quick-ipa") else "release")
     if mode in ("ipa","release"):

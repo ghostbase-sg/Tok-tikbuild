@@ -6,7 +6,7 @@ mkdir -p "$out"
 snapshot="$out/core-snapshot"
 mkdir -p "$snapshot"
 sources=()
-for file in Sources/Core/*.swift Tests/main.swift; do
+for file in Sources/Core/*.swift Tests/MessageDelivery.swift Tests/main.swift; do
     path="$snapshot/$(basename "$file")"
     cp "$file" "$path"
     sources+=("$path")

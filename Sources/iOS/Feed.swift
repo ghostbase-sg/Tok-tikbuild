@@ -1,25 +1,6 @@
 import UIKit
 
 extension Effect {
-    static let buttonFields = ["likes":"i18nTitleButton","comments":"commentButton","shares":"shareButton","saves":"favoriteButton"]
-    func rightButton(_ button: UIView) {
-        let c = Model.shared.config
-        guard let flag = Flag(rawValue:role), let count = Recognition.counter(for:flag) else { return }
-        let label = (obj(button,"label") as? UIView) ?? button.subviews.compactMap { $0 as? UILabel }
-            .first(where:{ Recognition.numeric($0.text ?? "") })
-        if c[flag], c[count] { hide(button); return }
-        if c[count], let label { hide(label) }
-        if c[flag] {
-            let icons = ["containerView","buttonImageView","aweImageView","dmIcon","badgeImageView"]
-                .compactMap { obj(button,$0) as? UIView }
-                .filter { $0 !== button && $0 !== label && $0.isDescendant(of:button) && label?.isDescendant(of:$0) != true }
-            for icon in icons { hide(icon) }
-            if !icons.isEmpty && button.isUserInteractionEnabled {
-                button.isUserInteractionEnabled = false
-                rollback.append { [weak button] in button?.isUserInteractionEnabled = true }
-            }
-        }
-    }
     func feed(_ owner: NSObject,_ view: UIView,revealed: Bool = false) {
         let model = obj(owner,"model")
         let post = matches(model,"AWEAwemeModel") ? model:nil
@@ -107,6 +88,44 @@ extension Effect {
             return Recognition.overlay(title)
         }
     }
+    private func avatarControls(_ view:UIView,focus:Bool) {
+        let config = Model.shared.config
+        if focus || (config[.hideAvatar] && config[.hideFollow]) { hide(view); return }
+        let follow = ["followIconView","followCompleteIconView","followAnimationView","followPromptView"]
+            .compactMap { obj(view,$0) as? UIView }.filter { $0.isDescendant(of:view) }
+        if config[.hideFollow] { for child in follow { hide(child) } }
+        if config[.hideAvatar] {
+            for key in ["userAvatarView","liveMarkView","userAvatarLinkIcon","friendLabel"] {
+                guard let child = obj(view,key) as? UIView, child.isDescendant(of:view),
+                      !follow.contains(where:{ $0.isDescendant(of:child) }) else { continue }
+                hide(child)
+            }
+        }
+    }
+
+    // Only the component's own controls are needed during mounting. Do not
+    // wait for its parent cell to be centered or enumerate an offscreen feed.
+    func initialOverlay(_ element:NSObject) {
+        func conceal(_ node:NSObject?,_ names:[String]) {
+            for name in names {
+                if let target = obj(node,name) as? UIView { hide(target) }
+            }
+        }
+        switch role {
+        case "feedAuthor": conceal(element,["authorButton","authorView"])
+        case "feedDisc": conceal(element,["musicView"])
+        case "feedSound": conceal(element,["musicInfoView"])
+        case "feedCaption":
+            if let manager = obj(element,"viewManager"), matches(manager,"AWEPlayInteractionDescriptionViewManagerV2") {
+                conceal(manager,["loadedDescriptionLabel","descriptionLabelView"])
+            }
+        case "feedAvatar":
+            if let view = obj(element,"userAvatarView") as? UIView { avatarControls(view,focus:false) }
+        case "feedPOI": conceal(element,["retagPOIView","createPOIView"])
+        default: break
+        }
+    }
+
     private func applyOverlays(_ views:[UIView],_ cell: UIView,focus: Bool) {
         let config = Model.shared.config
         if config[.noRefresh], let list = cell.ancestor(UIScrollView.self),
@@ -118,22 +137,17 @@ extension Effect {
             guard view !== cell, view.bounds.height < cell.bounds.height * 0.5 else { continue }
             if focus && matches(view,"AWEFeedVideoButton") { hide(view); continue }
             if matches(view,"AWEPlayInteractionUserAvatarView") {
-                if focus || (config[.hideAvatar] && config[.hideFollow]) { hide(view); continue }
-                let follow = ["followIconView","followCompleteIconView","followAnimationView","followPromptView"]
-                    .compactMap { obj(view,$0) as? UIView }.filter { $0.isDescendant(of:view) }
-                if config[.hideFollow] { for child in follow { hide(child) } }
-                if config[.hideAvatar] {
-                    for key in ["userAvatarView","liveMarkView","userAvatarLinkIcon","friendLabel"] {
-                        guard let child = obj(view,key) as? UIView, child.isDescendant(of:view),
-                              !follow.contains(where:{ $0.isDescendant(of:child) }) else { continue }
-                        hide(child)
-                    }
-                }
+                avatarControls(view,focus:focus)
                 continue
             }
             guard let role = overlayRole(view) else { continue }
             if focus { hide(view); continue }
-            if matches(view,"AWEFeedVideoButton") { continue }
+            if matches(view,"AWEFeedVideoButton") {
+                // A preference can be enabled after this element has mounted.
+                // Its localized accessibility title is only a fallback on that card.
+                FeedButtons.identify(view,as:role)
+                continue
+            }
             if let count = Recognition.counter(for:role) {
                 let close = view.subviews + (view.superview?.subviews ?? []).filter {
                     abs($0.center.x-view.center.x) < 22 && abs($0.frame.minY-view.frame.maxY) < 22

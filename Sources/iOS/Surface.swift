@@ -5,12 +5,26 @@ import SwiftUI
 enum TabLayout {
     static var me: String?
     static var names: [String] = []
+    static weak var discovered:UIView?
+    static var nativeGlass:Bool {
+        yes(Host.instance.tabs ?? discovered,"isLiquidGlassTabBarChromeEnabled")
+    }
+    private static var writing:Set<ObjectIdentifier> = []
+    static func isUpdating(_ item:NSObject) -> Bool { writing.contains(ObjectIdentifier(item)) }
+    static func update(_ bar:UIView,_ body:()->Void) {
+        let id = ObjectIdentifier(bar)
+        guard writing.insert(id).inserted else { return }
+        defer { writing.remove(id) }
+        body()
+    }
+    private(set) static var selectionRevision:UInt = 0
     // The settings sheet can obscure the original root. Look for an existing bar
     // without forcing off-screen controllers to load or walking every feed cell.
     static func discover() -> UIView? {
         if let current = Host.instance.tabs, current.window != nil,
            let buttons = obj(current,"buttons") as? [UIView], (2...8).contains(buttons.count) {
             names = titles(buttons)
+            discovered = current
             return current
         }
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -25,6 +39,7 @@ enum TabLayout {
             if matches(view,"TTKTabBar"), view.window === window,
                let buttons = obj(view,"buttons") as? [UIView], (2...8).contains(buttons.count) {
                 names = titles(buttons)
+                discovered = view
                 return view
             }
             if view is UIScrollView || view is UIImageView || view is UILabel ||
@@ -34,20 +49,23 @@ enum TabLayout {
         return nil
     }
     static weak var lastTapped:UIView?
+    // A native layout can temporarily remove a destination of its own.
+    // Distinguish that change from a hidden tab we are already managing.
+    static let suppressed = NSHashTable<UIView>.weakObjects()
     static var topNames: [String] = []
     private static var lastTap = 0.0
     static func tapped(_ item: NSObject) {
         let config = Model.shared.config
         guard config[.dock], let button = item as? UIView, button.displayed,
               number(button,"isEnabledClick")?.boolValue != false else { return }
-        lastTapped = button
+        selectionRevision &+= 1
+        if title(button).map(TokTab.key) != "+" { lastTapped = button }
         let now = ProcessInfo.processInfo.systemUptime
         if config[.tabHaptics], now-lastTap > 0.16 {
             lastTap = now
             UISelectionFeedbackGenerator().selectionChanged()
         }
-        if config[.tabIndicator] || (config.tabIcons ?? .original) != .original,
-           let bar = Host.instance.tabs, button.isDescendant(of:bar) {
+        if let bar = Host.instance.tabs, button.isDescendant(of:bar) {
             DispatchQueue.main.async { [weak bar] in
                 if let bar, bar.window != nil { Host.instance.receive(bar,"tabs") }
             }
@@ -69,7 +87,9 @@ enum TabLayout {
         }
         bounds(bar)
         result.combine(bar.traitCollection.userInterfaceStyle.rawValue)
-        if config[.glass] { result.combine(yes(bar,"isLiquidGlassTabBarChromeEnabled")) }
+        result.combine(yes(bar,"isLiquidGlassTabBarChromeEnabled"))
+        result.combine(yes(bar,"isScrollCompactLayout"))
+        result.combine(yes(bar,"systemGeometryHorizontallyMirrored"))
         if config[.noTitles] || !config[.hiddenTabs].isEmpty { result.combine(UIAccessibility.isVoiceOverRunning) }
         if let parent = buttons.first?.superview {
             let safe = parent.safeAreaInsets
@@ -82,6 +102,7 @@ enum TabLayout {
         for button in buttons {
             include(button)
             result.combine(button.bounds.isEmpty)
+            result.combine(button.isHidden && !suppressed.contains(button))
             result.combine(button.superview === buttons.first?.superview)
             if let content = obj(button,"contentView") {
                 include(content)
@@ -124,7 +145,7 @@ extension Effect {
                 }
             }
             if let tabs = obj(owner,"tabControl") as? UIView, tabs.isDescendant(of:root) {
-                topTabs(tabs,hidden:hidden)
+                FeedTabLayout.update(tabs)
             }
         }
         let range = CGRect(x:0,y:0,width:root.bounds.width,height:root.safeAreaInsets.top+104)
@@ -140,7 +161,7 @@ extension Effect {
                               "TTKSearchKeyboardTakoEntranceView"].contains(name) { hide(item); continue }
             let atTop = range.intersects(item.convert(item.bounds,to:root))
             if atTop && name == "TikTokFeedTabControl" {
-                if role != "header" || obj(owner,"tabControl") !== item { topTabs(item,hidden:hidden) }
+                if role != "header" || obj(owner,"tabControl") !== item { FeedTabLayout.update(item) }
                 continue
             }
             if atTop && item.bounds.height < 95 {
@@ -164,28 +185,6 @@ extension Effect {
         }
     }
 
-    private func topTabs(_ control:UIView,hidden:Set<String>) {
-        guard let items = obj(control,"itemList") as? [UIView], (1...24).contains(items.count) else { return }
-        let pairs = items.compactMap { item -> (UIView,String)? in
-            guard item.isDescendant(of:control), matches(item,"TikTokFeedTabItemControl"),
-                  let name = string(item,"title") ?? (obj(item,"titleLabel") as? UILabel)?.text,
-                  !name.isEmpty else { return nil }
-            return (item,String(name.prefix(100)))
-        }
-        if !pairs.isEmpty { TabLayout.topNames = TokTab.unique(pairs.map { $0.1 }) }
-        let c = Model.shared.config
-        let requested = Array(hidden.union(c.hiddenHeaderButtons))
-        let effective = TokTab.hidden(requested,among:pairs.map { $0.1 })
-        let remove = pairs.filter { effective.contains(TokTab.key($0.1)) }
-        guard !remove.isEmpty, remove.count < pairs.count else { return }
-        for (item,_) in remove {
-            if let indicator = obj(control,"indicatorView") as? UIView, indicator.isDescendant(of:control),
-               item.convert(item.bounds,to:control).containsHorizontally(indicator.convert(indicator.bounds,to:control).midX) {
-                hide(indicator)
-            }
-            hide(item)
-        }
-    }
     private func hideCorner(_ item:UIView) {
         var candidate = item.superview
         for _ in 0..<4 {
@@ -408,8 +407,4 @@ extension Effect {
             CATransaction.commit()
         }
     }
-}
-
-private extension CGRect {
-    func containsHorizontally(_ x:CGFloat) -> Bool { x >= minX && x <= maxX }
 }

@@ -21,6 +21,8 @@ BOOL JTLeaveChat(NSObject *controller);
 BOOL JTNextFeedCell(NSObject *controller, NSObject *cell);
 BOOL JTFilteredPlayback(NSObject *controller, BOOL play);
 BOOL JTReadInboxRow(NSObject *viewModel, NSObject *row);
+BOOL JTTabSelection(UIView *bar, UIView *button);
+void JTCloseDownloadPanel(NSObject *manager);
 void JTBackground(NSObject *receiver);
 BOOL JTPlaybackRate(NSObject *receiver, double rate);
 BOOL JTSeek(NSObject *receiver, double seconds);

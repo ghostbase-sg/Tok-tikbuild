@@ -51,9 +51,33 @@ struct DockControls: View {
             Divider()
             TabIconPicker().indexed("tabIcons")
             Divider()
-            SettingLine(.glass,hint:glassMessage)
+            if TabLayout.nativeGlass {
+                Note(tr("TikTok уже использует Liquid Glass. Активную вкладку выделяет стеклянная капсула.",
+                        "TikTok already uses Liquid Glass to highlight the selected tab."))
+                    .padding(.vertical,12).indexed(Flag.glass.rawValue)
+            } else {
+                SettingLine(.glass,hint:glassMessage)
+            }
             Divider()
-            Switches([.centered,.noTitles,.tabIndicator,.tabHaptics])
+            SettingLine(.centered,hint:tr("Собрать видимые вкладки ближе к центру экрана.",
+                                          "Bring the visible tabs closer to the center of the screen."))
+            Divider()
+            SettingLine(.noTitles)
+            Divider()
+            if !c[.glass] && !TabLayout.nativeGlass {
+                SettingLine(.tabIndicator,hint:tr("Полоска над активной вкладкой.","A line above the selected tab."))
+                Divider()
+            } else if target == Flag.tabIndicator.rawValue && TabLayout.nativeGlass {
+                Note(tr("В этой панели TikTok сам выделяет активную вкладку.",
+                        "TikTok highlights the active tab on this bar."))
+                    .padding(.vertical,10).indexed(Flag.tabIndicator.rawValue)
+            } else if target == Flag.tabIndicator.rawValue {
+                Note(tr("В Liquid Glass активную вкладку выделяет стеклянная капсула. Выключите Liquid Glass, чтобы настроить полоску.",
+                        "Liquid Glass highlights the active tab with a glass shape. Turn it off to customize the line."))
+                    .padding(.vertical,10).indexed(Flag.tabIndicator.rawValue)
+                Divider()
+            }
+            SettingLine(.tabHaptics)
             Divider()
             ValueSlider(title:tr("Размер значков","Icon size"),value:model.preference(\.barScale,1),
                         range:0.75...1.3,step:0.05,label:percent,preview:{ scale = $0 }).indexed("tabScale")
@@ -128,27 +152,95 @@ private struct DockPreview: View {
 
 struct HeaderControls: View {
     @ObservedObject var model = Model.shared
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var found:[String] = []
+    private var tabs:[String] {
+        let known = found.isEmpty ? ["following","shop","for you"]:found
+        return TokTab.unique(known).filter { !["search","live"].contains(TokTab.key($0)) }
+    }
+
     var body: some View {
-        Card(tr("Верхняя панель","Feed header")) {
-            Switches([.hideTako,.hideSearch,.hideLive])
+        let c = model.config
+        let hidden = TokTab.hidden(c[.topTabs],among:tabs)
+        let visible = tabs.filter { !hidden.contains(TokTab.key($0)) }
+        Card(tr("Вкладки в ленте","Feed tabs")) {
+            HeaderPreview(names:visible,hideSearch:c[.hideSearch],hideLive:c[.hideLive])
+                .padding(.vertical,12)
+            ForEach(tabs,id:\.self) { raw in
+                let off = hidden.contains(TokTab.key(raw))
+                let last = !off && visible.count < 2
+                Divider()
+                Button {
+                    var choices = c[.topTabs].filter { TokTab.key($0) != TokTab.key(raw) }
+                    if !off { choices.append(raw) }
+                    withAnimation(reduced ? nil:.easeInOut(duration:0.18)) { model.config[.topTabs] = choices }
+                } label: {
+                    HStack(spacing:10) {
+                        Text(TokTab.title(raw)).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+                            .foregroundColor(off ? TokPalette.detail:.primary)
+                        Spacer(minLength:0)
+                        Text(off ? tr("Скрыто","Hidden"):tr("Видно","Visible")).tokFont(14).foregroundColor(TokPalette.detail)
+                        Image(systemName:off ? "eye.slash":"eye")
+                            .font(.system(size:16,weight:.medium)).frame(width:24)
+                            .foregroundColor(off || last ? TokPalette.detail:.primary)
+                    }.padding(.vertical,6).frame(minHeight:50).contentShape(Rectangle())
+                }.buttonStyle(RowPress()).disabled(last)
+                    .accessibilityLabel(TokTab.title(raw))
+                    .accessibilityValue(off ? tr("Скрыто","Hidden"):tr("Видно","Visible"))
+                    .accessibilityHint(last ? tr("Оставьте одну вкладку","Keep one tab visible"):
+                        (off ? tr("Показать","Show"):tr("Скрыть","Hide")))
+            }
+            if visible.count == 1 {
+                Note(tr("Последняя вкладка остаётся по центру.","The remaining tab stays centered."))
+                    .padding(.bottom,10)
+            }
             Divider()
             NavigationLink {
-                TabEditor(header:true,source:TokTab.unique(TabLayout.topNames+TokTab.header))
+                TabEditor(header:true,source:TokTab.unique(tabs+TokTab.header))
             } label: {
-                SettingValue {
-                    Text(tr("Видимость вкладок","Tab visibility")).fixedSize(horizontal:false,vertical:true)
-                } value: {
-                    HStack(spacing:8) {
-                        let count = model.config[.topTabs].count
-                        if count > 0 {
-                            Text(tr("Скрыто \(count)","\(count) hidden")).font(.footnote).foregroundColor(TokPalette.detail)
+                HStack(spacing:8) {
+                    Text(tr("Другие вкладки и сброс","More tabs and reset")).multilineTextAlignment(.leading)
+                    Spacer(minLength:0)
+                    NextArrow()
+                }.frame(minHeight:52).contentShape(Rectangle()).foregroundColor(.primary)
+            }.buttonStyle(RowPress())
+        }.indexed(Group.topTabs.rawValue)
+        Card(tr("Кнопки","Buttons")) { Switches([.hideSearch,.hideLive,.hideTako]) }
+            .onAppear {
+                FeedTabLayout.refresh()
+                found = TabLayout.topNames
+            }
+    }
+}
+
+private struct HeaderPreview:View {
+    let names:[String]
+    let hideSearch:Bool
+    let hideLive:Bool
+    var body:some View {
+        let sample = Array(names.suffix(3))
+        let active = sample.first(where:{ TokTab.key($0) == "for you" }) ?? sample.last
+        ZStack {
+            HStack {
+                if !hideLive { Image(systemName:"dot.radiowaves.left.and.right") }
+                Spacer()
+                if !hideSearch { Image(systemName:"magnifyingglass") }
+            }.font(.system(size:16,weight:.semibold)).padding(.horizontal,12)
+            HStack(spacing:10) {
+                ForEach(sample,id:\.self) { name in
+                    let selected = active == name
+                    Text(TokTab.title(name)).tokFont(13,weight:selected ? 700:520)
+                        .lineLimit(1).minimumScaleFactor(0.68).foregroundColor(.white.opacity(selected ? 1:0.7))
+                        .overlay(alignment:.bottom) {
+                            if selected { Capsule().fill(.white).frame(width:21,height:2).offset(y:6) }
                         }
-                        NextArrow()
-                    }
-                }.multilineTextAlignment(.leading).padding(.vertical,7).frame(minHeight:53)
-                    .foregroundColor(.primary).contentShape(Rectangle())
-            }.buttonStyle(RowPress()).indexed(Group.topTabs.rawValue)
+                }
+            }.padding(.horizontal,40)
         }
+        .dynamicTypeSize(...DynamicTypeSize.large)
+        .frame(height:68).foregroundColor(.white)
+        .background(Color(white:0.065),in:RoundedRectangle(cornerRadius:10,style:.continuous))
+        .accessibilityHidden(true)
     }
 }
 
@@ -212,8 +304,8 @@ private struct TabEditor: View {
                         Text(tr("Тяните за полоски справа, чтобы поменять порядок. Нажмите на глаз, чтобы скрыть или вернуть вкладку.",
                                 "Drag to reorder. Tap the eye to hide or show a tab."))
                         if !model.config[.dock] {
-                            Text(tr("Чтобы применить изменения, включите «\(Flag.dock.title)» на предыдущем экране.",
-                                    "To apply your changes, turn on “\(Flag.dock.title)” on the previous screen."))
+                            Button(tr("Включить изменения в TikTok","Apply changes in TikTok")) { model.config[.dock] = true }
+                            .frame(minHeight:44).buttonStyle(.borderless)
                         }
                         if off.contains("profile") { Text(profileAccessHint(model.config[.dock])).foregroundColor(.primary) }
                     }
@@ -252,8 +344,8 @@ private struct TabEditor: View {
             }
         }.listStyle(.insetGrouped)
             .environment(\.editMode,mode)
-            .navigationTitle(header ? tr("Верхние вкладки","Feed tabs"):tr("Нижние вкладки","Bottom tabs"))
-            .navigationBarTitleDisplayMode(.inline)
+            .settingsListSurface()
+            .settingsHeader(header ? tr("Верхние вкладки","Feed tabs"):tr("Нижние вкладки","Bottom tabs"))
     }
     private func row(_ raw:String,hidden:Set<String>,lastRoute:String?,controlled:Set<String> = []) -> some View {
         let key = TokTab.key(raw)

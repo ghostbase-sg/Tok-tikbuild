@@ -312,6 +312,9 @@ enum NativeChecks {
         defer { withExtendedLifetime(rows) {} }
         await checkRow(window,source:rows)
         checkCommentBackdrop(window,source:rows)
+        await CommentLayoutChecks.run(window)
+        FeedButtonChecks.run(window)
+        TabLayoutChecks.run(window)
         // The shipping feed button should keep a full hit target across
         // size changes. Recycling the cell must leave no guides behind.
         let surface = UIView(frame:CGRect(x:0,y:0,width:390,height:844))
@@ -402,7 +405,10 @@ enum NativeChecks {
                 precondition(SearchEntry.find(query).contains { $0.key == key }, "Missing settings destination for " + query)
             }
             precondition(SearchEntry.find("faceid").contains { $0.flag == .lockChats })
-            precondition(SearchEntry.find("cookie").contains { $0.section == .look })
+            precondition(SearchEntry.find("cookie").contains { $0.section == .avatars && $0.key == "shape" })
+            precondition(SearchEntry.find("скрыть все счётчики").first?.key == "allCounts")
+            precondition(SearchEntry.find("верхние вкладки").contains { $0.section == .header && $0.key == "topTabs" })
+            precondition(SearchEntry.find("bottom tabs").contains { $0.section == .dock && $0.key == "tabOrder" })
             let flags = Set(Panel.allCases.flatMap(\.flags))
             precondition(flags == Set(Flag.allCases), "A switch cannot be found in settings")
             precondition(Set(Panel.confirm.flags).count == 8)

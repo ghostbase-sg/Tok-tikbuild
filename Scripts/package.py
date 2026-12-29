@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline update of JerkTok's own two framework files in a verified Build 4 archive."""
+"""Offline framework update and original install IDs for the verified Build 4 archive."""
 from __future__ import annotations
 from pathlib import Path, PurePosixPath
 from copy import copy
@@ -13,6 +13,12 @@ import zipfile
 
 BASE_SHA256="695f2b917804f68c358b0719e521a2a43e0168faac38cd02c9df6e213a012230"
 BASE_NAME="JerkTok-1.0.0-4-483034-unsigned.ipa"
+BASE_ID="sg.ghostbase.jerktok.parallel"
+INSTALL_ID="com.zhiliaoapp.musically"
+# Derived from the pinned base. Also verify the exact allowed changes when
+# checking a release on a machine without that archive.
+PLISTS_SHA256="637635d1a9a2e38e7805133d4dbcff1b980beba72cb245f7df611f97de2d1d4c"
+UNCHANGED_SHA256="c246f1b3dac45bb5403188579d5172df92ef3dd1aaaa8b988ee5373cafdf244f"
 RELEASE=plistlib.loads(Path(__file__).with_name("Framework.plist").read_bytes())
 VERSION=RELEASE["CFBundleShortVersionString"]
 BUILD=RELEASE["CFBundleVersion"]
@@ -39,6 +45,49 @@ def digest(f):
 def hash_file(path):
     with path.open("rb") as f:
         return digest(f)
+
+
+def install_plists(z,source_id):
+    main=APP+"Info.plist"
+    extensions=[name for name in z.namelist() if name.endswith(".appex/Info.plist")]
+    check(len(extensions)==9 and all(re.fullmatch(re.escape(APP)+r"PlugIns/[^/]+\.appex/Info\.plist",n)
+                                     for n in extensions),"Extension set changed")
+    result={}
+    h=sha256()
+    for path in [main,*extensions]:
+        data=z.read(path)
+        info=plistlib.loads(data)
+        identifier=info.get("CFBundleIdentifier")
+        if path==main:
+            check(identifier==source_id and info.get("JerkTokInstallID")==source_id,"Unexpected main install ID")
+            info["JerkTokInstallID"]=INSTALL_ID
+        else:
+            check(isinstance(identifier,str) and identifier.startswith(source_id+".") and
+                  len(identifier)>len(source_id)+1,"Unexpected extension ID")
+        # The suffix is not necessarily the extension directory's name.
+        info["CFBundleIdentifier"]=INSTALL_ID+identifier[len(source_id):]
+        fmt=plistlib.FMT_BINARY if data.startswith(b"bplist00") else plistlib.FMT_XML
+        result[path]=plistlib.dumps(info,fmt=fmt,sort_keys=False)
+        if source_id==INSTALL_ID:
+            check(data==result[path],"Unexpected install plist encoding")
+        h.update(path.encode()+b"\0"+sha256(result[path]).digest())
+    check(h.hexdigest()==PLISTS_SHA256,"Install plist differs outside the permitted ID fields")
+    return result
+
+
+def unchanged_digest(z,plists):
+    # Streaming to EOF verifies each CRC as well. Bind member names, order,
+    # modes and timestamps, including those of the twelve replaced members.
+    h=sha256()
+    for entry in z.infolist():
+        h.update(entry.filename.encode()+b"\0")
+        h.update(str((entry.external_attr,entry.date_time)).encode())
+        if entry.filename in PATCHES or entry.filename in plists:
+            continue
+        h.update(str((entry.CRC,entry.file_size,entry.compress_size,entry.compress_type)).encode())
+        with z.open(entry) as stream:
+            h.update(bytes.fromhex(digest(stream)))
+    return h.hexdigest()
 
 
 def preflight(z):
@@ -79,6 +128,8 @@ def transfer(src,dst,start,stop):
 
 def replace(z,source,target,files):
     infos=preflight(z)
+    check(files.keys()==PATCHES.keys(),"Unexpected framework replacements")
+    files={**files,**install_plists(z,BASE_ID)}
     with zipfile.ZipFile(target,"w",compression=zipfile.ZIP_DEFLATED,allowZip64=False) as out:
         out.comment=z.comment
         i=0
@@ -104,6 +155,7 @@ def replace(z,source,target,files):
 def archive_check(file,out,original=None,deep=False):
     with zipfile.ZipFile(file) as z:
         infos=preflight(z)
+        plists=install_plists(z,INSTALL_ID)
         for name,path in PATCHES.items():
             check(z.read(name)==(out/path).read_bytes(),"Bundled framework differs from the release")
         check(z.getinfo(FRAMEWORK+"JerkTok").external_attr >> 16 & 0o111,"Missing executable mode")
@@ -112,20 +164,23 @@ def archive_check(file,out,original=None,deep=False):
               "Unexpected JerkTok release")
         if original:
             check(original.namelist()==z.namelist(),"Changed member list")
+            check(plists==install_plists(original,BASE_ID),"Changed fields beyond install IDs")
             for info in infos:
                 old=original.getinfo(info.filename)
                 check((old.external_attr,old.date_time)==(info.external_attr,info.date_time),"Changed archive metadata")
                 if info.filename in PATCHES:
                     check(old.CRC!=info.CRC,"Framework file was not updated")
                     continue
+                if info.filename in plists:
+                    continue
                 check((old.CRC,old.file_size,old.compress_size,old.compress_type)==
-                      (info.CRC,info.file_size,info.compress_size,info.compress_type),"Non-framework entry differs")
+                      (info.CRC,info.file_size,info.compress_size,info.compress_type),"Unexpected archive change")
                 if deep:
                     with original.open(old) as a, z.open(info) as b:
                         check(digest(a)==digest(b),"Changed original member")
-        if deep and not original:
-            check(z.testzip() is None,"An IPA entry failed its CRC check")
-        print(f"  IPA · {len(infos)} entries · two framework replacements · 9 extensions · 49 callbacks · 55 URL queries")
+        else:
+            check(unchanged_digest(z,plists)==UNCHANGED_SHA256,"Unchanged members differ from Build 4")
+        print(f"  IPA · {len(infos)} entries · two framework replacements · {INSTALL_ID} · 9 extensions · 49 callbacks · 55 URL queries")
 
 
 def package(out,base=None):
@@ -160,7 +215,7 @@ def verify_package(out,base=None):
         check(hash_file(base)==BASE_SHA256,"Local Build 4 archive changed")
         with zipfile.ZipFile(base) as original:
             archive_check(file,out,original,deep=True)
-        print("  All non-framework files match Build 4 byte for byte")
+        print("  All files except JerkTok.framework and 10 install-ID plists match Build 4 byte for byte")
     else:
         archive_check(file,out,deep=True)
     print("  IPA SHA-256",checksum)

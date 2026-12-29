@@ -4,21 +4,27 @@ import Foundation
 /// Different renditions must never be treated as mirrors of each other.
 struct MediaSource: Equatable, Sendable {
     enum Kind: String, Sendable { case video, image, voice }
+    enum Priority { case preferred, fallback, reject }
     let mirrors: [URL]
     let kind: Kind
     let requiresAudio: Bool
-    init?(_ candidates: [String],kind: Kind,requiresAudio: Bool = false,accept: (URL) -> Bool = { _ in true }) {
+    init?(_ candidates: [String],kind: Kind,requiresAudio: Bool = false,priority: (URL) -> Priority = { _ in .preferred }) {
         var unique = Set<URL>()
-        var urls: [URL] = []
+        var urls: [URL] = [], fallback: [URL] = []
         // A post can repeat every URL in the primary array before exposing
         // the first usable origin. Bound the raw input and the attempts
         // separately so duplicates never consume a network attempt.
         for raw in candidates.prefix(100) {
             guard !raw.isEmpty, raw.utf8.count <= 8192, let url = URL(string:raw),
-                  MyPost.allowed(url), unique.insert(url).inserted, accept(url) else { continue }
-            urls.append(url)
+                  unique.insert(url).inserted, MyPost.allowed(url) else { continue }
+            switch priority(url) {
+            case .preferred: urls.append(url)
+            case .fallback: if fallback.count < 4 { fallback.append(url) }
+            case .reject: continue
+            }
             if urls.count == 4 { break }
         }
+        urls.append(contentsOf:fallback.prefix(4-urls.count))
         guard !urls.isEmpty else { return nil }
         mirrors = urls
         self.kind = kind

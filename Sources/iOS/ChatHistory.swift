@@ -47,15 +47,18 @@ struct ChatHistory: View {
         .tint(Model.shared.config.readableTint)
         .environment(\.locale,Locale(identifier:Model.shared.ru ? "ru":"en"))
         .accessibilityAction(.escape) { onClose() }
-        .confirmationDialog(tr("Стереть локальные копии этого диалога?","Clear local copies of this chat?"),
+        .confirmationDialog(tr("Очистить всю историю этого чата на устройстве?","Clear this chat’s entire history on this device?"),
                             isPresented:$confirm,titleVisibility:.visible) {
-            Button(tr("Стереть","Clear"),role:.destructive) {
+            Button(tr("Очистить всю историю чата","Clear entire chat history"),role:.destructive) {
                 Task {
                     do { try await onClear(); onClose() }
                     catch { failed = true }
                 }
             }
             Button(tr("Отмена","Cancel"),role:.cancel) {}
+        } message: {
+            Text(tr("Удалятся все сохранённые копии, включая сообщения вне выбранного фильтра. Переписка в TikTok останется.",
+                    "This removes all saved copies, including those outside the current filter. Your TikTok messages stay intact."))
         }
         .alert(tr("Не удалось очистить историю","Couldn’t clear history"),isPresented:$failed) { Button("OK") {} }
     }
@@ -144,7 +147,7 @@ struct ChatHistory: View {
             } else if indices.isEmpty {
                 Spacer()
                 Image(systemName:"bubble.left.and.bubble.right").font(.largeTitle).foregroundColor(.secondary)
-                Text(entries.isEmpty ? tr("Показанные сообщения появятся здесь","Viewed messages will appear here"):
+                Text(entries.isEmpty ? tr("Сохранённые сообщения появятся здесь","Saved messages will appear here"):
                         tr("Нет подходящих сообщений","No matching messages"))
                     .font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.center).padding()
                 Spacer()

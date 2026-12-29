@@ -148,7 +148,7 @@ enum Media {
             guard Model.shared.config[.saveImages], photos.count <= 100 else { return nil }
             return photos.count == 1 ? tr("Сохранить фото","Save photo"):tr("Сохранить всю карусель","Save full carousel")
         }
-        guard policy.clean, let video = obj(post,"video"), canOfferVideo(post,video) else { return nil }
+        guard policy.clean, !directFiles(post,permission:policy,firstOnly:true).options.isEmpty else { return nil }
         return tr("Сохранить видео без водяного знака","Save video without a watermark")
     }
     typealias Validity = @MainActor () -> Bool

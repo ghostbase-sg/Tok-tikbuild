@@ -8,7 +8,7 @@ extension Media {
         let duration: Double?
         // The CDN can redirect a clean URL to an ordinary download URL
         // without any identifying query parameter on the latter.
-        let ordinary: Set<URL>
+        let ordinary: VideoExclusions
 
         func ordered(_ size: VideoSize) -> [DirectVideo] {
             DirectVideo.ordered(options,permission:policy,size:size)
@@ -25,19 +25,7 @@ extension Media {
         }
     }
 
-    private static let renditionLists = ["bitrateModels","SDRBitrateModels","HDRBitrateModels"]
-
-    // Cheap presence check for a feed button. Sorting and URL parsing happen
-    // only on a user-initiated save or when opening the context menu.
-    static func canOfferVideo(_ post: NSObject,_ video: NSObject) -> Bool {
-        guard eligible(post,video) else { return false }
-        if obj(video,"downloadNoWatermarkURL") != nil { return true }
-        guard permitsAlternates(post,video) else { return false }
-        for field in renditionLists {
-            if let list = obj(video,field) as? NSArray, list.count > 0 { return true }
-        }
-        return obj(video,"playURL") != nil || obj(video,"h264URL") != nil
-    }
+    private static let renditionLists = ["bitrateModels","SDRBitrateModels","HDRBitrateModels","filteredVideoBSModels"]
 
     private static func eligible(_ post: NSObject,_ video: NSObject) -> Bool {
         guard matches(video,"AWEVideoModel"), !yes(post,"isAdsOrPseudoAds"), !yes(post,"isStory"),
@@ -70,25 +58,28 @@ extension Media {
     private static func singleFile(_ format: String?) -> Bool {
         guard let format, !format.isEmpty else { return true }
         let container = normal(String(format.prefix(while:{ $0 != ";" })))
-        return ["mp4",".mp4","mpeg-4","video/mp4","video_mp4","mov","video/quicktime",
-                "h264","h265","avc","hevc","bytevc1"].contains(container)
+        return ["mp4",".mp4","mpeg-4","mpeg4","video/mp4","video_mp4","video/mpeg4","mov","video/quicktime",
+                "h264","h265","avc","avc1","hevc","hvc1","hev1","bytevc1"].contains(container)
     }
 
-    private static func variant(_ entry: NSObject,excluding excluded: Set<URL>) -> DirectVideo? {
+    private static func variant(_ entry: NSObject,excluding excluded: VideoExclusions) -> DirectVideo? {
         guard matches(entry,"AWEVideoBSModel"), singleFile(string(entry,"format")) else { return nil }
         let extra = obj(entry,"videoExtra")
         guard singleFile(string(extra,"format")) else { return nil }
-        if let label = string(extra,"logoType"), !["0","none","false","no_logo"].contains(normal(label)) { return nil }
         if let media = string(extra,"mediaType"), ["audio","audio_only","video_only","dash"].contains(normal(media)) {
             return nil
         }
         // A separate audio identifier alone doesn't describe which tracks
         // this file contains. Verify the audio track on disk before export.
         // Never join tracks or substitute a different language.
-        if obj(entry,"selectedAudio") != nil || obj(entry,"selectedDubbingAudio") != nil { return nil }
+        if obj(entry,"selectedDubbingAudio") != nil { return nil }
+        if let selected = obj(entry,"selectedAudio") {
+            guard let embedded = string(entry,"audioFileID"), embedded == string(selected,"fileID") else { return nil }
+        }
         let address = obj(entry,"playAddr")
         let urls = addresses(address) + addresses(obj(entry,"playURLList"))
-        guard !urls.isEmpty else { return nil }
+        let modelHash = string(address,"fileHash")
+        guard !urls.isEmpty, !excluded.contains(fileHash:modelHash,fileID:string(extra,"fileID")) else { return nil }
         let rate = positive(entry,"bitrateV2")
         let bytes = positive(entry,"fileSize")
         let w = positive(entry,"width"), h = positive(entry,"height")
@@ -96,35 +87,64 @@ extension Media {
             width:w > 0 && h > 0 ? w:positive(address,"imageWidth"),
             height:w > 0 && h > 0 ? h:positive(address,"imageHeight"),
             bitrate:rate > 0 ? rate:positive(entry,"bitrate"),bytes:bytes > 0 ? bytes:fileSize(address),
-            requiresAudio:true,excluding:excluded)
+            requiresAudio:true,excluding:excluded,
+            fileHash:VideoExclusions.digest(string(entry,"fileHash")) ?? modelHash,
+            fileID:string(entry,"fileID") ?? string(extra,"fileID"),logoType:string(extra,"logoType"))
     }
 
-    static func directFiles(_ post: NSObject,permission policy: PostPermission) -> Files {
-        let empty = Files(options:[],policy:policy,duration:nil,ordinary:[])
+    // Collect marked entries before testing any playable model. The same
+    // file can show up under playURL, h264URL or an earlier bitrate entry.
+    private static func renditions(_ video: NSObject,excluding ordinary: inout VideoExclusions) -> [NSObject] {
+        var seen = Set<ObjectIdentifier>()
+        var entries: [NSObject] = []
+        for key in renditionLists {
+            guard let values = obj(video,key) as? NSArray else { continue }
+            for case let entry as NSObject in values.prefix(32) {
+                guard seen.insert(ObjectIdentifier(entry)).inserted, matches(entry,"AWEVideoBSModel") else { continue }
+                let extra = obj(entry,"videoExtra")
+                if DirectVideo.logo(string(extra,"logoType")) == .ordinary {
+                    let address = obj(entry,"playAddr")
+                    ordinary.record(addresses(address),fileHash:string(address,"fileHash"),fileID:string(extra,"fileID"))
+                    ordinary.record(addresses(obj(entry,"playURLList")),fileHash:string(entry,"fileHash"),fileID:string(entry,"fileID"))
+                } else { entries.append(entry) }
+            }
+        }
+        return entries
+    }
+
+    // The arrow uses this same resolver, stopping at the first viable
+    // rendition without sorting the menu or making a network request.
+    static func directFiles(_ post: NSObject,permission policy: PostPermission,firstOnly: Bool = false) -> Files {
+        let empty = Files(options:[],policy:policy,duration:nil,ordinary:.init())
         guard policy.clean, let video = obj(post,"video"), eligible(post,video) else { return empty }
         let seconds = number(video,"durationS")?.doubleValue
         let duration = seconds.flatMap { $0.isFinite && $0 > 0 ? $0:nil }
-        let down = addresses(obj(video,"downloadURL")) + addresses(obj(video,"h264DownloadURL"))
-        let ordinary = Set(down.compactMap { $0.utf8.count <= 8192 ? URL(string:$0):nil })
+        var ordinary = VideoExclusions()
+        for field in ["downloadURL","h264DownloadURL"] {
+            guard let model = obj(video,field) else { continue }
+            ordinary.record(addresses(model),fileHash:string(model,"fileHash"))
+        }
+        let alternatives = permitsAlternates(post,video)
+        let entries = alternatives ? renditions(video,excluding:&ordinary):[]
         var options: [DirectVideo] = []
         let explicit = obj(video,"downloadNoWatermarkURL")
         if let file = DirectVideo(addresses(explicit),origin:.dedicated,width:positive(explicit,"imageWidth"),
-                                  height:positive(explicit,"imageHeight"),bytes:fileSize(explicit),excluding:ordinary) {
+                                  height:positive(explicit,"imageHeight"),bytes:fileSize(explicit),excluding:ordinary,
+                                  fileHash:string(explicit,"fileHash")) {
             options.append(file)
         }
         let official = Files(options:options,policy:policy,duration:duration,ordinary:ordinary)
         // The extra choices are only complete public files of this same
         // permitted video, never a stream, preview, story or private message.
-        guard permitsAlternates(post,video) else { return official }
-        var seen = Set<ObjectIdentifier>()
-        for key in renditionLists {
-            guard let values = obj(video,key) as? NSArray else { continue }
-            for case let entry as NSObject in values.prefix(20) {
-                guard seen.insert(ObjectIdentifier(entry)).inserted, seen.count <= 32 else { continue }
-                if let file = variant(entry,excluding:ordinary) { options.append(file) }
+        guard alternatives, !firstOnly || options.isEmpty else { return official }
+        for entry in entries {
+            if let file = variant(entry,excluding:ordinary) {
+                options.append(file)
+                if firstOnly { return Files(options:options,policy:policy,duration:duration,ordinary:ordinary) }
             }
         }
-        for (key,origin) in [("playURL",DirectVideo.Origin.primary),("h264URL",.h264)] {
+        for (key,origin) in [("playURL",DirectVideo.Origin.primary),("h264URL",.h264),
+                             ("playURL3DFallback",.fallback),("playLowBitURL",.fallback)] {
             guard let address = obj(video,key) else { continue }
             var width = positive(address,"imageWidth"), height = positive(address,"imageHeight")
             if origin == .primary {
@@ -135,15 +155,18 @@ extension Media {
                 }
             }
             if let item = DirectVideo(addresses(address),origin:origin,width:width,height:height,
-                                      bytes:fileSize(address),requiresAudio:true,excluding:ordinary) {
+                                      bytes:fileSize(address),requiresAudio:true,excluding:ordinary,
+                                      fileHash:string(address,"fileHash")) {
                 options.append(item)
+                if firstOnly { break }
             }
         }
         return Files(options:options,policy:policy,duration:duration,ordinary:ordinary)
     }
 
     static func saveDirect(_ post: NSObject,in view: UIView,size: VideoSize,stillCurrent: @escaping Validity) {
-        guard stillCurrent(), let video = obj(post,"video") else { return }
+        guard stillCurrent() else { return }
+        guard let video = obj(post,"video") else { Notice.show(noClean,in:view); return }
         let allowed = permission(post)
         guard allowed.clean else { Notice.show(noClean,in:view); return }
         let files = directFiles(post,permission:allowed)

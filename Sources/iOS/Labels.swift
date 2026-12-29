@@ -141,7 +141,7 @@ extension Tint {
 }
 
 enum Panel: String, CaseIterable {
-    case privacy, inbox, feed, confirm, media, player, discussion, look, overlays, links, prefs
+    case media, player, discussion, feed, links, overlays, header, dock, avatars, look, privacy, inbox, confirm, prefs
     var icon: String {
         switch self {
         case .privacy: return "eye.slash"
@@ -152,6 +152,9 @@ enum Panel: String, CaseIterable {
         case .player: return "play.rectangle"
         case .discussion: return "text.bubble"
         case .look: return "paintbrush"
+        case .header: return "rectangle.topthird.inset.filled"
+        case .dock: return "rectangle.bottomthird.inset.filled"
+        case .avatars: return "person.crop.circle"
         case .overlays: return "square.on.square"
         case .links: return "link"
         case .prefs: return "gearshape"
@@ -170,8 +173,11 @@ extension Panel {
         case .media: return BilingualLabel("Загрузки","Downloads")
         case .player: return BilingualLabel("Воспроизведение","Playback")
         case .discussion: return BilingualLabel("Комментарии","Comments")
-        case .look: return BilingualLabel("Оформление","Appearance")
-        case .overlays: return BilingualLabel("Элементы на видео","Video overlays")
+        case .look: return BilingualLabel("Темы и цвет","Themes and colors")
+        case .header: return BilingualLabel("Верхняя панель","Feed header")
+        case .dock: return BilingualLabel("Нижняя панель","Tab bar")
+        case .avatars: return BilingualLabel("Аватары и профиль","Avatars and profile")
+        case .overlays: return BilingualLabel("Кнопки и счётчики","Buttons and counts")
         case .links: return BilingualLabel("Публикации и ссылки","Posts and links")
         case .prefs: return BilingualLabel("Язык и данные","Language and data")
         }
@@ -188,7 +194,10 @@ extension Panel {
         case .player: return [.progress,.remember,.background,.pip,.stopStories,.speedMenu]
         case .media: return [.toolsOnLeft,.saveImages,.saveAudio]
         case .discussion: return [.copyText,.searchComments,.blockMedia,.expand,.noShift,.commentAuthors,.commentTime]
-        case .look: return [.dock,.glass,.centered,.noTitles,.tabIndicator,.tabHaptics,.oled,.hideTako,.hideSearch,.hideLive,.profileStats]
+        case .header: return [.hideTako,.hideSearch,.hideLive]
+        case .dock: return [.dock,.glass,.centered,.noTitles,.tabIndicator,.tabHaptics]
+        case .avatars: return [.profileStats]
+        case .look: return [.oled]
         case .overlays: return [.focusMode,.likes,.comments,.saves,.shares,.author,.description,.music,.likeCount,.commentCount,.saveCount,.shareCount,.hideDisc,.hideFollow,.hideAvatar,.hideRepost,.hideLocation]
         case .links: return [.links,.date,.region,.copyCaption]
         case .prefs: return []
@@ -198,13 +207,18 @@ extension Panel {
         switch self {
         case .feed: return [.words,.tags,.authors,.alwaysShow,.exceptions]
         case .discussion: return [.commentWords,.blockedImages,.mutedCommenters]
-        case .look: return [.topTabs,.hiddenTabs,.tabOrder,.myHandle]
+        case .header: return [.topTabs]
+        case .dock: return [.hiddenTabs,.tabOrder]
+        case .avatars: return [.myHandle]
         default: return []
         }
     }
     @MainActor @ViewBuilder func page() -> some View {
         switch self {
-        case .look: AppearanceView()
+        case .look: SettingsPage { ThemeControls() }
+        case .avatars: AvatarSettings()
+        case .header: SettingsPage { HeaderControls() }
+        case .dock: SettingsPage { DockControls() }
         case .prefs: DataSettings()
         case .privacy: PrivacyView()
         case .media: DownloadSettings()
@@ -286,7 +300,7 @@ extension Flag {
         case .toolsOnLeft: return "стрелка скачать расположение слева справа на видео video download button position left right"
         case .saveImages: return "карусель стикеры фотография сохранить скачать аватарки изображения комментариев carousel photos sticker profile picture comments save download"
         case .saveAudio: return "извлечь звук m4a аудио музыка audio track sound"
-        case .keepText: return "анти удаление удалённые сообщения история чата локальные копии переписка отозванные anti-delete antidelete deleted recalled unsent unsend message history local copies"
+        case .keepText: return "анти удаление удалённые сообщения история чата непрочитанные входящие локальные копии переписка отозванные anti-delete antidelete deleted unread inbox recalled unsent unsend message history local copies"
         case .exactTime: return "точное время каждого сообщения часы минуты секунды переписка exact time message timestamps seconds"
         case .lockChats: return "блокировка пароль заблокировать защитить диалог переписка фейс айди faceid lock protect private chat conversation"
         case .markRead: return "прочитать всё непрочитанные отметить все диалоги прочитанными входящие mark all conversations as read unread inbox"
@@ -295,7 +309,7 @@ extension Flag {
         case .background: return "фоновый звук в фоне при блокировке слушать background music audio"
         case .speedMenu,.remember: return "скорость видео проигрывания playback speed rate ускорение замедление"
         case .progress: return "прогресс бар таймлайн полоса перемотка всегда timeline progress bar seek"
-        case .likeCount,.commentCount,.saveCount,.shareCount: return "скрыть счетчик цифры показать число скрытие hide numbers counts"
+        case .likeCount,.commentCount,.saveCount,.shareCount: return "скрыть счётчик счётчики вернуть убрать включить цифры показать число скрытие hide numbers counts counter show restore"
         case .likes,.comments,.saves,.shares: return "скрыть боковые кнопки значок с видео hide icon button"
         case .author,.description,.music,.hideDisc,.hideFollow,.hideAvatar,.hideRepost,.hideLocation: return "скрыть с видео оверлей убрать выключить показ hide video overlay"
         case .profileStats: return "профиль статистика просмотры лайки сохранения обложки публикаций stats profile covers"
@@ -335,7 +349,7 @@ extension Flag {
         case .focusMode: return "режим погружения чистый просмотр чистая лента clear screen focus mode"
         case .oled: return "amoled черная тёмная тема dark black"
         case .glass: return "стекло прозрачная панель liquid glass"
-        case .dock: return "панель табы иконки вкладки bottom navigation tabs"
+        case .dock: return "панель табы иконки вкладки настройка видимость снизу bottom navigation tabs bar dock"
         case .hideTako: return "ассистент бот помощник ai assistant"
         default: return rawValue
         }

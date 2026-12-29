@@ -19,62 +19,23 @@ struct Root: View {
     }
     var body: some View {
         NavigationView {
-            if #available(iOS 26,*) {
-                screen.toolbar {
-                    leading.sharedBackgroundVisibility(.hidden)
-                    heading
-                    trailing.sharedBackgroundVisibility(.hidden)
+            SwiftUI.Group {
+                if let page { page.page() } else { MainPage(query:$query,searching:$searching) }
+            }
+            .settingsHeader(page?.title ?? "JerkTok",version:page == nil,back:back,
+                            backTitle:inSearch ? tr("Закрыть поиск","Close search"):nil) {
+                if page == nil && !inSearch {
+                    NavigationLink { PinSettings() } label: {
+                        Image(systemName:model.config.pinned?.isEmpty == false ? "pin.fill":"pin")
+                            .font(.system(size:18,weight:.regular)).foregroundColor(.primary)
+                            .frame(width:44,height:44,alignment:.trailing).contentShape(Rectangle())
+                    }.buttonStyle(RowPress()).accessibilityLabel(tr("Быстрый доступ","Quick access"))
                 }
-            } else {
-                screen.toolbar { leading; heading; trailing }
             }
         }
         .navigationViewStyle(.stack)
         .environment(\.locale,Locale(identifier:model.ru ? "ru":"en"))
         .tint(model.config.readableTint)
-    }
-    private var screen: some View {
-        SwiftUI.Group {
-            if let page { page.page() } else { MainPage(query:$query,searching:$searching) }
-        }
-        .navigationTitle(page?.title ?? "JerkTok")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-    private var leading: some ToolbarContent {
-        ToolbarItem(placement:.navigationBarLeading) {
-            Button(action:back) {
-                Image(systemName:"chevron.left").font(.system(size:19,weight:.medium))
-                    .foregroundColor(.primary).frame(width:44,height:44,alignment:.leading)
-                    .contentShape(Rectangle())
-            }.accessibilityLabel(inSearch ? tr("Закрыть поиск","Close search"):tr("Назад","Back"))
-        }
-    }
-    private var heading: some ToolbarContent {
-        ToolbarItem(placement:.principal) {
-            HStack(alignment:.firstTextBaseline,spacing:6) {
-                Text(page?.title ?? "JerkTok").tokFont(17,weight:680)
-                if page == nil {
-                    Text(verbatim:JTRelease.build).tokFont(13,weight:570)
-                        .monospacedDigit().foregroundColor(TokPalette.detail)
-                        .accessibilityLabel(tr("Сборка ","Build ") + JTRelease.build)
-                }
-            }
-                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-                .lineLimit(1).minimumScaleFactor(0.65)
-                .accessibilityElement(children:.combine)
-                .accessibilityAddTraits(.isHeader)
-        }
-    }
-    private var trailing: some ToolbarContent {
-        ToolbarItem(placement:.navigationBarTrailing) {
-            if page == nil && !inSearch {
-                NavigationLink { PinSettings() } label: {
-                    Image(systemName:model.config.pinned?.isEmpty == false ? "pin.fill":"pin")
-                        .font(.system(size:18,weight:.regular)).foregroundColor(.primary)
-                        .frame(width:44,height:44,alignment:.trailing).contentShape(Rectangle())
-                }.accessibilityLabel(tr("Быстрый доступ","Quick access"))
-            }
-        }
     }
 }
 
@@ -85,8 +46,7 @@ struct PanelScreen: View {
     var body: some View {
         panel.page()
             .environment(\.settingsTarget,match?.key ?? target)
-            .navigationTitle(panel.title)
-            .navigationBarTitleDisplayMode(.inline)
+            .settingsHeader(panel.title)
     }
 }
 
@@ -105,10 +65,11 @@ private struct MainPage: View {
                             if flag != pinned.first { Divider() }
                             VStack(alignment:.leading,spacing:0) {
                                 SettingLine(flag,symbol:"pin.fill",title:flag.quickLabel)
-                                if flag == .ghost && model.config[.ghost] && model.config.wantsPrivacy.isEmpty {
+                                if flag == .ghost && model.config[.ghost] {
                                     NavigationLink { PanelScreen(panel:.privacy) } label: {
                                         HStack {
-                                            Text(tr("Выберите, что скрывать","Choose what to hide"))
+                                            Text(model.config.wantsPrivacy.isEmpty ? tr("Что скрывать","Choose what to hide"):
+                                                 tr("Применить в TikTok","Apply in TikTok"))
                                                 .tokFont(14,weight:550).multilineTextAlignment(.leading)
                                             Spacer()
                                             NextArrow()
@@ -119,9 +80,10 @@ private struct MainPage: View {
                         }
                     }
                 }
-                list(tr("Основное","General"),[.privacy,.media,.inbox,.confirm])
-                list(tr("Контент и оформление","Content and display"),[.feed,.discussion,.player,.overlays,.look])
-                list(tr("Другое","Other"),[.links,.prefs])
+                list(tr("Видео и лента","Videos and feed"),[.media,.player,.discussion,.feed,.links])
+                list(tr("Оформление","Appearance"),[.overlays,.header,.dock,.avatars,.look])
+                list(tr("Приватность и общение","Privacy and chats"),[.privacy,.inbox,.confirm])
+                list(tr("Настройки JerkTok","JerkTok settings"),[.prefs])
                 VStack(spacing:7) {
                     Text(JTRelease.name + "  ·  " + tr("Сборка ","Build ") + JTRelease.build)
                         .tokFont(13,weight:490).monospacedDigit()
@@ -174,7 +136,12 @@ private struct MainPage: View {
             let count = panel.flags.filter { c[$0] }.count
             return count > 0 ? tr("\(count) из \(panel.flags.count)","\(count) of \(panel.flags.count)"):nil
         case .inbox: return c[.keepText] ? Flag.keepText.title:nil
-        case .look: return c[.dock] && c[.glass] ? "Liquid Glass":(c[.oled] ? "OLED":nil)
+        case .dock: return c[.dock] ? (c[.glass] ? "Liquid Glass":tr("Своя","Custom")):nil
+        case .look: return c[.oled] ? "OLED":nil
+        case .header: return c[.topTabs].isEmpty ? nil:tr("Скрыто \(c[.topTabs].count)","\(c[.topTabs].count) hidden")
+        case .overlays:
+            let count = panel.flags.filter { $0 != .focusMode && c[$0] }.count
+            return count > 0 ? tr("Скрыто \(count)","\(count) hidden"):nil
         case .discussion:
             guard c.opacity < 1 else { return nil }
             let percent = Int(((1-c.opacity)*100).rounded())

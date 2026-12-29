@@ -72,6 +72,7 @@ struct EditList: View {
     @ObservedObject var model = Model.shared
     let group: Group
     @State private var entry = ""
+    @State private var editing:EditMode = .inactive
     @State private var filter = ""
     @State private var clear = false
     @State private var pendingRemoval = [String]()
@@ -194,19 +195,27 @@ struct EditList: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle(group.title).navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement:.navigationBarTrailing) {
-                if history.last?.after == values {
-                    Button(action:undo) {
-                        Image(systemName:"arrow.uturn.backward").frame(minWidth:44,minHeight:44)
-                    }
-                    .accessibilityLabel(tr("Отменить удаление","Undo deletion"))
-                    .accessibilityIdentifier("JerkTok.filter.undo")
+        .settingsListSurface()
+        .environment(\.editMode,$editing)
+        .settingsHeader(group.title) {
+            if history.last?.after == values {
+                Button(action:undo) {
+                    Image(systemName:"arrow.uturn.backward").frame(minWidth:44,minHeight:44)
                 }
+                .accessibilityLabel(tr("Отменить удаление","Undo deletion"))
+                .accessibilityIdentifier("JerkTok.filter.undo")
             }
-            ToolbarItem(placement:.primaryAction) { EditButton() }
+            if !values.isEmpty {
+                Button {
+                    withAnimation { editing = editing.isEditing ? .inactive:.active }
+                } label: {
+                    Image(systemName:editing.isEditing ? "checkmark":"pencil")
+                        .font(.system(size:18,weight:.medium))
+                        .frame(width:44,height:44,alignment:.trailing).contentShape(Rectangle())
+                }.accessibilityLabel(editing.isEditing ? tr("Готово","Done"):tr("Изменить","Edit"))
+            }
         }
+        .onChange(of:values.isEmpty) { if $0 { editing = .inactive } }
         .confirmationDialog(searching ? tr("Удалить только найденные записи?","Remove only the matching entries?"):
                                 tr("Очистить список?","Clear this list?"),isPresented:$clear,titleVisibility:.visible) {
             Button(tr("Удалить (\(pendingRemoval.count))","Remove (\(pendingRemoval.count))"),role:.destructive) {
@@ -334,7 +343,9 @@ struct DataSettings: View {
                 : tr("В файл входят настройки и оформление. История и блокировки чатов остаются на устройстве.",
                      "Exports include preferences and appearance. Chat history and locks stay on this device."))
             Card {
-                NavigationLink { Installation() } label: {
+                NavigationLink {
+                    Installation().settingsListSurface().settingsHeader(tr("Установка и вход","Installation and sign-in"))
+                } label: {
                     HStack(spacing:12) {
                         Text(tr("Установка и вход","Installation and sign-in")).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                         Spacer()

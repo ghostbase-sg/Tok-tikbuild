@@ -164,16 +164,12 @@ private struct AccentPicker: View {
                     Note(tr("Введите шесть символов от 0 до 9 и от A до F.","Enter six characters from 0–9 and A–F."))
                 }
             }
-            .navigationTitle(tr("Свой цвет","Custom color")).navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button(tr("Отмена","Cancel")) { dismiss() } }
-                ToolbarItem(placement:.confirmationAction) {
-                    Button(tr("Готово","Done")) {
-                        guard let chosen else { return }
-                        Model.shared.config.customColor = chosen
-                        if Model.shared.config.customColor == chosen { dismiss() }
-                    }.disabled(chosen == nil)
-                }
+            .settingsHeader(tr("Свой цвет","Custom color"),back:{ dismiss() },backTitle:tr("Отмена","Cancel")) {
+                Button(tr("Готово","Done")) {
+                    guard let chosen else { return }
+                    Model.shared.config.customColor = chosen
+                    if Model.shared.config.customColor == chosen { dismiss() }
+                }.frame(minHeight:44).disabled(chosen == nil)
             }
         }.navigationViewStyle(.stack).tint(preview.readableTint)
     }

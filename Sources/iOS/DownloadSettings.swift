@@ -136,6 +136,9 @@ struct DownloadSettings: View {
         let c = model.config
         SettingsPage {
             Card(tr("Видео без водяного знака","Watermark-free videos")) {
+                Note(tr("Нажмите «Поделиться» → «Сохранить видео» или удерживайте ролик и выберите сохранение. Если доступна только обычная копия TikTok, приложение спросит перед загрузкой.",
+                        "Tap Share → Save video, or hold the video and choose Save. If only TikTok’s standard copy is available, you’ll be asked before downloading it."))
+                    .padding(.top,12)
                 VStack(alignment:.leading,spacing:0) {
                     ChoiceRow(title:tr("Качество видео","Video quality"),values:VideoSize.allCases,
                               selection:model.preference(\.videoSize,.source),label:{ $0.title })

@@ -42,7 +42,8 @@ xcrun --sdk iphonesimulator clang -isysroot "$sdk" -target "$target" -fobjc-arc 
 xcrun --sdk iphonesimulator swiftc -swift-version 5 -whole-module-optimization -Onone -parse-as-library -sdk "$sdk" -target "$target" \
   -module-name JerkTok -Xcc -DJT_SWIFT=1 -import-objc-header Sources/iOS/JerkTok.h \
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker build/Capture.simulated.xcent \
-  Sources/Core/*.swift Sources/iOS/*.swift Tests/Capture.swift Tests/Native.swift build/EntrySim.o -o "$app/Capture"
+  Sources/Core/*.swift Sources/iOS/*.swift Tests/Capture.swift Tests/Native.swift Tests/CommentLayout.swift \
+  Tests/FeedButtonChecks.swift Tests/TabLayout.swift build/EntrySim.o -o "$app/Capture"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -51,7 +52,7 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>sg.ghostbase.JerkTokCapture</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>CFBundleVersion</key><string>5.1</string>
+<key>CFBundleVersion</key><string>5.2</string>
 <key>MinimumOSVersion</key><string>15.0</string>
 <key>NSPhotoLibraryAddUsageDescription</key><string>Check local media exports in the CI simulator.</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>

@@ -40,7 +40,17 @@ struct SearchEntry: Identifiable {
         let videos = "водянка водянки без водянок сохранение скачивание скачать видео без водяного знака водяной знак сохранить загрузить вотермарка вотермарки в одно касание удерживать стрелку mp4 no watermark watermark-free download save videos one tap touch hold"
         let actions = " меню видео действия ролика по на жест касание тап коснитесь два пальца двумя пальцами удержать удерживайте удержание стрелку стрелки post video actions menu two finger tap with two fingers touch long press hold the arrow"
         for panel in Panel.allCases {
-            list.append(SearchEntry(panel,nil,panel.label,panel == .media ? videos:""))
+            let aliases:String
+            switch panel {
+            case .media: aliases = videos + " поделиться сохранить видео share save video"
+            case .overlays: aliases = "элементы на видео видимость убрать интерфейс скрыть счётчики справа кнопки видео overlays hide right buttons icons"
+            case .look: aliases = "оформление цвет акцента внешний вид палитра OLED appearance color custom style"
+            case .header: aliases = "вкладки сверху лента рекомендации для вас верхние for you top tabs"
+            case .dock: aliases = "панель вкладки снизу меню навигация нижние кнопки табы bottom tabs Liquid Glass dock navigation"
+            case .avatars: aliases = "форма аватарок аватарка скругление профиль avatar shapes profile"
+            default: aliases = ""
+            }
+            list.append(SearchEntry(panel,nil,panel.label,aliases))
             for f in panel.flags {
                 var terms = f.terms
                 if f == .saveAudio { terms += " сохранить скачать аудио звук save download audio soundtrack" }
@@ -78,10 +88,11 @@ struct SearchEntry: Identifiable {
         }
         add(.look,"theme","Тема","Theme","темы стиль дизайн цвет оформление классика лёд сумерки своя themes classic frost dusk presets custom accent palette")
         add(.look,"accent","Цвет акцента","Accent color","палитра свой выбрать custom rgb hex picker")
-        add(.look,"shape","Форма аватаров","Avatar shapes","мой другие аватары свое скругление своя аватарка настраиваемый радиус собственные квадрат круг печенье радиус обводка cookie circle square rounded custom avatar my others radius stories live rings")
-        add(.look,"tabScale","Размер значков","Icon size","масштаб нижние кнопки scale buttons")
-        add(.look,"tabSpacing","Интервал между вкладками","Tab spacing","расстояние отступы панель gap")
-        add(.look,"tabIcons","Значки вкладок","Tab icons","нижние нижних стиль иконки контур заливка sf symbols original outline solid glyphs tab bar icons")
+        add(.avatars,"shape","Форма аватаров","Avatar shapes","мой другие аватары свое скругление своя аватарка настраиваемый радиус собственные квадрат круг печенье радиус обводка cookie circle square rounded custom avatar my others radius stories live rings")
+        add(.dock,"tabScale","Размер значков","Icon size","масштаб нижние кнопки scale buttons")
+        add(.dock,"tabSpacing","Интервал между вкладками","Tab spacing","расстояние отступы панель gap")
+        add(.dock,"tabIcons","Значки вкладок","Tab icons","нижние нижних стиль иконки контур заливка sf symbols original outline solid glyphs tab bar icons")
+        add(.overlays,"allCounts","Все счётчики","All counts","скрыть убрать выключить показать вернуть все счётчики цифры на видео количество hide show restore all counters numbers on videos")
         add(.feed,"duration","Длительность видео","Video length","продолжительность короткие длинные секунды duration short long seconds")
         add(.discussion,"opacity","Прозрачность фона","Background transparency","подложка подложки комментарии непрозрачность прозрачный текст аватары стикеры comment opacity transparent background panel stickers avatars")
         add(.media,"videoQuality","Качество видео","Video quality",videos+" разрешение размер исходник без перекодирования сжатия 720p 1080p resolution original quality source without re-encoding compression")
@@ -123,6 +134,19 @@ struct SearchEntry: Identifiable {
 struct SearchResults: View {
     @ObservedObject var model = Model.shared
     let query: String
+
+    private func prerequisite(_ hit:SearchEntry) -> String? {
+        let c = model.config
+        guard hit.key != nil else { return nil }
+        if hit.section == .dock, hit.flag != .dock, !c[.dock] {
+            return tr("Включите настройку панели","Enable tab bar customization")
+        }
+        if hit.section == .privacy, hit.flag != .ghost, !c[.ghost] {
+            return tr("Включите Ghost Mode","Turn on Ghost Mode")
+        }
+        if hit.flag == .tabIndicator, c[.glass] { return tr("Только в классическом стиле","Classic style only") }
+        return nil
+    }
     var body: some View {
         let results = SearchEntry.find(query)
         if results.isEmpty {
@@ -149,7 +173,10 @@ struct SearchResults: View {
                                     .frame(width:22).accessibilityHidden(true)
                                 VStack(alignment:.leading,spacing:4) {
                                     Text(hit.flag?.quickLabel ?? hit.label.text).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
-                                    if hit.section == .media && hit.key == nil {
+                                    if let hint = prerequisite(hit) {
+                                        Text(hit.section.title + " · " + hint).tokFont(13).foregroundColor(TokPalette.detail)
+                                            .fixedSize(horizontal:false,vertical:true)
+                                    } else if hit.section == .media && hit.key == nil {
                                         Text(tr("Видео без водяного знака","Watermark-free videos"))
                                             .tokFont(13).foregroundColor(TokPalette.detail)
                                             .fixedSize(horizontal:false,vertical:true)
@@ -162,7 +189,7 @@ struct SearchResults: View {
                                     }
                                 }
                                 Spacer(minLength:0)
-                                if let key = hit.flag, model.config[key] {
+                                if let key = hit.flag, model.config[key], prerequisite(hit) == nil {
                                     Image(systemName:"checkmark").font(.system(size:14,weight:.bold)).foregroundColor(model.config.readableTint)
                                         .accessibilityLabel(tr("Включено","On"))
                                 }
@@ -224,7 +251,7 @@ struct PinSettings: View {
                     }
                 }
             }
-        }.navigationTitle(tr("Быстрый доступ","Quick access")).navigationBarTitleDisplayMode(.inline)
+        }.settingsHeader(tr("Быстрый доступ","Quick access"))
     }
     @ViewBuilder private func choice(_ option:Flag,pinned:[Flag]) -> some View {
         let selected = pinned.contains(option)

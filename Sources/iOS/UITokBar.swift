@@ -72,7 +72,7 @@ enum TokTab {
         case "shop": return "Shop"
         case "explore": return tr("Интересное","Explore")
         case "following": return tr("Подписки","Following")
-        case "for you": return tr("Для вас","For You")
+        case "for you": return tr("Рекомендации","For You")
         case "nearby": return tr("Рядом","Nearby")
         case "live": return "LIVE"
         case "subscriptions": return tr("Подписка","Subscriptions")
@@ -161,6 +161,9 @@ struct DockGeometry {
     let origin: CGFloat
     let step: CGFloat
     let width: CGFloat
+    // The glass capsule has a small interior margin on both sides. Count
+    // only visible destinations when distributing its available width.
+    static let inset: CGFloat = 5
     init(available:CGFloat,count:Int,config:Settings,reserveGlass:Bool) {
         let n = CGFloat(max(1,count))
         let usable = max(0,available-(reserveGlass ? 24:0))
@@ -169,6 +172,24 @@ struct DockGeometry {
         width = step*n
         origin = (available-width)/2
     }
+
+    func center(at index:Int,mirrored:Bool) -> CGFloat {
+        let distance = step * (CGFloat(index)+0.5)
+        return origin + (mirrored ? width-distance:distance)
+    }
+
+    // The native capsule is narrower than the tab bar on iOS 26. Its
+    // original button strip is already inset and excludes the unsafe edges.
+    @MainActor static func strip(_ buttons:[UIView],in parent:UIView,glass:Bool) -> CGRect {
+        let safe = parent.safeAreaInsets
+        let width = max(0,parent.bounds.width-safe.left-safe.right)
+        let full = CGRect(x:parent.bounds.minX+safe.left,y:0,width:width,height:parent.bounds.height)
+        guard glass else { return full }
+        let original = buttons.reduce(CGRect.null) { $0.union($1.frame) }
+        guard !original.isNull, original.width >= width*0.68, original.width <= width+1,
+              abs(original.midX-full.midX) < 8 else { return full.insetBy(dx:12,dy:0) }
+        return CGRect(x:full.midX-original.width/2,y:0,width:original.width,height:full.height)
+    }
 }
 
 @MainActor
@@ -176,8 +197,10 @@ private final class TabIndicator: UIView, JTDecoration {
     weak var bar: UIView?
     private weak var active: UIView?
     private var primed = false
-    init(_ bar:UIView,tint:UIColor) {
+    private let glass: Bool
+    init(_ bar:UIView,tint:UIColor,glass:Bool) {
         self.bar = bar
+        self.glass = glass
         super.init(frame:CGRect(x:0,y:0,width:20,height:3))
         isUserInteractionEnabled = false
         isAccessibilityElement = false
@@ -191,7 +214,15 @@ private final class TabIndicator: UIView, JTDecoration {
               let buttons = obj(bar,"buttons") as? [UIView],
               let button = TabLayout.selected(bar,buttons:buttons),
               !button.isHidden, button.superview === parent else { isHidden = true; return }
-        let point = CGPoint(x:button.center.x,y:max(2,button.frame.minY+2))
+        let point = glass ? button.center:CGPoint(x:button.center.x,y:max(2,button.frame.minY+2))
+        if glass {
+            let size = CGSize(width:max(0,button.bounds.width-4),height:max(0,button.bounds.height-6))
+            if bounds.size != size {
+                bounds.size = size
+                layer.cornerRadius = min(size.width,size.height)/2
+                layer.cornerCurve = .continuous
+            }
+        }
         guard point != center || isHidden else { return }
         isHidden = false
         if primed, active !== button, !UIAccessibility.isReduceMotionEnabled {
@@ -321,7 +352,15 @@ extension TabLayout {
 
 extension Effect {
     func layoutTabs(_ bar:UIView) {
+        TabLayout.update(bar) { configureTabs(bar) }
+    }
+
+    private func configureTabs(_ bar:UIView) {
         let c = Model.shared.config
+        if yes(bar,"isScrollCompactLayout") {
+            identity = TabLayout.signature(bar)
+            return
+        }
         guard let buttons = obj(bar,"buttons") as? [UIView], (2...8).contains(buttons.count),
               let parent = buttons.first?.superview, buttons.allSatisfy({ $0.superview === parent }),
               parent.bounds.width > 0, bar.bounds.width > bar.bounds.height else { identity = nil; return }
@@ -331,25 +370,37 @@ extension Effect {
         guard !items.isEmpty else { identity = nil; return }
         TabLayout.names = items.map(\.name)
         let visible = ordered(items,c)
-        let glass = c[.glass] && !yes(bar,"isLiquidGlassTabBarChromeEnabled")
-        let safe = parent.safeAreaInsets
-        let available = parent.bounds.width-safe.left-safe.right
-        let geometry = DockGeometry(available:available,count:visible.count,config:c,reserveGlass:glass)
-        let start = parent.bounds.minX + safe.left + geometry.origin
+        let nativeGlass = yes(bar,"isLiquidGlassTabBarChromeEnabled")
+        let glass = c[.glass] && !nativeGlass
+        let strip = DockGeometry.strip(candidates.map { buttons[$0] },in:parent,glass:nativeGlass)
+        let geometry = DockGeometry(available:strip.width,count:visible.count,config:c,reserveGlass:glass)
+        let start = strip.minX + geometry.origin
         let adjust = glass || c[.centered] || (c.barSpacing ?? 1) != 1 || visible.map(\.id) != candidates
-        let mirrored = parent.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let mirrored = number(bar,"systemGeometryHorizontallyMirrored")?.boolValue ??
+            (parent.effectiveUserInterfaceLayoutDirection == .rightToLeft)
         var apply = [() -> Void]()
         guard geometry.step >= 30 else { identity = nil; return }
+        let initialRollbackCount = rollback.count
+        if nativeGlass && adjust {
+            // Undo runs in reverse. Restore the native selection only after
+            // returning the buttons to their latest unmodified coordinates.
+            rollback.append { [weak bar] in
+                guard let bar, let buttons = obj(bar,"buttons") as? [UIView],
+                      let button = TabLayout.selected(bar,buttons:buttons), !button.isHidden else { return }
+                _ = JTTabSelection(bar,button)
+            }
+        }
         for i in candidates {
             let item = buttons[i]
             guard let order = visible.firstIndex(where:{ $0.id == i }) else {
+                TabLayout.suppressed.add(item)
+                rollback.append { [weak item] in if let item { TabLayout.suppressed.remove(item) } }
                 hide(item)
                 apply.append { [weak item] in if item?.isHidden == false { item?.isHidden = true } }
                 continue
             }
             if adjust {
-                let position = mirrored ? visible.count-1-order:order
-                let x = start + geometry.step * (CGFloat(position)+0.5)
+                let x = strip.minX + geometry.center(at:order,mirrored:mirrored)
                 var oldX = item.center.x, oldWidth = item.bounds.width
                 let width = geometry.step
                 apply.append { [weak item] in
@@ -359,6 +410,7 @@ extension Effect {
                     if abs(item.bounds.width-width) > 0.1 {
                         oldWidth = item.bounds.width
                         item.bounds.size.width = width
+                        item.layoutIfNeeded()
                     }
                     if abs(item.center.x-x) > 0.1 {
                         oldX = item.center.x
@@ -386,7 +438,8 @@ extension Effect {
             plate.clipsToBounds = true
             apply.append { [weak plate,weak sample] in
                 guard let plate, let sample else { return }
-                let frame = CGRect(x:start-5,y:sample.frame.minY,width:geometry.width+10,height:sample.bounds.height)
+                let frame = CGRect(x:start-DockGeometry.inset,y:sample.frame.minY,
+                                   width:geometry.width+2*DockGeometry.inset,height:sample.bounds.height)
                 guard plate.frame != frame else { return }
                 plate.frame = frame
                 plate.layer.cornerRadius = frame.height/2
@@ -396,9 +449,35 @@ extension Effect {
             rollback.append { [weak plate] in plate?.removeFromSuperview() }
             if let line = obj(bar,"separatorLine") as? UIView, line.isDescendant(of:bar) { hide(line) }
         }
-        if c[.tabIndicator] {
-            let line = TabIndicator(bar,tint:UIColor(c.customColor == nil ? c.tint:c.readableTint))
-            install(line,in:parent)
+        if nativeGlass && adjust {
+            // TikTok positions its focus *before* our final geometry. Update
+            // that same focus once, preserving native tap, drag and badge UI.
+            weak var lastSelection:UIView?
+            var lastFrame:CGRect?
+            var lastTap:UInt?
+            apply.append { [weak bar] in
+                guard let bar, let buttons = obj(bar,"buttons") as? [UIView],
+                      let current = TabLayout.selected(bar,buttons:buttons), !current.isHidden else { return }
+                let frame = CGRect(origin:current.center,size:current.bounds.size)
+                let revision = TabLayout.selectionRevision
+                // A native selection refresh may request another layout.
+                // The desired frame, rather than a temporary native reset,
+                // determines whether there is anything new to ask for.
+                guard lastSelection !== current || lastFrame != frame || lastTap != revision else { return }
+                lastSelection = current
+                lastFrame = frame
+                lastTap = revision
+                _ = JTTabSelection(bar,current)
+            }
+        } else if !nativeGlass && (glass || c[.tabIndicator]) {
+            let tint = UIColor(c.customColor == nil ? c.tint:c.readableTint)
+            let color = glass ? UIColor.white.withAlphaComponent(0.18):tint
+            let line = TabIndicator(bar,tint:color,glass:glass)
+            if glass {
+                let first = buttons.compactMap { parent.subviews.firstIndex(of:$0) }.min() ?? 0
+                parent.insertSubview(line,at:first)
+                rollback.append { [weak line] in line?.removeFromSuperview() }
+            } else { install(line,in:parent) }
             apply.append { [weak line] in line?.update() }
         }
         if c[.hiddenTabs].contains(where:{ TokTab.key($0) == "profile" }),
@@ -410,9 +489,20 @@ extension Effect {
             let recovery = TabRecovery(bar:bar,tab:target)
             rollback.append { recovery.remove() }
         }
+        // A native deferred selection callback can fire during teardown while
+        // the host has already invalidated this binding's identity. Guard all
+        // three paths: initial placement, ordinary reflows and restoration.
+        let changes = Array(rollback.dropFirst(initialRollbackCount))
+        rollback.removeLast(changes.count)
+        rollback.append { [weak bar] in
+            let undo = { for action in changes.reversed() { action() } }
+            if let bar { TabLayout.update(bar,undo) } else { undo() }
+        }
+        reflow = { [weak bar] in
+            if let bar { TabLayout.update(bar) { for action in apply { action() } } }
+        }
+        for action in apply { action() }
         identity = TabLayout.signature(bar)
-        reflow = { for action in apply { action() } }
-        reflow?()
     }
 
     private func adjustTabContents(_ button:UIView,scale:CGFloat,hideTitle:Bool,icons:TabIcons,apply:inout [() -> Void]) {
@@ -449,13 +539,21 @@ extension Effect {
             }
             let original = icon.transform
             guard original.isIdentity else { continue }
-            let offset = removedLabel ? content.bounds.midY-icon.convert(icon.bounds,to:content).midY:0
-            let shift = abs(offset) <= 12 ? offset:0
-            let adjusted = CGAffineTransform(translationX:0,y:shift).scaledBy(x:scale,y:scale)
-            guard !adjusted.isIdentity else { continue }
-            apply.append { [weak icon] in
-                guard let icon, icon.transform == original else { return }
-                icon.transform = adjusted
+            // Liquid Glass reserves asymmetric insets at the two ends of the
+            // bar. Center a standalone glyph inside the real tap target after
+            // its new width has been laid out. UIKit still owns animations.
+            let centerIcon = hideTitle && (removedLabel || label?.isHidden == true)
+            guard centerIcon || scale != 1 else { continue }
+            var adjusted = original
+            apply.append { [weak icon,weak button,weak content] in
+                guard let icon, let host = icon.superview, let button, let content,
+                      icon.transform == original || icon.transform == adjusted else { return }
+                let dx = button.convert(CGPoint(x:button.bounds.midX,y:button.bounds.midY),to:host).x - icon.center.x
+                let dy = content.convert(CGPoint(x:content.bounds.midX,y:content.bounds.midY),to:host).y - icon.center.y
+                let x = centerIcon && abs(dx) <= 12 ? dx:0
+                let y = centerIcon && abs(dy) <= 12 ? dy:0
+                adjusted = CGAffineTransform(translationX:x,y:y).scaledBy(x:scale,y:scale)
+                if icon.transform != adjusted { icon.transform = adjusted }
             }
             rollback.append { [weak icon] in
                 if icon?.transform == adjusted { icon?.transform = original }

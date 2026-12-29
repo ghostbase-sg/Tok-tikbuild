@@ -30,7 +30,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         ("feedRU",.feed,.dark,.ru), ("links",.links,.light,.ru),
         ("messagesEN",.inbox,.light,.en), ("privacyEN",.privacy,.light,.en),
         ("confirmation",.confirm,.dark,.ru), ("confirmationEN",.confirm,.light,.en),
-        ("avatars",.look,.light,.ru), ("tabs",.look,.dark,.ru),
+        ("avatars",.avatars,.light,.ru), ("tabs",.dock,.dark,.ru),
         ("toolPosition",.media,.dark,.ru), ("pinned",nil,.dark,.ru),
         ("appearanceEN",.look,.dark,.en),
         ("compact",nil,.light,.ru), ("compactDownloads",.media,.dark,.ru),
@@ -279,7 +279,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         let (file,page,theme,language) = pages.removeFirst()
         var config = Settings()
         config.language = language
-        if page == .look {
+        if page == .look || page == .avatars || page == .dock {
             config.mine = .cookie; config.others = .soft; config[.dock] = true; config[.glass] = true
             config[.tabIndicator] = true; config[.tabHaptics] = true; config.tabIcons = .outline
         }

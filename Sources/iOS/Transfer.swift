@@ -1,11 +1,12 @@
 import AVFoundation
+import CryptoKit
 import Photos
 import UIKit
 import ImageIO
 
 enum TransferError: Error {
     case noPermission, fileExpired, missingTrack, unsupported, photos, noSpace, itemChanged
-    case denied, limited, timedOut, processing, durationMismatch, missingAudio
+    case denied, limited, timedOut, processing, durationMismatch, missingAudio, ordinaryCopy
 }
 
 // Keep the verified playback dimensions with the file. The menu describes
@@ -30,10 +31,10 @@ private actor VideoAttempts {
     typealias Check = @MainActor @Sendable () async throws -> Void
     typealias Progress = @MainActor @Sendable (Int64,Int64) -> Void
     enum Export: Sendable {
-        case video(VideoSize,excluding: Set<URL>)
+        case video(VideoSize,excluding: VideoExclusions)
         case audio
 
-        var directExclusions: Set<URL>? {
+        var directExclusions: VideoExclusions? {
             if case let .video(_,excluded) = self { return excluded }
             return nil
         }
@@ -54,7 +55,7 @@ private actor VideoAttempts {
         // Access, protection, storage and offline errors are final.
         switch error {
         case TransferError.fileExpired,TransferError.missingTrack,TransferError.unsupported,
-             TransferError.durationMismatch,TransferError.missingAudio:
+             TransferError.durationMismatch,TransferError.missingAudio,TransferError.ordinaryCopy:
             return true
         case let e as URLError:
             return [.timedOut,.networkConnectionLost,.cannotFindHost,.cannotConnectToHost,.dnsLookupFailed,
@@ -89,6 +90,32 @@ private actor VideoAttempts {
         return output.url
     }
 
+    // Compare the original bytes before any local conversion. Some playback
+    // URLs have no matching file metadata until the file itself is available.
+    // Only positive matches with known ordinary files are meaningful here.
+    private static func matchesOrdinary(_ file: URL,hashes: Set<String>) throws -> Bool {
+        guard !hashes.isEmpty else { return false }
+        let lengths = Set(hashes.map(\.utf8.count))
+        var md5 = lengths.contains(32) ? Insecure.MD5():nil
+        var sha1 = lengths.contains(40) ? Insecure.SHA1():nil
+        var sha256 = lengths.contains(64) ? SHA256():nil
+        let input = try FileHandle(forReadingFrom:file)
+        defer { try? input.close() }
+        while let chunk = try input.read(upToCount:512 * 1024), !chunk.isEmpty {
+            try Task.checkCancellation()
+            md5?.update(data:chunk)
+            sha1?.update(data:chunk)
+            sha256?.update(data:chunk)
+        }
+        func known<D: Digest>(_ bytes: D) -> Bool {
+            hashes.contains(bytes.map { String(format:"%02x",$0) }.joined())
+        }
+        if let md5, known(md5.finalize()) { return true }
+        if let sha1, known(sha1.finalize()) { return true }
+        if let sha256, known(sha256.finalize()) { return true }
+        return false
+    }
+
     func first(_ files: [MediaSource],expectedDuration: Double?,check: Check,progress: @escaping Progress,
                render: @escaping @MainActor @Sendable (Float) -> Void) async throws -> PreparedMedia {
         var last: Error = TransferError.fileExpired
@@ -97,7 +124,7 @@ private actor VideoAttempts {
             guard candidates < 6 else { break }
             guard file.mirrors.contains(where:{ !tried.contains($0) }) else { continue }
             candidates += 1
-            for url in file.mirrors where tried.insert(url).inserted {
+            mirrors: for url in file.mirrors where tried.insert(url).inserted {
                 try await check()
                 try checkBudget()
                 let directory = folder.appendingPathComponent(UUID().uuidString,isDirectory:true)
@@ -110,7 +137,13 @@ private actor VideoAttempts {
                     await render(0)
                     let output: PreparedMedia
                     switch export {
-                    case let .video(size,_):
+                    case let .video(size,ordinary):
+                        if try Self.matchesOrdinary(input,hashes:ordinary.hashes) {
+                            try? FileManager.default.removeItem(at:directory)
+                            last = TransferError.ordinaryCopy
+                            break mirrors
+                        }
+                        try await check()
                         let requirements = MediaFiles.VideoCheck(duration:expectedDuration,requiresAudio:file.requiresAudio)
                         output = try await MediaFiles.prepare(input,size:size,audio:false,check:requirements,progress:render)
                     case .audio:
@@ -709,7 +742,7 @@ enum Transfer {
     }
 
     static func saveVideo(_ options: [DirectVideo],from view: UIView,size: VideoSize,
-                          stillCurrent: @escaping Media.Validity,expectedDuration: Double?,excluding ordinary: Set<URL>) {
+                          stillCurrent: @escaping Media.Validity,expectedDuration: Double?,excluding ordinary: VideoExclusions) {
         guard !options.isEmpty, stillCurrent() else { return }
         let label = tr("Сохраняем видео","Saving video")
         run(from:view,kind:.video,audio:false,destination:nil,title:label,stillCurrent:stillCurrent) { folder,note in
@@ -886,6 +919,7 @@ enum Transfer {
         case TransferError.durationMismatch:
             return tr("Длительность файла не совпадает с роликом. Видео не сохранено.","The file length didn’t match this video. Nothing was saved.")
         case is CancellationError: return cancelled
+        case TransferError.ordinaryCopy: return Media.noClean
         case TransferError.denied: return tr("Доступ к файлу запрещён","File access is restricted")
         case TransferError.limited: return tr("Слишком много запросов. Повторите позже.","Too many requests. Try again later.")
         case TransferError.timedOut: return tr("Загрузка заняла слишком много времени","The download timed out")

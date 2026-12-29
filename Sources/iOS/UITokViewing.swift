@@ -91,6 +91,7 @@ private struct TimelinePreview: View {
 
 private struct CommentBackdropPreview: View {
     let transparency:Double
+    let settings:Settings
     @Environment(\.colorScheme) private var scheme
     var body:some View {
         ZStack(alignment:.bottom) {
@@ -99,6 +100,9 @@ private struct CommentBackdropPreview: View {
                 Capsule().fill(Color(white:scheme == .dark ? 0.37:0.80)).frame(width:31,height:3)
                 caption(tr("12 комментариев","12 comments"),weight:650)
                     .frame(maxWidth:.infinity)
+                    .overlay(alignment:.leading) {
+                        if settings[.searchComments] { Image(systemName:"magnifyingglass").font(.system(size:13,weight:.semibold)) }
+                    }
                     .overlay(alignment:.trailing) {
                         Image(systemName:"xmark").font(.system(size:12,weight:.semibold))
                     }
@@ -133,7 +137,9 @@ private struct CommentBackdropPreview: View {
     }
 
     private func comment(sticker:Bool) -> some View {
-        HStack(alignment:.top,spacing:9) {
+        let menu = settings[.commentAuthors] || (sticker ? settings[.saveImages] || settings[.blockMedia]:settings[.copyText])
+        let stamp = sticker ? "14:28:11":"14:26:09"
+        return HStack(alignment:.top,spacing:9) {
             if sticker {
                 Text("M").font(.system(size:14,weight:.bold)).foregroundColor(.white)
                     .frame(width:29,height:29)
@@ -151,7 +157,11 @@ private struct CommentBackdropPreview: View {
                     }.rotationEffect(.degrees(-11)).frame(width:43,height:38)
                 } else {
                     caption(tr("Какой закат!","What a sunset!"),size:13,weight:470)
-                    caption(tr("2 ч.   Ответить","2h   Reply"),size:11)
+                }
+                HStack(spacing:8) {
+                    caption(settings[.commentTime] ? stamp:tr("2 ч.","2h"),size:11)
+                    caption(tr("Ответить","Reply"),size:11)
+                    if menu { Image(systemName:"ellipsis").font(.system(size:11,weight:.semibold)) }
                 }
             }.fixedSize(horizontal:false,vertical:true)
             Spacer(minLength:0)
@@ -175,40 +185,46 @@ struct CommentSettings: View {
     }
     var body: some View {
         let c = model.config
+        let menu = c[.copyText] || c[.commentAuthors]
         SettingsPage {
             Card {
                 VStack(alignment:.leading,spacing:0) {
-                    CommentBackdropPreview(transparency:draft ?? transparency.wrappedValue).padding(.top,12)
+                    CommentBackdropPreview(transparency:draft ?? transparency.wrappedValue,settings:c)
+                        .padding(.top,12)
                     ValueSlider(title:tr("Прозрачность фона","Background transparency"),value:transparency,
                                 range:0...100,step:1,label:{ "\(Int($0.rounded()))%" },preview:{ draft = $0 })
                         .accessibilityIdentifier("JerkTok.comments.transparency")
-                    Note(tr("При 0% фон как в TikTok. Текст, аватары и стикеры не меняются.",
-                            "At 0%, TikTok uses its usual background. Text, avatars and stickers stay unchanged."))
-                        .padding(.vertical,8)
+                    Note(tr("0% — обычный фон TikTok, 100% — полностью прозрачный. Текст, аватары и стикеры остаются видны.",
+                            "0% keeps TikTok’s usual background. At 100% the background disappears. Text, avatars and stickers stay visible."))
+                        .padding(.bottom,12)
                 }.indexed("opacity")
                 Divider()
-                SettingLine(.noShift)
+                SettingLine(.noShift,hint:tr("В портретном режиме комментарии открываются поверх видео, без уменьшения кадра и сдвига вверх.",
+                                             "In portrait mode, comments open over the video without shrinking it or moving it up."))
             }
             Card(tr("Комментарии и ответы","Comments and replies")) {
-                SettingLine(.searchComments,hint:tr("По тексту и автору в загруженных комментариях.",
-                                                    "Search loaded comments by text or author."))
+                SettingLine(.searchComments,hint:tr("Нажмите на лупу вверху, чтобы найти текст или автора в загруженных комментариях.",
+                                                    "Tap the magnifying glass at the top to search loaded comments by text or author."))
                 Divider()
                 SettingLine(.expand,hint:tr("Открывать первую группу ответов в каждой ветке.",
                                             "Show the first group of replies in each thread."))
                 Divider()
                 SettingLine(.commentTime)
             }
-            Card(tr("Меню комментария","Comment menu")) {
-                Switches([.copyText,.commentAuthors,.blockMedia])
-                if c[.copyText] || c[.commentAuthors] || c[.blockMedia] || c[.saveImages] {
-                    Note(tr("Нажмите ••• у комментария. Если места мало, попробуйте нажать на время. Удержание открывает меню TikTok.",
-                            "Tap ••• on a comment. If space is tight, try tapping the timestamp. Hold the comment for TikTok’s own menu."))
-                        .padding(.bottom,12)
-                }
+            Card(tr("Действия в меню •••","Actions in the ••• menu")) {
+                Switches([.copyText,.commentAuthors])
+                Divider()
+                SettingLine(.blockMedia,hint:tr("Скрывайте отдельные изображения и стикеры. Вернуть их можно в списке ниже.",
+                                               "Hide individual photos and stickers. Restore them from the list below."))
                 Divider()
                 RelatedSetting(.saveImages,title:tr("Фото и стикеры из комментариев","Comment photos and stickers"),
-                               hint:tr("Сохранение включается в «Загрузках» вместе с обложками и аватарами.",
-                                       "Turn on saving in Downloads. The same switch covers photos, stickers and avatars."))
+                               hint:tr("Сохранение настраивается в «Загрузках».",
+                                       "Set up saving in Downloads."))
+                if menu || c[.blockMedia] || c[.saveImages] {
+                    Note(tr("Если ••• не видно, нажмите на время комментария. Удержание открывает меню TikTok.",
+                            "If ••• is missing, tap the timestamp. Press and hold for TikTok’s own menu."))
+                        .padding(.bottom,12)
+                }
             }
             Card(tr("Фильтры","Filters")) {
                 ListLink(.commentWords)
@@ -220,7 +236,7 @@ struct CommentSettings: View {
                 Divider()
                 ListLink(.blockedImages)
             }
-        }.animation(reduced ? nil:.easeInOut(duration:0.2),value:c[.blockMedia])
+        }.animation(reduced ? nil:.easeInOut(duration:0.2),value:menu || c[.blockMedia] || c[.saveImages])
     }
 }
 

@@ -50,6 +50,10 @@ final class Control: UIButton, JTDecoration {}
 final class PanelView: UIView, JTDecoration {}
 
 private final class SettingsHost: UIHostingController<Root> {
+    override var preferredStatusBarStyle:UIStatusBarStyle {
+        traitCollection.userInterfaceStyle == .dark ? .lightContent:.darkContent
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         // A system picker can briefly cover this controller. Only refresh
@@ -184,6 +188,12 @@ final class Host: NSObject {
         case "likes","comments","shares","saves":
             guard let f = Flag(rawValue:role), let counter = Recognition.counter(for:f) else { return false }
             return c[f] || c[counter]
+        case "feedAuthor": return c[.author]
+        case "feedAvatar": return c[.hideAvatar] || c[.hideFollow]
+        case "feedDisc": return c[.hideDisc]
+        case "feedSound": return c[.music]
+        case "feedCaption": return c[.description]
+        case "feedPOI": return c[.hideLocation]
         case "post": return true
         case "commentCell": return c.changesCommentCells
         case "commentSection": return c.opacity < 1
@@ -208,14 +218,20 @@ final class Host: NSObject {
         let changes = HostChanges(from:previous,to:config)
         previous = config
         var roles = ["settings"]
-        let optional = ["privacy","commentCell","commentPhoto","discussion","cover","avatar","header","replies","chat","chatPreview","message","inbox","tabs","likes","comments","saves","shares"]
+        let optional = ["privacy","commentCell","commentPhoto","discussion","cover","avatar","header","replies","chat","chatPreview","message","inbox","tabs",
+                        "feedAuthor","feedAvatar","feedDisc","feedSound","feedCaption","feedPOI"]
         roles += optional.filter { enabled($0) }
+        if FeedButtons.fields.keys.contains(where:enabled) {
+            roles += ["likes","comments","shares","saves","buttonLayout"]
+        }
+        if FeedButtons.fields.keys.contains(where:changes.refreshes) { FeedButtons.refresh() }
         Privacy.shared.sync(config)
         ChatLock.changed()
         if enabled("privacy") { roles.append("privacyPage") }
         // Built-in saving needs the current visible post, but no player
         // hooks, hierarchy scans, file resolution or network on a scroll.
         roles += ["feedCell","settledCell","settledPost","retireFeedCell","post","postChanged"]
+        roles += ["saveItem","saveSelected","savePrepared","saveLongPress"]
         if !config[.focusMode] { PostTools.focus = false }
         if config.wantsPlayer { roles.append("player") }
         if config[.progress] { roles += ["progressSource","progressRetire"] }
@@ -226,21 +242,34 @@ final class Host: NSObject {
         if enabled("avatar") || enabled("profileSurface") { roles += ["account","profile"] }
         if enabled("chat") { roles.append("chatHide") }
         if enabled("message") { roles += ["showMessage","endMessage"] }
+        if config[.keepText] { roles += ["inboxDelivery","inboxRecall"] }
         if enabled("commentCell") { roles += ["showComment","endComment"] }
         if enabled("commentSection") { roles += ["commentSection","retire.commentSection"] }
         // A feed-only preference must not install callbacks in every message,
         // profile, avatar or comment cell. Keep reuse paired with each feature.
-        let reusable = ["post","message","inbox","chatPreview","avatar","cover","commentCell","commentPhoto","discussion","comments","shares"]
+        let reusable = ["post","message","inbox","chatPreview","avatar","cover","commentCell","commentPhoto","discussion"]
         roles += reusable.filter { roles.contains($0) }.map { "retire." + $0 }
         roles += Panel.confirm.flags.filter { config[$0] }.map(\.rawValue)
         if config[.noRefresh] { roles.append("refresh") }
-        if config[.noShift] { roles.append("noShift") }
-        if config[.dock] && (config[.tabHaptics] || config[.tabIndicator] || (config.tabIcons ?? .original) != .original) {
-            roles.append("tabTapped")
-        }
+        if config[.noShift] {
+            roles += ["noShift","commentPlayer","commentPanelState","commentTransform","commentPlayerEnd","commentOpening","commentLayout"]
+        } else { CommentLayout.reset() }
+        if config[.dock] { roles.append("tabTapped") }
+        let feedTabs = !config[.topTabs].isEmpty || config[.hideSearch] || config[.hideLive]
+        if feedTabs { roles.append("feedTabs") }
         if config[.stopStories] { roles.append("stories") }
         JTConnect(roles, { receiver, role in Host.instance.receive(receiver,role) },
-                  { receiver, action, next in Confirmations.route(receiver,action,next) })
+                  { receiver, action, next in
+            switch action {
+            case "saveSelected","savePrepared","saveLongPress":
+                NativeVideoSave.route(receiver,action,next)
+            default:
+                Confirmations.route(receiver,action,next)
+            }
+        })
+        if changes.refreshes("header") {
+            if feedTabs { FeedTabLayout.refresh() } else { FeedTabLayout.reset() }
+        }
         let visible = effects.keyEnumerator().allObjects.compactMap { $0 as? NSObject }
         for item in visible {
             guard let state = effects.object(forKey:item) else { continue }
@@ -282,11 +311,15 @@ final class Host: NSObject {
                 stack.append(contentsOf:controller.children.prefix(16))
             }
         }
-        if let post, post.viewIfLoaded?.displayed == true, effects.object(forKey:post) == nil { receive(post,"post") }
+        if let post, post.viewIfLoaded?.displayed == true {
+            if c[.noShift] { CommentLayout.prepare(post) }
+            if effects.object(forKey:post) == nil { receive(post,"post") }
+        }
     }
     func resumeVisible() {
         guard running else { return }
         discoverVisible()
+        if Model.shared.config.customHeader { FeedTabLayout.refresh() }
         Effect.resumeFilteredPost()
         for case let item as NSObject in effects.keyEnumerator().allObjects {
             guard let state = effects.object(forKey:item), state.awaitingDisplay, enabled(state.role) else { continue }
@@ -294,6 +327,7 @@ final class Host: NSObject {
         }
     }
     private func retire(_ item: NSObject) {
+        if Model.shared.config[.noShift], item is UIViewController { CommentLayout.retire(item) }
         effects.object(forKey:item)?.undo()
         effects.removeObject(forKey:item)
         if item === post { post = nil }
@@ -325,6 +359,19 @@ final class Host: NSObject {
     }
     func receive(_ item: NSObject,_ role: String) {
         switch role {
+        case "likes","comments","shares","saves":
+            FeedButtons.attach(item,role:role)
+            return
+        case "buttonLayout":
+            if let button = item as? UIView { FeedButtons.updated(button) }
+            return
+        case "inboxDelivery","inboxRecall": ChatDelivery.receive(item); return
+        case "feedTabs":
+            if let control = item as? UIView { FeedTabLayout.update(control) }
+            return
+        case "commentPlayer","commentPanelState","commentTransform","commentPlayerEnd","commentOpening","commentLayout":
+            CommentLayout.receive(item,role)
+            return
         case "tabTapped": TabLayout.tapped(item); return
         case "account":
             learnedProfile(item)
@@ -393,6 +440,7 @@ final class Host: NSObject {
         case "settledPost":
             guard let vc = item as? UIViewController, !isChatAttachment(vc), centered(vc.viewIfLoaded) else { return }
             post = vc
+            if Model.shared.config[.noShift] { CommentLayout.prepare(vc) }
             // The same swipe can notify the cell, controller and player.
             // Reconcile late labels once and don't restart a filter curtain.
             if let state = effects.object(forKey:item), state.role == "post" {
@@ -426,7 +474,9 @@ final class Host: NSObject {
             guard !isChatAttachment(item) else { return }
             if let vc = item as? UIViewController, item !== post,
                !centered(post?.viewIfLoaded) || centered(vc.viewIfLoaded) { post = vc }
-        case "tabs": tabs = item as? UIView
+        case "tabs":
+            if TabLayout.isUpdating(item) { return }
+            tabs = item as? UIView
         default: break
         }
         guard enabled(role) else { return }
@@ -439,11 +489,32 @@ final class Host: NSObject {
             }
         }
         let state = effects.object(forKey:item) ?? Effect()
-        state.undo()
+        // Keep the previous post mutations in place until the replacement
+        // is ready, so a second display callback never exposes a bare frame.
+        if role == "post", state.role == "post" {
+            state.revision &+= 1
+            // A reused controller can report a new model before it reaches
+            // the center. Give this card its own pass for late overlay labels.
+            if !state.queued && state.settled {
+                let model = obj(item,"model")
+                if model !== state.toolPost || state.identity != string(model,"itemID") {
+                    state.settled = false
+                }
+            }
+        }
+        else { state.undo() }
         state.owner = item
         state.role = role
         effects.setObject(state,forKey:item)
         if role == "chatPreview", let container = item as? UIView { state.chatPreview(container); return }
+        if role.hasPrefix("feed") {
+            UIView.performWithoutAnimation { state.initialOverlay(item) }
+            return
+        }
+        if role == "tabs", let bar = item as? UIView, bar.window != nil, !bar.bounds.isEmpty {
+            state.layoutTabs(bar)
+            return
+        }
         // The text bubble, its superclass and the list can all report the
         // same display. Resolve only the most recent binding on the next turn.
         guard !state.queued else { return }
@@ -452,15 +523,17 @@ final class Host: NSObject {
             guard let state else { return }
             state.queued = false
             guard let owner = state.owner, self.effects.object(forKey:owner) === state else { return }
+            if state.role == "post" {
+                let settled = state.settled
+                state.undo()
+                state.settled = settled
+            }
             self.apply(state,owner,attempt:0)
         }
     }
     private func apply(_ state: Effect,_ item: NSObject,attempt: Int) {
         let ownerView = (item as? UIViewController)?.viewIfLoaded
         var view = item as? UIView ?? ownerView
-        if let key = Effect.buttonFields[state.role] {
-            view = obj(item,key) as? UIView ?? obj(item,"standardPortraitButtonView") as? UIView
-        }
         if state.role == "avatar" { view = obj(item,"view") as? UIView }
         if state.role == "inbox" { view = (obj(item,"viewController") as? UIViewController)?.viewIfLoaded }
         guard let view, view.displayed else {
@@ -470,10 +543,12 @@ final class Host: NSObject {
         }
         state.awaitingDisplay = false
         switch state.role {
-        case "likes","comments","shares","saves": state.rightButton(view)
         case "post":
             state.awaitingCenter = !centered(view)
-            if !state.awaitingCenter { post = item as? UIViewController }
+            if !state.awaitingCenter {
+                post = item as? UIViewController
+                if Model.shared.config[.noShift] { CommentLayout.prepare(item) }
+            }
             state.feed(item,view)
             if state.awaitingCenter {
                 // Older photo cells sometimes omit their final display event.

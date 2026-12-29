@@ -41,14 +41,24 @@ case "$mode" in
         if (($#)); then
             # Type-check selected primary files with the real remainder of the module in scope.
             inputs=(Sources/Core/*.swift Sources/iOS/*.swift)
+            native=(Tests/Native.swift Tests/CommentLayout.swift Tests/FeedButtonChecks.swift Tests/TabLayout.swift)
             version="$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["Version"])' "$SDKROOT/SDKSettings.json")"
             flags+=(-enable-objc-interop -target-sdk-version "$version" -target-sdk-name "iphoneos$version"
                     -in-process-plugin-server-path "$JT/swift/usr/lib/swift/host/libSwiftInProcPluginServer.so"
                     -plugin-path "$JT/swift/usr/lib/swift/host/plugins" -no-auto-bridging-header-chaining)
             for primary in "$@"; do
-                [[ ( "$primary" == Sources/*/*.swift || "$primary" == Tests/Native.swift ) && -f "$primary" ]]
+                [[ -f "$primary" ]]
                 others=()
                 for path in "${inputs[@]}"; do if [[ "$path" != "$primary" ]]; then others+=("$path"); fi; done
+                if [[ "$primary" == Tests/* ]]; then
+                    found=0
+                    for path in "${native[@]}"; do
+                        if [[ "$path" == "$primary" ]]; then found=1; else others+=("$path"); fi
+                    done
+                    ((found)) || { echo "Unknown UIKit test file: $primary" >&2; exit 2; }
+                else
+                    [[ "$primary" == Sources/*/*.swift ]]
+                fi
                 swiftc -frontend "${flags[@]}" -primary-file "$primary" "${others[@]}"
             done
         else

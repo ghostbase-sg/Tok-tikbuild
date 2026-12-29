@@ -364,25 +364,29 @@ struct PrivacyView: View {
     }
     private var modeHint: String {
         if !model.config[.ghost] {
-            return tr("Выберите пункты заранее. Чтобы применить их, включите режим и откройте указанные разделы TikTok.",
-                      "Choose your settings below. To apply them, turn on Ghost Mode and open the listed sections in TikTok.")
+            if [Flag.profiles,.posts,.active,.read].contains(where:{ model.config[$0] }) {
+                return tr("Выбор сохранён. Включите режим, чтобы перейти к настройкам TikTok.",
+                          "Your choices are saved. Turn on Ghost Mode to open the relevant TikTok settings.")
+            }
+            return tr("Сначала выберите, что скрывать. Когда будете готовы, включите режим.",
+                      "Choose what to hide below. Turn on Ghost Mode when you’re ready.")
         }
         if model.config.wantsPrivacy.isEmpty {
-            return tr("Пока ничего не выбрано. Отметьте ниже, что отключить в TikTok.",
-                      "Nothing selected yet. Choose what to turn off in TikTok below.")
+            return tr("Пока ничего не выбрано. Отметьте хотя бы один пункт ниже.",
+                      "Nothing selected yet. Choose at least one setting below.")
         }
-        return tr("Отключает выбранные функции, когда вы открываете их настройки в TikTok.",
-                  "Turns off your selections when you open their settings in TikTok.")
+        return tr("JerkTok выключает выбранные настройки, когда вы открываете их в TikTok.",
+                  "JerkTok turns off the selected settings when you open them in TikTok.")
     }
     private func hint(_ f: Flag) -> String {
         if model.config[.ghost] && model.config[f] {
             switch status.marks[f] ?? .pending {
-            case .off: return tr("В последний раз переключатель был выключен","Last seen switched off")
+            case .off: return tr("Выключено в TikTok при последней проверке","Off in TikTok at last check")
             case .busy: return tr("Проверяем переключатель…","Checking the switch…")
             case .pending: break
-            case .on: return tr("Остался включён. Проверьте в TikTok.","Still on. Check in TikTok.")
+            case .on: return tr("Всё ещё включено. Проверьте в TikTok.","Still on. Check in TikTok.")
             case .combined: return tr("Для общего переключателя выберите оба пункта","Select both options for a combined switch")
-            case .unavailable: return tr("Переключатель недоступен","Switch unavailable")
+            case .unavailable: return tr("Переключатель недоступен в TikTok","Switch unavailable in TikTok")
             }
         }
         switch f {
@@ -400,15 +404,16 @@ struct PrivacyView: View {
             return tr("Проверяем настройки TikTok…","Checking TikTok settings…")
         }
         if marks.isEmpty || marks.allSatisfy({ $0 == .pending }) {
-            return tr("Откройте разделы ниже, чтобы применить выбор.","Open the sections below to apply your choices.")
+            return tr("Откройте каждый раздел ниже и проверьте переключатели.","Open each section below and check the switches.")
         }
         if marks.contains(.combined) {
-            return tr("В TikTok просмотры профиля и публикаций объединены.","TikTok combines profile and post views.")
+            return tr("В TikTok один переключатель для профиля и публикаций. Выберите оба пункта.",
+                      "TikTok uses one switch for profile and post views. Select both options.")
         }
         if off == total {
-            return tr("При последней проверке всё выбранное было выключено.","All selected settings were off when last checked.")
+            return tr("При последней проверке все выбранные настройки были выключены.","All selected settings were off at last check.")
         }
-        return tr("В TikTok выключено \(off) из \(total). Проверьте остальные пункты.","\(off) of \(total) were off. Check the remaining settings.")
+        return tr("Проверено и выключено \(off) из \(total). Проверьте остальные пункты.","\(off) of \(total) confirmed off. Check the remaining settings.")
     }
     var body: some View {
         let enabled = model.config[.ghost]
@@ -416,7 +421,7 @@ struct PrivacyView: View {
             Card {
                 SettingLine(.ghost,symbol:"eye.slash.fill",hint:modeHint)
             }
-            Card(tr("Что отключать","What to turn off")) {
+            Card(tr("Что отключить в TikTok","What to turn off in TikTok")) {
                 ForEach([Flag.profiles,.posts,.active,.read],id:\.self) { f in
                     SettingLine(f,symbol:icon(f),hint:hint(f))
                     if f != .read { Divider() }
@@ -424,12 +429,13 @@ struct PrivacyView: View {
             }
             if enabled {
                 if !model.config.wantsPrivacy.isEmpty {
-                    Card(tr("Откройте раздел TikTok","Open TikTok settings")) {
+                    Card(tr("Применить в TikTok","Apply in TikTok")) {
                         let requested = model.config.wantsPrivacy
                         let confirmed = requested.filter { status.marks[$0] == .off }.count
                         HStack(spacing:10) {
-                            Image(systemName:confirmed == requested.count ? "checkmark.circle.fill":"eye.slash")
+                            Image(systemName:confirmed == requested.count ? "checkmark.circle.fill":"clock")
                                 .foregroundColor(confirmed == requested.count ? .green:.secondary)
+                                .accessibilityHidden(true)
                             Text(summary(requested))
                                 .font(.subheadline).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                         }.padding(.vertical,12)
@@ -444,17 +450,19 @@ struct PrivacyView: View {
                         if model.config[.read] { destination(.read,tr("Личные сообщения","Direct messages"),"paperplane") }
                     }
                 }
-                Note(tr("Если у профиля и публикаций общий переключатель, выберите оба пункта. Лайки и комментарии всё ещё видны.",
-                        "If profile and post views share a switch, select both. Likes and comments remain visible."))
+                if model.config[.profiles] || model.config[.posts] {
+                    Note(tr("Если в TikTok общий переключатель для профиля и публикаций, выберите оба пункта. Отключив историю просмотров профиля, вы тоже не увидите своих посетителей.",
+                            "If TikTok combines profile and post views, select both. Turning off profile view history also hides your visitors from you."))
+                }
             }
-            Card(tr("Что важно знать","Good to know")) {
-                Text(tr("Выключение режима сохраняет выбор и оставляет настройки аккаунта как есть. Если отключить просмотр профиля, вы тоже не увидите своих посетителей.",
-                        "Turning off Ghost Mode keeps your choices and leaves the account settings as they are. Disabling profile views also hides your visitors from you."))
-                    .font(.subheadline).fixedSize(horizontal:false,vertical:true).padding(.vertical,13)
+            Card(tr("О режиме","About Ghost Mode")) {
+                Text(tr("При выключении режима ваш выбор сохранится. Чтобы вернуть прежние настройки, включите их вручную в TikTok.",
+                        "Turning off Ghost Mode keeps your choices. To restore your previous settings, turn them back on in TikTok."))
+                    .tokFont(14).fixedSize(horizontal:false,vertical:true).padding(.vertical,13)
                 Divider()
-                Text(tr("Истории, репосты, лента друзей и набор текста не скрываются этим режимом. Персональных исключений у этих переключателей нет.",
-                        "This mode doesn’t hide Story views, reposts, Friends feed views or typing. These switches have no per-person exceptions."))
-                    .font(.footnote).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true).padding(.vertical,13)
+                Text(tr("Лайки, комментарии и набор текста остаются видны. Режим не скрывает просмотры историй, репостов и ленты друзей. Исключений для отдельных людей нет.",
+                        "Likes, comments and typing stay visible. Ghost Mode doesn’t hide views of Stories, reposts or the Friends feed. Individual exceptions aren’t available."))
+                    .tokFont(14).foregroundColor(TokPalette.detail).fixedSize(horizontal:false,vertical:true).padding(.vertical,13)
             }
         }.onAppear { status.bindSettings() }
         .animation(reduceMotion ? nil:.easeInOut(duration:0.22),value:model.config.wantsPrivacy)
@@ -463,11 +471,12 @@ struct PrivacyView: View {
     private func destination(_ key: PrivacyControl,_ title: String,_ symbol: String) -> some View {
         Button { Privacy.navigate(key) } label: {
             HStack(spacing:12) {
-                Image(systemName:symbol).frame(width:22)
-                Text(title)
+                Image(systemName:symbol).frame(width:22).accessibilityHidden(true)
+                Text(title).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                 Spacer()
-                Image(systemName:"arrow.up.right").font(.footnote.weight(.semibold)).foregroundColor(.secondary)
+                Image(systemName:"arrow.up.right").font(.footnote.weight(.semibold)).foregroundColor(.secondary).accessibilityHidden(true)
             }.frame(minHeight:50).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier("JerkTok.privacy.\(key.rawValue)")
+            .accessibilityHint(tr("Открыть настройки TikTok","Open TikTok settings"))
     }
 }

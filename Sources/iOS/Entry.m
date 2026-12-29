@@ -1,6 +1,7 @@
 #define JT_SWIFT 1
 #import "JerkTok.h"
 #import <objc/runtime.h>
+#import <stdatomic.h>
 #import <string.h>
 extern void JerkTokStart(void);
 @interface JTContinuation ()
@@ -10,6 +11,26 @@ extern void JerkTokStart(void);
 @implementation JTContinuation
 - (void)resume { dispatch_block_t call = _action; _action = nil; if (call) call(); }
 @end
+
+// Keep the exact association made by the native menu. Other Share actions
+// can have the same localized label, e.g. a photo, a story or a DM.
+@interface JTSaveItem : NSObject
+@property (nonatomic, weak) NSObject *channel;
+@property (nonatomic, weak) UIView *source;
+@end
+@implementation JTSaveItem
+@end
+static char saveItemKey;
+static NSUInteger selectingShareItem; // main queue only
+static NSString *nativeSaveType;
+void JTCloseDownloadPanel(NSObject *manager) {
+    if (!NSThread.isMainThread || ![manager isKindOfClass:NSClassFromString(@"TTKFeedInteractionLongPressPanelManager")]) return;
+    SEL sel = NSSelectorFromString(@"dismissLongPressViewControllerIfNeed");
+    Method m = class_getInstanceMethod(object_getClass(manager),sel);
+    if (!m || strcmp(method_getTypeEncoding(m),"v16@0:8")) return;
+    @try { ((void(*)(id,SEL))method_getImplementation(m))(manager,sel); }
+    @catch (NSException *exception) { return; }
+}
 static void JTChoose(JTDecision decide, NSObject *owner, NSString *role, id argument, dispatch_block_t invoke) {
     JTContinuation *next = [JTContinuation new];
     if ([argument isKindOfClass:UIView.class]) next.sourceView = argument;
@@ -276,6 +297,43 @@ BOOL JTPlaybackRate(NSObject *receiver, double rate) {
 
 static NSSet<NSString *> *activeRoles;
 static NSMutableSet<NSValue *> *installed;
+static IMP tabIndicator;
+BOOL JTTabSelection(UIView *bar, UIView *button) {
+    if (!NSThread.isMainThread || !tabIndicator || ![bar isKindOfClass:NSClassFromString(@"TTKTabBar")] ||
+        ![button isKindOfClass:NSClassFromString(@"TTKTabBarButton")] || ![button isDescendantOfView:bar]) return NO;
+    SEL sel = NSSelectorFromString(@"updateLiquidGlassSelectionIndicatorWithSelectedButton:animated:");
+    @try {
+        ((void(*)(id,SEL,id,BOOL))tabIndicator)(bar,sel,button,NO);
+        return YES;
+    } @catch (NSException *exception) { return NO; }
+}
+// Incoming batches can arrive off the main queue. A new consent epoch
+// invalidates pending deliveries even if the option was switched back on.
+static _Atomic(unsigned) JTDeliveryEpoch;
+static void JTDeliverText(NSArray *batch, unsigned epoch, JTEvent update, NSString *role) {
+    if (atomic_load(&JTDeliveryEpoch) != epoch || !(epoch & 1u)) return;
+    BOOL recall = [role isEqualToString:@"inboxRecall"];
+    Class text = NSClassFromString(recall ? @"AWEIMMessage":@"AWEIMTextMessage");
+    if (!text) return;
+    NSMutableArray *messages = [NSMutableArray array];
+    for (id item in batch) {
+        if ([item isKindOfClass:text]) [messages addObject:item];
+        if (messages.count == 1500) break;
+    }
+    if (!messages.count) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (atomic_load(&JTDeliveryEpoch) != epoch) return;
+        // A message update can also be an edit, reaction or delivery status.
+        // Never treat any of those as an unsend or import their contents.
+        if (recall) {
+            NSMutableArray *revoked = [NSMutableArray array];
+            for (NSObject *item in messages) {
+                if ([JTValue(item,@"recalled") isEqual:@YES]) [revoked addObject:item];
+            }
+            if (revoked.count) update(revoked.count == 1 ? revoked.firstObject : revoked,role);
+        } else { update(messages.count == 1 ? messages.firstObject : messages,role); }
+    });
+}
 NSUInteger JTBoundCount(void) { return installed.count; }
 
 // The dispatch table is deliberately closed. Never replace an inherited UIKit method.
@@ -291,7 +349,56 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
     const char *types = method_getTypeEncoding(m);
     IMP original = method_getImplementation(m);
     IMP adapted = NULL;
-    if (!strcmp(types,"v16@0:8")) {
+    if ([role isEqualToString:@"saveItem"] && !strcmp(types,"@32@0:8Q16@24")) {
+        adapted = imp_implementationWithBlock(^id(NSObject *owner, NSUInteger style, id source) {
+            id item = ((id(*)(id,SEL,NSUInteger,id))original)(owner,sel,style,source);
+            if (NSThread.isMainThread && [activeRoles containsObject:role] && object_getClass(owner)==cls &&
+                [item isKindOfClass:NSClassFromString(@"AWEShareItem")]) {
+                JTSaveItem *link = [JTSaveItem new];
+                link.channel = owner;
+                id type = JTValue(item,@"shareType");
+                if ([type isKindOfClass:NSString.class] && [type length] > 0) nativeSaveType = [type copy];
+                if ([source isKindOfClass:UIView.class]) link.source = source;
+                objc_setAssociatedObject(item,&saveItemKey,link,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            return item;
+        });
+    } else if (decide && [role isEqualToString:@"saveSelected"] && !strcmp(types,"v32@0:8Q16@24")) {
+        adapted = imp_implementationWithBlock(^(NSObject *owner, NSUInteger events, id source) {
+            // In 483034 collection selection emits 1. Appearance, disappearance,
+            // highlight and unhighlight emit 2/4/8/16. Never save on those.
+            if (events != 1 || !NSThread.isMainThread || ![activeRoles containsObject:role] ||
+                ![JTValue(owner,@"isEnabled") isEqual:@YES]) {
+                ((void(*)(id,SEL,NSUInteger,id))original)(owner,sel,events,source);
+                return;
+            }
+            JTSaveItem *link = objc_getAssociatedObject(owner,&saveItemKey);
+            NSObject *channel = link.channel;
+            if (!link && (!nativeSaveType || ![nativeSaveType isEqual:JTValue(owner,@"shareType")])) {
+                ((void(*)(id,SEL,NSUInteger,id))original)(owner,sel,events,source);
+                return;
+            }
+            void (^invoke)(void) = ^{
+                selectingShareItem++;
+                @try { ((void(*)(id,SEL,NSUInteger,id))original)(owner,sel,events,source); }
+                @finally { selectingShareItem--; }
+            };
+            if (channel) {
+                JTChoose(decide,channel,role,[source isKindOfClass:UIView.class] ? source : link.source,invoke);
+            } else { invoke(); }
+        });
+    } else if (decide && [role isEqualToString:@"savePrepared"] && !strcmp(types,"B16@0:8")) {
+        adapted = imp_implementationWithBlock(^BOOL(NSObject *owner) {
+            BOOL accepted = ((BOOL(*)(id,SEL))original)(owner,sel);
+            // A rebuilt menu item might not carry its original link. Only
+            // handle an already accepted preparation inside a real selection.
+            if (!accepted || !NSThread.isMainThread || !selectingShareItem || object_getClass(owner)!=cls ||
+                ![activeRoles containsObject:role]) return accepted;
+            __block BOOL resume = NO;
+            JTChoose(decide,owner,role,nil,^{ resume = YES; });
+            return resume;
+        });
+    } else if (!strcmp(types,"v16@0:8")) {
         adapted = imp_implementationWithBlock(^(NSObject *owner) {
             if (!NSThread.isMainThread || ![activeRoles containsObject:role]) {
                 ((void(*)(id,SEL))original)(owner,sel);
@@ -302,14 +409,32 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
             else { invoke(); if (update) update(owner,role); }
         });
     } else if (!strcmp(types,"v24@0:8@16")) {
+        BOOL buttonSetter = [method isEqualToString:@"setCommentButton:"] ||
+                            [method isEqualToString:@"setShareButton:"] || [method isEqualToString:@"setFavoriteButton:"];
         adapted = imp_implementationWithBlock(^(NSObject *owner, id argument) {
-            if (!NSThread.isMainThread || ![activeRoles containsObject:role]) {
+            if (!NSThread.isMainThread || ![activeRoles containsObject:role] || (buttonSetter && !argument)) {
                 ((void(*)(id,SEL,id))original)(owner,sel,argument);
                 return;
             }
             void (^invoke)(void) = ^{ ((void(*)(id,SEL,id))original)(owner,sel,argument); };
             if (decide) JTChoose(decide,owner,role,argument,invoke);
             else { invoke(); if (update) update(owner,role); }
+        });
+    } else if (update && [role isEqualToString:@"buttonLayout"] && !strcmp(types,"v36@0:8q16B24d28")) {
+        adapted = imp_implementationWithBlock(^(NSObject *owner, NSInteger value, BOOL localized, double width) {
+            ((void(*)(id,SEL,NSInteger,BOOL,double))original)(owner,sel,value,localized,width);
+            if (NSThread.isMainThread && [activeRoles containsObject:role]) update(owner,role);
+        });
+    } else if (update && [role isEqualToString:@"buttonLayout"] && !strcmp(types,"v40@0:8@16d24d32")) {
+        adapted = imp_implementationWithBlock(^(NSObject *owner, id text, double font, double width) {
+            ((void(*)(id,SEL,id,double,double))original)(owner,sel,text,font,width);
+            if (NSThread.isMainThread && [activeRoles containsObject:role]) update(owner,role);
+        });
+    } else if (update && !strcmp(types,"v28@0:8@16B24") && [role isEqualToString:@"tabs"]) {
+        if ([method isEqualToString:@"updateLiquidGlassSelectionIndicatorWithSelectedButton:animated:"]) tabIndicator = original;
+        adapted = imp_implementationWithBlock(^(NSObject *owner, id button, BOOL animated) {
+            ((void(*)(id,SEL,id,BOOL))original)(owner,sel,button,animated);
+            if (NSThread.isMainThread && [activeRoles containsObject:role]) update(owner,role);
         });
     } else if (update && !strcmp(types,"v24@0:8q16")) {
         adapted = imp_implementationWithBlock(^(NSObject *owner, NSInteger reason) {
@@ -327,7 +452,19 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
             if (NSThread.isMainThread && [activeRoles containsObject:role]) update(owner,role);
         });
     }
-    if (update && !strcmp(types,"v40@0:8@16@24@32")) {
+    if (update && [role isEqualToString:@"inboxDelivery"] && !strcmp(types,"v40@0:8@16Q24@32")) {
+        adapted = imp_implementationWithBlock(^(NSObject *owner, id messages, NSUInteger reason, id cache) {
+            unsigned epoch = atomic_load(&JTDeliveryEpoch);
+            ((void(*)(id,SEL,id,NSUInteger,id))original)(owner,sel,messages,reason,cache);
+            if ((epoch & 1u) && [messages isKindOfClass:NSArray.class]) JTDeliverText(messages,epoch,update,role);
+        });
+    } else if (update && [role isEqualToString:@"inboxRecall"] && !strcmp(types,"v40@0:8@16@24@32")) {
+        adapted = imp_implementationWithBlock(^(NSObject *owner, id messages, id conversation, id cache) {
+            unsigned epoch = atomic_load(&JTDeliveryEpoch);
+            ((void(*)(id,SEL,id,id,id))original)(owner,sel,messages,conversation,cache);
+            if ((epoch & 1u) && [messages isKindOfClass:NSArray.class]) JTDeliverText(messages,epoch,update,role);
+        });
+    } else if (update && !strcmp(types,"v40@0:8@16@24@32")) {
         adapted = imp_implementationWithBlock(^(NSObject *owner, id list, id cell, id index) {
             ((void(*)(id,SEL,id,id,id))original)(owner,sel,list,cell,index);
             if (NSThread.isMainThread && [activeRoles containsObject:role] && [cell isKindOfClass:UIView.class]) update(cell,role);
@@ -369,6 +506,9 @@ static void JTBind(NSString *name, NSString *method, NSString *role, JTEvent upd
 void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     NSSet *requested = [NSSet setWithArray:roles];
     if ([activeRoles isEqualToSet:requested]) return;
+    if ([activeRoles containsObject:@"inboxDelivery"] != [requested containsObject:@"inboxDelivery"]) {
+        atomic_fetch_add(&JTDeliveryEpoch,1u);
+    }
     activeRoles = requested;
     if (!installed) installed = [NSMutableSet set];
 #define VIEW(c,m,r) JTBind(@c,@m,@r,update,nil)
@@ -423,6 +563,9 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("AWECommentPanelBaseCell","configWithComment:","commentCell");
     VIEW("AWECommentPanelBaseCell","prepareForReuse","retire.commentCell");
     VIEW("TTKCommentPanelViewController","viewDidAppear:","discussion");
+    VIEW("TTKCommentPanelViewController","viewWillAppear:","commentOpening");
+    VIEW("TTKCommentPanelViewController","viewDidLayoutSubviews","commentLayout");
+    VIEW("TTKCommentPanelViewController","prepareForReuse","retire.discussion");
     VIEW("TTKCommentPanelViewController","commentContainerDidAppearOnScreen","discussion");
     VIEW("TTKCommentPanelViewController","viewDidDisappear:","retire.discussion");
     VIEW("TTKCommentPanelViewController","commentContainerDidDisappearOnScreen","retire.discussion");
@@ -458,6 +601,11 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("AWESubCommentFooterView","updateExpandButtonHiddenState","replies");
     VIEW("AWESubCommentFooterView","willDisplayWithCommentListManager:mainComment:","replies");
     VIEW("TTKPlayInteractionVideoTransformManager","shouldShrinkInComment","noShift");
+    VIEW("TTKFeedInteractionPlayerContainerElement","containerDidFullyDisplayWithReason:","commentPlayer");
+    VIEW("TTKFeedInteractionPlayerContainerElement","didUpdatePlayer","commentPlayer");
+    VIEW("TTKFeedInteractionPlayerContainerElement","setIsCommentPanelShowing:","commentPanelState");
+    VIEW("TTKFeedInteractionPlayerContainerElement","transformCurrentVideoWithConfig:","commentTransform");
+    VIEW("TTKFeedInteractionPlayerContainerElement","containerDidEndDisplaying","commentPlayerEnd");
     VIEW("TTKAvatar","render","avatar");
     VIEW("TTKAvatar","imageDidLoadWithImage:error:","avatar");
     VIEW("TTKAvatar","didFinishUpdateAwemeUser","avatar");
@@ -485,25 +633,91 @@ void JTConnect(NSArray<NSString *> *roles, JTEvent update, JTDecision decide) {
     VIEW("TTKProfileOtherViewController","didFinishUpdateAwemeUser","profile");
     VIEW("AWEIMInboxDMSectionController","viewControllerDidAppear:","inbox");
     VIEW("AWEIMInboxDMSectionController","viewControllerDidDisappear:","retire.inbox");
+    VIEW("AWEIMInboxDMSectionViewModel","initializeViewModel","inboxDelivery");
+    VIEW("AWEIMInboxDMSectionViewModel","didUpdateChatVMs:","inboxDelivery");
+    VIEW("AWEIMInboxDMSectionViewModel","setChatModels:","inboxDelivery");
+    VIEW("AWEIMInboxDMSectionViewModel","viewControllerDidAppear","inboxDelivery");
+    VIEW("AWEIMChatModel","updateWithLatestMsg:","inboxDelivery");
+    VIEW("AWEIMChatModel","setLatestMessage:","inboxDelivery");
+    VIEW("AWEIMChatModel","reloadDisplayText","inboxDelivery");
+    VIEW("TTKDirectMessageWidget","listViewDidUpdateData:","inboxDelivery");
+    VIEW("TTKDirectMessageWidget","pageDidAppear:","inboxDelivery");
+    VIEW("TikTokIMImplSwift.GlobalMessageEventNotifier","didInsertNewMessagesWithMessages:reason:messageConversationCache:","inboxDelivery");
+    VIEW("TikTokIMImplSwift.GlobalMessageEventNotifier","didUpdateMessagesWithMessages:conversationID:messageConversationCache:","inboxRecall");
     VIEW("AWEIMChatListCellContainerView","inboxCellDidConfigCell","chatPreview");
     VIEW("AWEIMChatListCellContainerView","inboxCellWillDisplay","chatPreview");
     VIEW("AWEIMChatListCellContainerView","inboxVCWillAppear","chatPreview");
     VIEW("AWEIMChatListCellContainerView","inboxVCDidAppear","chatPreview");
     VIEW("AWEIMChatListCellContainerView","inboxCellDidEndDisplay","retire.chatPreview");
     VIEW("AWEIMChatListCellContainerView","inboxCellPrepareForReuse","retire.chatPreview");
+    VIEW("AWEPlayInteractionAuthorElement","componentViewDidLoad","feedAuthor");
+    VIEW("AWEPlayInteractionAuthorElement","updateWithModel:","feedAuthor");
+    VIEW("AWEPlayInteractionAuthorElement","containerWillDisplay","feedAuthor");
+    VIEW("AWEPlayInteractionAuthorElement","updateAuthorLabel","feedAuthor");
+    VIEW("AWEPlayInteractionUserAvatarElement","componentViewDidLoad","feedAvatar");
+    VIEW("AWEPlayInteractionUserAvatarElement","updateWithModel:","feedAvatar");
+    VIEW("AWEPlayInteractionUserAvatarElement","containerWillDisplay","feedAvatar");
+    VIEW("AWEPlayInteractionUserAvatarElement","mountStateDidUpdate","feedAvatar");
+    VIEW("AWEPlayInteractionUserAvatarElement","updateAvatarMarkView","feedAvatar");
+    VIEW("AWEPlayInteractionMusicElement","componentViewDidLoad","feedDisc");
+    VIEW("AWEPlayInteractionMusicElement","updateWithModel:","feedDisc");
+    VIEW("AWEPlayInteractionMusicElement","containerWillDisplay","feedDisc");
+    VIEW("AWEPlayInteractionMusicElement","updateMusicButton","feedDisc");
+    VIEW("AWEPlayInteractionMusicInfoElement","componentViewDidLoad","feedSound");
+    VIEW("AWEPlayInteractionMusicInfoElement","updateWithModel:","feedSound");
+    VIEW("AWEPlayInteractionMusicInfoElement","containerWillDisplay","feedSound");
+    VIEW("AWEPlayInteractionMusicInfoElement","mountStateDidUpdate","feedSound");
+    VIEW("AWEPlayInteractionMusicInfoElement","updateMusicInfoView","feedSound");
+    VIEW("AWEPlayInteractionDescriptionElement","componentViewDidLoad","feedCaption");
+    VIEW("AWEPlayInteractionDescriptionElement","updateWithModel:","feedCaption");
+    VIEW("AWEPlayInteractionDescriptionElement","containerWillDisplay","feedCaption");
+    VIEW("AWEPlayInteractionDescriptionElement","configureWithLabels","feedCaption");
+    VIEW("AWEPlayInteractionDescriptionElement","configureWithScrollableLabels","feedCaption");
+    VIEW("TTKFeedRetagPOIBannerElement","componentViewDidLoad","feedPOI");
+    VIEW("TTKFeedRetagPOIBannerElement","updateWithModel:","feedPOI");
+    VIEW("TTKFeedRetagPOIBannerElement","containerWillDisplay","feedPOI");
+    VIEW("TTKPlayInteractionLikeElement","componentMount","likes");
+    VIEW("TTKPlayInteractionLikeElement","componentViewDidLoad","likes");
+    VIEW("TTKPlayInteractionLikeElement","refreshRightAreaBreakpointLayout","likes");
+    VIEW("TTKPlayInteractionLikeElement","updateWithModel:","likes");
     VIEW("TTKPlayInteractionLikeElement","containerWillDisplay","likes");
     VIEW("TTKPlayInteractionLikeElement","mountStateDidUpdate","likes");
+    VIEW("AWEPlayInteractionCommentElement","componentMount","comments");
+    VIEW("AWEPlayInteractionCommentElement","setCommentButton:","comments");
+    VIEW("AWEPlayInteractionCommentElement","updateWithModel:","comments");
     VIEW("AWEPlayInteractionCommentElement","containerWillDisplay","comments");
     VIEW("AWEPlayInteractionCommentElement","mountStateDidUpdate","comments");
-    VIEW("AWEPlayInteractionCommentElement","containerDidEndDisplaying","retire.comments");
+    VIEW("AWEPlayInteractionShareElement","componentMount","shares");
+    VIEW("AWEPlayInteractionShareElement","setShareButton:","shares");
+    VIEW("AWEPlayInteractionShareElement","updateWithModel:","shares");
     VIEW("AWEPlayInteractionShareElement","containerWillDisplay","shares");
     VIEW("AWEPlayInteractionShareElement","mountStateDidUpdate","shares");
-    VIEW("AWEPlayInteractionShareElement","containerDidEndDisplaying","retire.shares");
+    VIEW("TTKPlayInteractionFavoriteElement","componentMount","saves");
+    VIEW("TTKPlayInteractionFavoriteElement","setFavoriteButton:","saves");
+    VIEW("TTKPlayInteractionFavoriteElement","updateWithModel:","saves");
     VIEW("TTKPlayInteractionFavoriteElement","containerWillDisplay","saves");
     VIEW("TTKPlayInteractionFavoriteElement","mountStateDidUpdate","saves");
+    VIEW("AWEFeedVideoButton","setLabel:","buttonLayout");
+    VIEW("AWEFeedVideoButton","layoutSubviews","buttonLayout");
+    VIEW("AWEFeedVideoButton","hideLabel:","buttonLayout");
+    VIEW("AWEFeedVideoButton","setLabelString:","buttonLayout");
+    VIEW("AWEFeedVideoButton","resetLabel","buttonLayout");
+    VIEW("AWEFeedVideoButton","setNarrowLabelString:","buttonLayout");
+    VIEW("AWEFeedVideoButton","setLabelStringWithNumber:needLocalFormat:maxWidth:","buttonLayout");
+    VIEW("AWEFeedVideoButton","setLabelString:fontSize:maxWidth:","buttonLayout");
     VIEW("TTKTabBar","layoutSubviews","tabs");
+    VIEW("TTKTabBar","updateLiquidGlassSelectionIndicatorWithSelectedButton:animated:","tabs");
+    VIEW("TTKTabBar","updateLiquidGlassSelectionIndicatorForDeferredPrimarySwitchWithSelectedButton:animated:","tabs");
+    VIEW("TikTokFeedTabControl","layoutSubviews","feedTabs");
+    VIEW("TikTokFeedTabControl","didChangeTab","feedTabs");
+    VIEW("TikTokFeedTabControl","updateIndicatorScrollOffset:","feedTabs");
+    VIEW("TikTokFeedTabControl","onFinishLayout","feedTabs");
     VIEW("TTKTabBarButton","onTapWithSender:","tabTapped");
     VIEW("TTKTabBarButton","onDoubleTapWithSender:","tabTapped");
+    VIEW("AWEDownloadShareChannel","makeItemWithStyle:inView:","saveItem");
+    ACTION("AWEShareItem","sendEvents:withView:","saveSelected");
+    ACTION("AWEDownloadShareChannel","prepareToShare","savePrepared");
+    ACTION("TTKFeedInteractionLongPressPanelManager","longPressDownload","saveLongPress");
     ACTION("TTKFeedInteractionLikeManager","onLikeButtonClicked","likeVideo");
     ACTION("TTKFeedInteractionLikeManager","onLikeButtonClickedWithEnterMethod:","likeVideo");
     ACTION("TTKFeedInteractionLikeManager","doubleTapLikeWithAnimation:","double");

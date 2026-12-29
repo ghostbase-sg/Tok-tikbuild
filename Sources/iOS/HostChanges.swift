@@ -34,6 +34,8 @@ struct HostChanges {
                 old.tabIcons != new.tabIcons || !lists.isDisjoint(with:[.tabOrder,.hiddenTabs]) ||
                 !flags.isDisjoint(with:[.dock,.glass,.centered,.noTitles,.tabIndicator])
         case "cover": return locale || flags.contains(.profileStats)
+        case "feedAvatar": return !flags.isDisjoint(with:[.hideAvatar,.hideFollow])
+        case "feedAuthor","feedDisc","feedSound","feedCaption","feedPOI": return false
         case "header":
             return lists.contains(.topTabs) || !flags.isDisjoint(with:[.hideTako,.hideSearch,.hideLive,.oled])
         case "profileSurface","commentPhoto":

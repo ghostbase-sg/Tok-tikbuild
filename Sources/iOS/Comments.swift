@@ -202,7 +202,7 @@ extension Effect {
                 awaitCommentList(vc,view,opacity:CGFloat(c.opacity))
             }
         }
-        if c[.noShift] { keepVideoPosition(whileShowing:vc) }
+        if c[.noShift] { CommentLayout.receive(vc,"discussion") }
         if let table {
             if c.changesCommentCells {
                 for cell in table.visibleCells where matches(cell,"AWECommentPanelBaseCell") {
@@ -247,33 +247,6 @@ extension Effect {
         }
         // Empty lists have no cell callbacks. Retry once after presentation.
         later(0.35) { [weak temporary] _,_ in temporary?.reflow?() }
-    }
-    private func keepVideoPosition(whileShowing vc: NSObject) {
-        // The native shouldShrinkInComment decision runs before presentation.
-        // Also handle a visible panel when the user has just enabled the option.
-        guard let controller = Host.instance.post, let area = controller.viewIfLoaded, area.displayed,
-              let post = obj(controller,"model"), !yes(post,"isLive") else { return }
-        var views = [area]
-        if let player = obj(controller,"videoController"), Playback.belongs(player,to:post,in:area),
-           let surface = obj(player,"view") as? UIView {
-            var candidate: UIView? = surface
-            while let current = candidate, current !== area, current.isDescendant(of:area) {
-                if current.bounds.width >= area.bounds.width*0.8 { views.append(current) }
-                candidate = current.superview
-            }
-        }
-        for v in views {
-            let transform = v.transform
-            guard abs(transform.b) < 0.001, abs(transform.c) < 0.001, transform.a > 0.3, transform.a < 0.995,
-                  abs(transform.a-transform.d) < 0.015, transform.ty <= 0 else { continue }
-            v.transform = .identity
-            rollback.append { [weak v,weak vc,weak controller,weak post] in
-                guard !Model.shared.config[.noShift], (vc as? UIViewController)?.viewIfLoaded?.displayed == true,
-                      let post, obj(controller,"model") === post, v?.transform == .identity else { return }
-                v?.transform = transform
-            }
-            break
-        }
     }
     func comment(_ cell:UIView,revealed: Bool = false) {
         let c = Model.shared.config

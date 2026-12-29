@@ -10,9 +10,9 @@ final class MediaDownload: NSObject, URLSessionDownloadDelegate, @unchecked Send
     private let file: String
     private let kind: MediaSource.Kind
     private let limit: Int
-    // nil denotes a non-video export. An empty set still requires all
+    // nil denotes a non-video export. Empty exclusions still require all
     // direct-video checks on the request, redirects and final response.
-    private let directExclusions: Set<URL>?
+    private let directExclusions: VideoExclusions?
     private weak var checkedResponse: HTTPURLResponse?
     private let report: @MainActor @Sendable (Int64,Int64) -> Void
     private var completion: CheckedContinuation<Output,Error>?
@@ -25,7 +25,7 @@ final class MediaDownload: NSObject, URLSessionDownloadDelegate, @unchecked Send
     // malformed files and partial responses.
     private(set) var completedBytes = 0
 
-    init(folder: URL,index: Int,kind: MediaSource.Kind,limit: Int,directExclusions: Set<URL>? = nil,
+    init(folder: URL,index: Int,kind: MediaSource.Kind,limit: Int,directExclusions: VideoExclusions? = nil,
          report: @escaping @MainActor @Sendable (Int64,Int64) -> Void) {
         self.folder = folder
         self.file = String(format:"TikTok-%03d",index+1)
@@ -35,14 +35,19 @@ final class MediaDownload: NSObject, URLSessionDownloadDelegate, @unchecked Send
         self.report = report
     }
 
-    private func allowed(_ url: URL) -> Bool {
-        guard let directExclusions else { return MyPost.allowed(url) }
-        return DirectVideo.allows(url,excluding:directExclusions)
+    private func validation(_ url: URL) -> TransferError? {
+        guard let directExclusions else { return MyPost.allowed(url) ? nil:.denied }
+        switch DirectVideo.assess(url,excluding:directExclusions) {
+        case .clean,.unknown: return nil
+        case .ordinary: return .ordinaryCopy
+        case .unsupported: return .unsupported
+        case .denied: return .denied
+        }
     }
 
     func start(_ url: URL,in session: URLSession) async throws -> Output {
         try Task.checkCancellation()
-        guard allowed(url) else { throw TransferError.denied }
+        if let failure = validation(url) { throw failure }
         guard limit > 12 else { throw JTError.tooLarge }
         let request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,
                                  timeoutInterval:session.configuration.timeoutIntervalForRequest)
@@ -70,8 +75,13 @@ final class MediaDownload: NSObject, URLSessionDownloadDelegate, @unchecked Send
         redirects += 1
         checkedResponse = nil
         guard !cancelled, result == nil else { completionHandler(nil); return }
-        guard let url = request.url, allowed(url) else {
+        guard let url = request.url else {
             result = .failure(TransferError.denied)
+            completionHandler(nil)
+            return
+        }
+        if let failure = validation(url) {
+            result = .failure(failure)
             completionHandler(nil)
             return
         }
@@ -85,9 +95,12 @@ final class MediaDownload: NSObject, URLSessionDownloadDelegate, @unchecked Send
         // HTTPURLResponse is immutable. Do not parse a long video URL again
         // for every chunk in the same response.
         if response === checkedResponse { return nil }
-        guard let url = response.url, allowed(url) else { return .denied }
         switch response.statusCode {
-        case 200: checkedResponse = response; return nil
+        case 200:
+            guard let url = response.url else { return .denied }
+            if let failure = validation(url) { return failure }
+            checkedResponse = response
+            return nil
         case 401,403,407,451: return .denied
         case 429: return .limited
         default: return .fileExpired
