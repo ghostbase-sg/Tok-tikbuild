@@ -73,6 +73,7 @@ final class Effect {
     weak var toolPost: NSObject?
     weak var feedRoot: UIView?
     weak var toolButton: Control?
+    weak var trigger: PostActionTrigger?
     var quickActionTitle: String?
     var checkedTools = false
     var settled = false
@@ -101,6 +102,7 @@ final class Effect {
         toolPost = nil
         feedRoot = nil
         toolButton = nil
+        trigger = nil
         quickActionTitle = nil
         checkedTools = false
         settled = false
@@ -296,7 +298,7 @@ final class Host: NSObject {
         effects.removeObject(forKey:item)
         if item === post { post = nil }
     }
-    private func centered(_ view: UIView?) -> Bool {
+    func centered(_ view: UIView?) -> Bool {
         guard let view, let window = view.window, view.displayed else { return false }
         return view.convert(view.bounds,to:window).contains(CGPoint(x:window.bounds.midX,y:window.bounds.midY))
     }
@@ -406,8 +408,13 @@ final class Host: NSObject {
                         if !lateLabels, state.checkedTools, let model {
                             let title = Media.quickTitle(model)
                             let expectsButton = title != nil || (c[.focusMode] && PostTools.focus)
+                            let expectsMenu = PostTools.offersMenu(for:model,hasButton:expectsButton,config:c)
                             if title == state.quickActionTitle,
-                               expectsButton == (state.toolButton?.superview === root) { return }
+                               expectsButton == (state.toolButton?.superview === root),
+                               expectsMenu == (state.trigger?.isAttached(to:root) == true) {
+                                state.trigger?.refreshAccessibility()
+                                return
+                            }
                         }
                     }
                 }

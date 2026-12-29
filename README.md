@@ -40,7 +40,7 @@ bash Scripts/linux.sh build
 bash Scripts/linux.sh release
 ```
 
-`build` updates changed objects and their dependencies in `build/arch-ios/work/main/build/out`. Use `JT_JOBS` for compiler parallelism and `JT_WORK` for an independent worker. `release` builds an optimized unsigned dylib and framework in `dist/Build5`.
+`build` updates changed objects and their dependencies in `build/arch-ios/work/main/build/out`. Use `JT_JOBS` for compiler parallelism and `JT_WORK` for an independent worker. `release` writes the standalone optimized library, framework and ZIP to `dist/Build5-library`. This keeps the last complete IPA and its matching binaries together.
 
 Local packaging requires the verified unsigned JerkTok Build 4 already present in `dist/Build4` or supplied as the last argument. Only the JerkTok framework executable and its Info.plist are replaced.
 
@@ -50,7 +50,7 @@ bash Scripts/linux.sh ipa
 bash Scripts/linux.sh verify
 ```
 
-`quick-ipa` packages the incremental build inside the worker. `ipa` packages the optimized release in `dist/Build5`. With the base available, `verify` compares every other member against Build 4. Signing is separate.
+`quick-ipa` packages the incremental build inside the worker. `ipa` produces the complete optimized set (IPA, dylib, framework and ZIP) in `dist/Build5`. With the base available, `verify` compares every other member against Build 4. Signing is separate.
 
 ## macOS and verification
 

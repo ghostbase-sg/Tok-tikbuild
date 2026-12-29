@@ -28,8 +28,8 @@ enum DisplayComment {
     }
 
     static func table(_ owner: NSObject?,_ root: UIView?) -> UITableView? {
-        if let list = obj(owner,"listTableView") as? UITableView { return list }
         guard let root else { return nil }
+        if let list = obj(owner,"listTableView") as? UITableView { return list.isDescendant(of:root) ? list:nil }
         return Visible.nodes(root,budget:420).compactMap { $0 as? UITableView }.first {
             $0.visibleCells.contains { matches($0,"AWECommentPanelBaseCell") }
         }
@@ -107,7 +107,9 @@ final class DiscussionSearch: NSObject, UITextFieldDelegate {
         container = root
         list = DisplayComment.table(owner,root)
         let header = obj(owner,"listHeaderView") as? UIView
-        let parent = header.flatMap { $0.displayed && $0.bounds.width > 160 && $0.bounds.height >= 38 ? $0:nil } ?? root
+        let parent = header.flatMap {
+            $0.isDescendant(of:root) && $0.displayed && $0.bounds.width > 160 && $0.bounds.height >= 38 ? $0:nil
+        } ?? root
         let y = parent === root ? root.safeAreaInsets.top:0
         let centerY = y + min(32,max(20,(parent === root ? 44:parent.bounds.height)/2))
         button.tintColor = .label
@@ -275,8 +277,8 @@ final class DiscussionSearch: NSObject, UITextFieldDelegate {
     // A reused panel can retain the same list and manager while switching
     // videos. A result belonging to the old post must never scroll the new one.
     private func liveList() -> UITableView? {
-        guard Model.shared.config[.searchComments], let owner, let list, list.displayed, tools.displayed,
-              list.window === tools.window else { return nil }
+        guard Model.shared.config[.searchComments], let owner, let container, let list, list.displayed, tools.displayed,
+              list.isDescendant(of:container), list.window === tools.window else { return nil }
         if let current = obj(owner,"listTableView") as? UITableView, current !== list { return nil }
         let managerPost = obj(obj(owner,"listManager"),"awemeModel")
         let current = obj(owner,"model") ?? managerPost

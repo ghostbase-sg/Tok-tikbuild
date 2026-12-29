@@ -52,7 +52,12 @@ enum NativeChecks {
     private static func checkRow(_ window: UIWindow,source: Rows) async {
         let vc = UIViewController()
         window.rootViewController = vc
-        window.makeKeyAndVisible()
+        if !window.isKeyWindow { window.makeKeyAndVisible() }
+        // The row may present immediately, so let UIKit attach its presenter
+        // before sending the first touch or accessibility activation.
+        await withCheckedContinuation { (done:CheckedContinuation<Void,Never>) in
+            DispatchQueue.main.async { done.resume() }
+        }
         window.layoutIfNeeded()
         let base = UIEdgeInsets(top:8,left:3,bottom:15,right:4)
         func makeList(_ inset:UIEdgeInsets) -> UICollectionView {
@@ -150,6 +155,10 @@ enum NativeChecks {
         }
     }
 
+    private final class CommentPanel: NSObject {
+        @objc weak var listTableView: UITableView?
+    }
+
     private static func checkCommentBackdrop(_ window:UIWindow,source:Rows) {
         // Old backups store opacity, while the new slider presents transparency.
         let saved = Data(#"{"schema":1,"language":"ru","enabled":["saveMedia"],"lists":{},"accent":"rose","mine":"system","others":"system","myRadius":0.3,"otherRadius":0.3,"opacity":0.4,"speed":1}"#.utf8)
@@ -233,6 +242,34 @@ enum NativeChecks {
             precondition(planes.map(\.backgroundColor) == before, "Comment backgrounds did not recover")
             unchangedContent()
         }
+        // A panel can point to a table that is still in another visible
+        // hierarchy. Leave even its header and background alone until mounted.
+        let panel = CommentPanel()
+        panel.listTableView = table
+        let pending = UIView(frame:window.bounds)
+        pending.backgroundColor = .white
+        window.addSubview(pending)
+        defer { pending.removeFromSuperview() }
+        precondition(DisplayComment.table(panel,root) === table)
+        precondition(DisplayComment.table(panel,pending) == nil)
+        sheet.discussionBackground(pending,table:table,opacity:0.4)
+        precondition(planes.map(\.backgroundColor) == before, "Detached table changed")
+        sheet.undo()
+        var delayed = Settings()
+        delayed.opacity = 0.4
+        Model.shared.config = delayed
+        sheet.owner = panel
+        sheet.discussion(panel,pending)
+        precondition(abs(fill(pending)-0.4) < 0.01 && planes.map(\.backgroundColor) == before)
+        pending.addSubview(root)
+        precondition(DisplayComment.table(panel,pending) === table)
+        withExtendedLifetime(panel) { cell.comment(row) }
+        precondition(abs(fill(pending)-0.4) < 0.01, "Late list tinted the sheet twice")
+        precondition(planes.allSatisfy { fill($0) < 0.01 }, "Late list kept an opaque background")
+        unchangedContent()
+        cell.undo()
+        sheet.undo()
+        precondition(pending.backgroundColor == .white && planes.map(\.backgroundColor) == before)
         // A cell can acquire a different fill from TikTok before a reuse
         // callback arrives. The cleanup must leave that update in place.
         cell.commentRow(row)
@@ -255,6 +292,14 @@ enum NativeChecks {
         precondition(section.backgroundConfiguration?.backgroundColor == .clear)
         sheet.undo()
         precondition(section.backgroundConfiguration?.backgroundColor == .orange)
+        sheet.commentSection(section)
+        guard var resized = section.backgroundConfiguration else { fatalError("Missing header fill") }
+        resized.cornerRadius = 13
+        resized.backgroundInsets.leading = 7
+        section.backgroundConfiguration = resized
+        sheet.undo()
+        precondition(section.backgroundConfiguration?.backgroundColor == .orange)
+        precondition(section.backgroundConfiguration?.cornerRadius == 13 && section.backgroundConfiguration?.backgroundInsets.leading == 7)
         sheet.commentSection(section)
         configuration.backgroundColor = .purple
         section.backgroundConfiguration = configuration

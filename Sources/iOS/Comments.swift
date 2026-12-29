@@ -183,6 +183,10 @@ private final class CommentAccessory: UIView, JTDecoration {
 }
 
 extension Effect {
+    // A panel can appear before its list. Only panels in that brief state
+    // need a signal from the first visible comment.
+    private static let waitingSheets = NSMapTable<UIView,Effect>.weakToWeakObjects()
+
     func discussion(_ vc:NSObject,_ view:UIView) {
         let c = Model.shared.config
         let table = DisplayComment.table(vc,view)
@@ -192,13 +196,10 @@ extension Effect {
             search.attach(view,to:self)
         }
         if c.opacity < 1 {
-            discussionBackground(view,table:table,opacity:CGFloat(c.opacity),controller:vc)
             if let table {
-                for section in Set((table.indexPathsForVisibleRows ?? []).map(\.section)) {
-                    for element in [table.headerView(forSection:section),table.footerView(forSection:section)] {
-                        if let element { Host.instance.receive(element,"commentSection") }
-                    }
-                }
+                paintDiscussion(vc,view,table,opacity:CGFloat(c.opacity))
+            } else {
+                awaitCommentList(vc,view,opacity:CGFloat(c.opacity))
             }
         }
         if c[.noShift] { keepVideoPosition(whileShowing:vc) }
@@ -214,6 +215,38 @@ extension Effect {
                 }
             }
         }
+    }
+    private func paintDiscussion(_ vc:NSObject,_ view:UIView,_ table:UITableView,opacity:CGFloat) {
+        discussionBackground(view,table:table,opacity:opacity,controller:vc)
+        for section in Set((table.indexPathsForVisibleRows ?? []).map(\.section)) {
+            for element in [table.headerView(forSection:section),table.footerView(forSection:section)] {
+                if let element { Host.instance.receive(element,"commentSection") }
+            }
+        }
+    }
+    private func awaitCommentList(_ vc:NSObject,_ view:UIView,opacity:CGFloat) {
+        // Keep the search bar and the video transform intact. Restore just
+        // the temporary tint before recomputing the full stack of backgrounds.
+        let temporary = Effect()
+        temporary.discussionBackground(view,table:nil,opacity:opacity,controller:vc)
+        Self.waitingSheets.setObject(temporary,forKey:view)
+        rollback.append { [weak view] in
+            if let view, Self.waitingSheets.object(forKey:view) === temporary {
+                Self.waitingSheets.removeObject(forKey:view)
+            }
+            temporary.undo()
+        }
+        temporary.reflow = { [weak self,weak view,weak vc,weak temporary] in
+            guard let self, let view, let vc, let temporary, view.displayed,
+                  Self.waitingSheets.object(forKey:view) === temporary,
+                  CGFloat(Model.shared.config.opacity) == opacity,
+                  let table = DisplayComment.table(vc,view) else { return }
+            Self.waitingSheets.removeObject(forKey:view)
+            temporary.undo()
+            self.paintDiscussion(vc,view,table,opacity:opacity)
+        }
+        // Empty lists have no cell callbacks. Retry once after presentation.
+        later(0.35) { [weak temporary] _,_ in temporary?.reflow?() }
     }
     private func keepVideoPosition(whileShowing vc: NSObject) {
         // The native shouldShrinkInComment decision runs before presentation.
@@ -246,7 +279,16 @@ extension Effect {
         let c = Model.shared.config
         let filtering = !c[.commentWords].isEmpty || !c[.mutedCommenters].isEmpty
         guard c.changesCommentCells else { return }
-        if c.opacity < 1 { commentRow(cell) }
+        if c.opacity < 1 {
+            if Self.waitingSheets.count > 0 {
+                var ancestor = cell.superview
+                while let view = ancestor {
+                    if let sheet = Self.waitingSheets.object(forKey:view) { sheet.reflow?(); break }
+                    ancestor = view.superview
+                }
+            }
+            commentRow(cell)
+        }
         guard let item = obj(cell,"commentModel"), matches(item,"AWECommentModel"), !yes(item,"isVideoTitle") else { return }
         let text = filtering || c[.copyText] ? (string(item,"content") ?? ""):""
         let author = c[.commentAuthors] || !c[.mutedCommenters].isEmpty ? DisplayComment.handle(item):nil

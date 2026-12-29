@@ -4,6 +4,24 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 app="$PWD/build/Capture.app"
 mkdir -p "$app" build/previews
+xcrun simctl list runtimes
+udid="$(xcrun simctl list devices available -j | python3 -c 'import json,sys
+entries=json.load(sys.stdin)["devices"]
+ios=sorted([k for k in entries if ".iOS-" in k],reverse=True)
+devices=[d for k in ios for d in entries[k] if d["name"].startswith("iPhone")]
+sizes=("iPhone 14 Pro","iPhone 15 Pro","iPhone 16 Pro","iPhone 17 Pro")
+print(next((d["udid"] for name in sizes for d in devices if d["name"]==name),devices[0]["udid"] if devices else ""))')"
+if test -z "$udid"; then
+  udid="$(xcrun simctl create JerkTokCapture com.apple.CoreSimulator.SimDeviceType.iPhone-16)"
+fi
+echo "Testing $udid"
+# Start the hosted simulator while compiling the screens. Avoid a
+# background boot on a developer's personal Mac.
+boot=""
+if [[ "${GITHUB_ACTIONS:-}" == "true" && "${RUNNER_ENVIRONMENT:-}" == "github-hosted" ]]; then
+  xcrun simctl bootstatus "$udid" -b &
+  boot=$!
+fi
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 export SDKROOT="$sdk"
 arch="$(uname -m)"
@@ -21,7 +39,7 @@ cat > build/Capture.simulated.xcent <<PLIST
 PLIST
 plutil -lint build/Capture.simulated.xcent
 xcrun --sdk iphonesimulator clang -isysroot "$sdk" -target "$target" -fobjc-arc -c Sources/iOS/Entry.m -o build/EntrySim.o
-xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -sdk "$sdk" -target "$target" \
+xcrun --sdk iphonesimulator swiftc -swift-version 5 -whole-module-optimization -Onone -parse-as-library -sdk "$sdk" -target "$target" \
   -module-name JerkTok -Xcc -DJT_SWIFT=1 -import-objc-header Sources/iOS/JerkTok.h \
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker build/Capture.simulated.xcent \
   Sources/Core/*.swift Sources/iOS/*.swift Tests/Capture.swift Tests/Native.swift build/EntrySim.o -o "$app/Capture"
@@ -44,18 +62,7 @@ cat > "$app/Info.plist" <<'PLIST'
 PLIST
 codesign --force --sign - "$app"
 unset SDKROOT
-xcrun simctl list runtimes
-udid="$(xcrun simctl list devices available -j | python3 -c 'import json,sys
-entries=json.load(sys.stdin)["devices"]
-ios=sorted([k for k in entries if ".iOS-" in k],reverse=True)
-devices=[d for k in ios for d in entries[k] if d["name"].startswith("iPhone")]
-sizes=("iPhone 14 Pro","iPhone 15 Pro","iPhone 16 Pro","iPhone 17 Pro")
-print(next((d["udid"] for name in sizes for d in devices if d["name"]==name),devices[0]["udid"] if devices else ""))')"
-if test -z "$udid"; then
-  udid="$(xcrun simctl create JerkTokCapture com.apple.CoreSimulator.SimDeviceType.iPhone-16)"
-fi
-echo "Testing $udid"
-xcrun simctl bootstatus "$udid" -b
+if [[ -n "$boot" ]]; then wait "$boot"; else xcrun simctl bootstatus "$udid" -b; fi
 xcrun simctl install "$udid" "$app"
 root="$(xcrun simctl get_app_container "$udid" "$id" data)/Documents"
 touch build/started

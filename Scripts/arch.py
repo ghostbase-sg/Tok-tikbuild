@@ -190,8 +190,14 @@ def compile_module(mode):
         put(obj/"map.json",json.dumps(mapping,sort_keys=True).encode())
         objects=[Path(mapping[name]["object"]) for name in swift]
         if len(old)!=2 or old[1]!=key:
+            # With only master.priors removed the Swift driver can reconstruct
+            # the previous graph from per-file dependencies. A new SDK, bridge
+            # or compiler recipe needs fresh objects as well as a fresh graph.
             for file in ("master.swiftdeps","master.priors"):
                 (obj/file).unlink(missing_ok=True)
+            for name in swift:
+                for path in mapping[name].values():
+                    Path(path).unlink(missing_ok=True)
         before={p:p.stat().st_mtime_ns for p in objects if p.exists()}
         run(flags+["-incremental","-enable-batch-mode","-driver-batch-count",str(count),"-j",str(count),
                    "-emit-dependencies","-driver-show-incremental","-output-file-map",obj/"map.json","-c"]+swift,
@@ -243,10 +249,13 @@ def verify_zip(folder):
 
 def publish(out,src_hash,base=None):
     require(digest(sources())==src_hash,"New edits were made during compilation. Run again to publish a current build.")
-    DIST.parent.mkdir(parents=True,exist_ok=True)
+    # A library-only release must never replace files beside an older IPA.
+    # An ipa build always stages a complete, matching set in the main folder.
+    destination = DIST if base is not None else DIST.with_name(DIST.name+"-library")
+    destination.parent.mkdir(parents=True,exist_ok=True)
     # Validate a complete candidate next to dist before replacing any output.
     # A bad base or a full disk during packaging leaves the last build usable.
-    with tempfile.TemporaryDirectory(prefix=".JerkTok-stage-",dir=DIST.parent) as tmp:
+    with tempfile.TemporaryDirectory(prefix=".JerkTok-stage-",dir=destination.parent) as tmp:
         stage=Path(tmp)
         for name in OUTPUTS+["SHA256SUMS"]:
             put(stage/name,(out/name).read_bytes())
@@ -274,12 +283,12 @@ def publish(out,src_hash,base=None):
             fcntl.flock(lock,fcntl.LOCK_EX)
             require(digest(sources())==src_hash,"Sources changed during packaging. Rebuild before publishing.")
             for name in files:
-                (DIST/name).parent.mkdir(parents=True,exist_ok=True)
+                (destination/name).parent.mkdir(parents=True,exist_ok=True)
             for name in files:
-                os.replace(stage/name,DIST/name)
+                os.replace(stage/name,destination/name)
         if base is not None:
-            print(DIST/ARCHIVE)
-        print(DIST/ZIP_NAME)
+            print(destination/ARCHIVE)
+        print(destination/ZIP_NAME)
 
 
 def main():

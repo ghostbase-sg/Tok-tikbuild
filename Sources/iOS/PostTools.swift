@@ -17,6 +17,11 @@ enum PostTools {
         layer?.shadowRadius = 2
         layer?.shadowOffset = CGSize(width:0,height:1)
     }
+    static func offersMenu(for post:NSObject,hasButton:Bool,config:Settings) -> Bool {
+        hasButton || config.extraPostActions ||
+            (!yes(post,"isLive") && !yes(post,"isAds") && obj(post,"video") != nil)
+    }
+
     static var speeds: [Double] { (1...12).map { Double($0)/4 } }
     static func speedTitle(_ rate: Double) -> String {
         rate.formatted(.number.locale(Locale(identifier:Model.shared.ru ? "ru":"en")).precision(.fractionLength(0...2))) + "×"
@@ -123,6 +128,7 @@ final class PostActionTrigger: NSObject, UIGestureRecognizerDelegate {
     private weak var hold:UILongPressGestureRecognizer?
     private weak var accessibilityTarget:UIView?
     private weak var accessibilityAction:UIAccessibilityCustomAction?
+    private var hadAccessibilityActions = false
     private let open:() -> Void
     init(in view:UIView,button:Control?,open:@escaping () -> Void) {
         self.button = button
@@ -144,12 +150,49 @@ final class PostActionTrigger: NSObject, UIGestureRecognizerDelegate {
             button.addGestureRecognizer(press)
             hold = press
         }
-        let target = button ?? view
+        if button == nil && !view.isAccessibilityElement {
+            for event in [UIAccessibility.voiceOverStatusDidChangeNotification,
+                          UIAccessibility.switchControlStatusDidChangeNotification] {
+                NotificationCenter.default.addObserver(self,selector:#selector(refreshAccessibility),name:event,object:nil)
+            }
+        }
+        refreshAccessibility()
+    }
+    func isAttached(to view:UIView) -> Bool { tap?.view === view }
+    // A non-accessible container is not a VoiceOver stop. Prefer Share or an
+    // existing media control without converting the post into a single element.
+    static func accessibleControl(in view:UIView) -> UIView? {
+        var fallback:UIView?
+        for v in Visible.nodes(view,budget:340) where v !== view && v.isAccessibilityElement &&
+            (v is UIControl || v.accessibilityTraits.contains(.button)) {
+            if let control = v as? UIControl, !control.isEnabled { continue }
+            guard !v.accessibilityElementsHidden && v.displayed else { continue }
+            switch Recognition.overlay(Visible.title(v)) {
+            case .shares: return v
+            case .comments,.likes,.saves: if fallback == nil { fallback = v }
+            default: break
+            }
+        }
+        return fallback
+    }
+    @objc func refreshAccessibility() {
+        guard let view = tap?.view else { return }
+        let target:UIView?
+        if let button { target = button }
+        else if view.isAccessibilityElement { target = view }
+        else if UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning {
+            target = Self.accessibleControl(in:view)
+        } else { target = nil }
+        if let target, target === accessibilityTarget, let action = accessibilityAction,
+           target.accessibilityCustomActions?.contains(where:{ $0 === action }) == true { return }
+        removeAccessibilityAction()
+        guard let target else { return }
         let more = UIAccessibilityCustomAction(name:tr("Действия с публикацией","Post actions")) { [weak self] _ in
             guard let self else { return false }
             self.open()
             return true
         }
+        hadAccessibilityActions = target.accessibilityCustomActions != nil
         target.accessibilityCustomActions = (target.accessibilityCustomActions ?? []) + [more]
         accessibilityTarget = target
         accessibilityAction = more
@@ -157,11 +200,17 @@ final class PostActionTrigger: NSObject, UIGestureRecognizerDelegate {
     func detach() {
         if let tap { tap.view?.removeGestureRecognizer(tap) }
         if let hold { hold.view?.removeGestureRecognizer(hold) }
+        NotificationCenter.default.removeObserver(self)
+        removeAccessibilityAction()
+    }
+    private func removeAccessibilityAction() {
         if let target = accessibilityTarget, let action = accessibilityAction,
            var actions = target.accessibilityCustomActions, actions.contains(where:{ $0 === action }) {
             actions.removeAll { $0 === action }
-            target.accessibilityCustomActions = actions.isEmpty ? nil:actions
+            target.accessibilityCustomActions = !hadAccessibilityActions && actions.isEmpty ? nil:actions
         }
+        accessibilityTarget = nil
+        accessibilityAction = nil
     }
     @objc private func tapped() { open() }
     @objc private func longPressed(_ press:UILongPressGestureRecognizer) {
@@ -233,8 +282,7 @@ extension Effect {
         checkedTools = true
         // Even when a video cannot be saved, its menu can explain the
         // restriction without placing another button over the frame.
-        guard quick || focused || c.extraPostActions ||
-                (!yes(post,"isLive") && !yes(post,"isAds") && obj(post,"video") != nil) else { return false }
+        guard PostTools.offersMenu(for:post,hasButton:quick || focused,config:c) else { return false }
         rollback.append { [weak view] in
             if let view { Transfer.postWillChange(view) }
         }
@@ -244,27 +292,29 @@ extension Effect {
         // Its new effect revision is fine; recycling the cell for a different
         // model, a different ID or an off-screen post is not.
         let current: Media.Validity = { [weak owner = owner,weak view,weak post] in
-            guard let owner, let post, let view, view.displayed, let postID,
+            guard let owner, let post, let view, let postID, Host.instance.centered(view),
+                  (owner as? UIViewController)?.viewIfLoaded === view,
                   obj(owner,"model") === post, string(post,"itemID") == postID else { return false }
             // Both the departing and incoming cell can intersect the window.
             if let next = Host.instance.post, next !== owner,
-               let nextView = next.viewIfLoaded, nextView.displayed,
-               let window = view.window, nextView.window === window,
-               nextView.convert(nextView.bounds,to:window).contains(CGPoint(x:window.bounds.midX,y:window.bounds.midY)) {
+               let nextView = next.viewIfLoaded, nextView.window === view.window, Host.instance.centered(nextView) {
                 return false
             }
             return true
         }
-        // A scrolled-away item or recycled cell may not receive a late menu action.
-        let resolve: () -> (NSObject,UIView)? = { [weak self,weak view,weak post] in
-            guard let self, self.revision == version, self.identity == postID,
-                  let post, let view, current() else { return nil }
+        // Old gestures must die with their button. Once a sheet is open, a
+        // new bind *of this exact item* is fine (e.g. player became ready).
+        let resolve: (Bool) -> (NSObject,UIView)? = { [weak self,weak view,weak post] fromSheet in
+            guard let self, let post, let view, self.identity == postID,
+                  self.toolPost === post, self.feedRoot === view, self.checkedTools,
+                  !self.filtered, !self.awaitingCenter, !self.awaitingDisplay,
+                  (fromSheet || self.revision == version), current() else { return nil }
             return (post,view)
         }
         let reopen = tr("Откройте меню публикации ещё раз","Reopen the post menu")
         let make: Media.Action = { title,symbol,run in
             UIAction(title:title,image:UIImage(systemName:symbol)) { _ in
-                guard let (item,area) = resolve() else { Notice.show(reopen); return }
+                guard let (item,area) = resolve(true) else { Notice.show(reopen); return }
                 run(item,area)
             }
         }
@@ -274,7 +324,7 @@ extension Effect {
             Host.instance.receive(owner,"post")
         }
         let open = { [weak self] in
-            guard let (post,container) = resolve() else { Notice.show(reopen); return }
+            guard let (post,container) = resolve(false) else { Notice.show(reopen); return }
             let config = Model.shared.config
             var items = Media.actions(post,owner:self?.owner,stillCurrent:current,make)
             let hasVideo = config[.speedMenu] && !yes(post,"isLive") && !yes(post,"isAds")
@@ -290,13 +340,14 @@ extension Effect {
             button.accessibilityLabel = focused ? tr("Показать интерфейс","Show controls"):quickTitle
             button.accessibilityHint = tr("Удерживайте для меню","Touch and hold for more actions")
             button.addAction(UIAction { _ in
-                guard let (post,view) = resolve() else { Notice.show(reopen); return }
+                guard let (post,view) = resolve(false) else { Notice.show(reopen); return }
                 if focused { toggle(post,view) } else { Media.quick(post,from:view,stillCurrent:current) }
             },for:.primaryActionTriggered)
             placeTools(button,in:view,left:c[.toolsOnLeft],position:c.toolPosition ?? 0)
             toolButton = button
         }
         let trigger = PostActionTrigger(in:view,button:toolButton,open:open)
+        self.trigger = trigger
         rollback.append { trigger.detach() }
         return toolButton != nil
     }

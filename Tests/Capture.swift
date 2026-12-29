@@ -58,7 +58,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
                 guard let window = self.window else { fatalError("Missing simulator window") }
                 Task { @MainActor in
                     await NativeChecks.settings(window)
-                    self.next()
+                    self.checkPostControls(in:window)
+                    self.advance()
                 }
             } else {
                 self.exerciseDiagnostics()
@@ -136,6 +137,44 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             self.awaitSignals(required,remaining:remaining-1,ready:ready)
         }
     }
+    /// Exercise the two recognizers on a real UIKit surface. Check that
+    /// scrolling and reuse leave the host's own targets and actions intact.
+    private func checkPostControls(in window:UIWindow) {
+        let surface = UIView(frame:window.bounds)
+        window.addSubview(surface)
+        defer { surface.removeFromSuperview() }
+        let pan = UIPanGestureRecognizer()
+        surface.addGestureRecognizer(pan)
+        let share = UIButton(type:.custom)
+        share.frame = CGRect(x:20,y:90,width:44,height:44)
+        share.accessibilityLabel = "Поделиться"
+        share.isAccessibilityElement = true
+        surface.addSubview(share)
+        precondition(PostActionTrigger.accessibleControl(in:surface) === share)
+        let untitled = PostActionTrigger(in:surface,button:nil,open:{})
+        precondition(untitled.isAttached(to:surface) && !surface.isAccessibilityElement)
+        let double = surface.gestureRecognizers?.compactMap { $0 as? UITapGestureRecognizer }.first
+        precondition(double?.numberOfTouchesRequired == 2 && double?.cancelsTouchesInView == false)
+        untitled.detach()
+        precondition(!untitled.isAttached(to:surface) && pan.view === surface)
+        let button = Control(type:.custom)
+        let prior = UIAccessibilityCustomAction(name:"Local") { _ in true }
+        button.accessibilityCustomActions = [prior]
+        PostTools.style(button,symbol:"arrow.down.to.line",points:24)
+        surface.addSubview(button)
+        let trigger = PostActionTrigger(in:surface,button:button,open:{})
+        precondition(button.image(for:.normal) != nil)
+        let hold = button.gestureRecognizers?.compactMap { $0 as? UILongPressGestureRecognizer }.first
+        precondition(hold?.cancelsTouchesInView == true)
+        precondition(button.accessibilityCustomActions?.count == 2)
+        precondition(Host.instance.centered(surface))
+        surface.frame.origin.y = window.bounds.height*0.75
+        precondition(surface.displayed && !Host.instance.centered(surface))
+        trigger.detach()
+        precondition(button.accessibilityCustomActions?.count == 1 && button.accessibilityCustomActions?.first === prior)
+        precondition(pan.view === surface && hold?.view == nil)
+    }
+
     private func render(_ visible:UIView,_ file:String) {
         var rendered = false
         let image = UIGraphicsImageRenderer(bounds:visible.bounds).image { _ in
@@ -197,6 +236,20 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             try? await Task.sleep(nanoseconds:60_000_000)
         }
         fatalError("The speed action did not run after dismissal")
+    }
+
+    // Do not replace UIWindow.rootViewController from inside a render or
+    // dismissal callback. Let the previous screen's transition and toast
+    // finish before installing the next genuine view hierarchy.
+    private func advance(remaining:Int = 100) {
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.08) {
+            guard let window = self.window else { return }
+            if window.rootViewController?.transitionCoordinator != nil ||
+                window.subviews.contains(where:{ $0 is Notice }) {
+                guard remaining > 0 else { fatalError("Previous UI did not settle") }
+                self.advance(remaining:remaining-1)
+            } else { self.next() }
+        }
     }
 
     private func next() {
@@ -298,11 +351,11 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         } else {
             window.rootViewController = UIHostingController(rootView:Root(page:page).environment(\.settingsTarget,target))
         }
-        window.makeKeyAndVisible()
+        if !window.isKeyWindow { window.makeKeyAndVisible() }
         if file == "postActions" || file == "postRates" {
             Task { @MainActor in
                 await self.postActions(file,in:window)
-                self.next()
+                self.advance()
             }
             return
         }
@@ -312,7 +365,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
             if file.hasPrefix("compact") { precondition(visible.bounds.width == 320) }
             if file.hasPrefix("large") { precondition(visible.traitCollection.preferredContentSizeCategory.isAccessibilityCategory) }
             self.render(visible,file)
-            self.next()
+            self.advance()
         }
     }
 }

@@ -5,6 +5,9 @@ import UIKit
 extension Effect {
     func discussionBackground(_ root:UIView,table:UITableView?,opacity:CGFloat,controller:NSObject? = nil) {
         guard opacity >= 0, opacity < 1 else { return }
+        // A reused panel can still point at its previous list. Its header,
+        // footer and background must move together with the verified table.
+        let table = table.flatMap { $0.isDescendant(of:root) ? $0:nil }
         var planes = [UIView]()
         var known = Set<ObjectIdentifier>()
         func add(_ v:UIView?) {
@@ -86,7 +89,14 @@ extension Effect {
         guard before != after else { return }
         target[keyPath:key] = after
         rollback.append { [weak target] in
-            if target?[keyPath:key] == after { target?[keyPath:key] = before }
+            // UIKit may relayout this section while the sheet is open. Keep
+            // any new insets, corners and strokes, and respect a replaced fill.
+            guard let target, var current = target[keyPath:key], current.backgroundColor == .clear,
+                  current.backgroundColorTransformer == nil, current.visualEffect == nil else { return }
+            current.backgroundColor = before.backgroundColor
+            current.backgroundColorTransformer = before.backgroundColorTransformer
+            current.visualEffect = before.visualEffect
+            target[keyPath:key] = current
         }
     }
 
